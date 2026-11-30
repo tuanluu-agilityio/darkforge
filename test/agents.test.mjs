@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dir = join(root, 'agents');
-const NAMES = ['builder', 'specialist', 'reviewer', 'security-reviewer', 'scaffolder', 'verifier'];
+const NAMES = ['builder', 'specialist', 'reviewer', 'security-reviewer', 'scaffolder', 'verifier', 'prototyper'];
 
 function parse(text) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text);
@@ -19,7 +19,7 @@ function parse(text) {
   return fm;
 }
 
-test('all six agent files exist', () => {
+test('all seven agent files exist', () => {
   const files = readdirSync(dir).filter((f) => f.endsWith('.md')).sort();
   assert.deepEqual(files, NAMES.map((n) => `${n}.md`).sort());
 });
@@ -49,6 +49,19 @@ for (const n of ['reviewer', 'security-reviewer']) {
     }
   });
 }
+
+test('prototyper: throwaway rules', () => {
+  const t = readFileSync(join(dir, 'prototyper.md'), 'utf8');
+  for (const s of ['no tests', 'no gate', 'docs/prototypes/', 'Requirements to show', 'Assumptions', 'Not shown', '## Access', 'stop rule', 'never create, switch, merge or push branches']) {
+    assert.ok(t.includes(s), `prototyper.md lacks "${s}"`);
+  }
+});
+
+test('reviewers: prototype code is never shipped', () => {
+  for (const n of ['reviewer', 'security-reviewer']) {
+    assert.ok(readFileSync(join(dir, `${n}.md`), 'utf8').includes('docs/prototypes/'), n);
+  }
+});
 
 test('no js fixtures under test/', () => {
   const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) =>

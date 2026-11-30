@@ -257,7 +257,7 @@ test("hooks.json registers model-guard in exec form and runs from a plugin root 
 
 test("dispatchPhase: implementer agents start implement, reviewer agents review, others nothing", async () => {
   const { dispatchPhase } = await import("../scripts/lib/guard.mjs");
-  for (const a of ["builder", "specialist", "scaffolder"]) assert.equal(dispatchPhase({ subagent_type: `darkforge:${a}` }), "implement");
+  for (const a of ["builder", "specialist", "scaffolder", "prototyper"]) assert.equal(dispatchPhase({ subagent_type: `darkforge:${a}` }), "implement");
   for (const a of ["reviewer", "security-reviewer"]) assert.equal(dispatchPhase({ subagent_type: `darkforge:${a}` }), "review");
   for (const t of ["darkforge:verifier", "general-purpose", "darkforge:constructor", "darkforge:__proto__", ""]) assert.equal(dispatchPhase({ subagent_type: t }), null);
   assert.equal(dispatchPhase(null), null);

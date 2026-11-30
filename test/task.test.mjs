@@ -6,7 +6,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { setRunner, resetRunner } from "../scripts/lib/exec.mjs";
 import { readState, writeState } from "../scripts/lib/state.mjs";
-import { startTask, mergeTask, setSleep, resetSleep } from "../scripts/lib/task.mjs";
+import { startTask, mergeTask, planBranchViolations, setSleep, resetSleep } from "../scripts/lib/task.mjs";
 import { main } from "../scripts/darkforge.mjs";
 
 let sleeps = [];
@@ -495,6 +495,83 @@ test("merge refused: invalid id or empty title, no git at all", () => {
   assert.match(mergeTask(root, "7", { title: "  " }).message, /title/);
   assert.match(mergeTask(root, "7", {}).message, /title/);
   assert.deepEqual(f.calls, []);
+});
+
+// ---------- plan branch guard ----------
+
+const PLAN_DOCS = "docs/plans/phase-3-x.md\ndocs/spikes/P3-api.md\nmemory-bank/activeContext.md\nmemory-bank/progress.md\n";
+const PLAN_BRANCH = { stdout: "task/P3-plan\n" };
+
+/** Local-flow project whose active task and progress row are `id`. */
+function idProject(id) {
+  const root = project({ remote: null, baseBranch: "main" }, { task: id });
+  fs.writeFileSync(path.join(root, "memory-bank", "progress.md"), `| Task | Status |\n| ${id} | done |\n`);
+  return root;
+}
+
+test("planBranchViolations: docs, memory-bank and constraintsPath allowed", () => {
+  assert.deepEqual(planBranchViolations(["docs/plans/phase-3-x.md", "docs/prototypes/phase-3/index.html", "memory-bank/progress.md", "rules/c.md", ""], "rules/c.md"), []);
+  assert.deepEqual(planBranchViolations(["src/a.js", "docs/x.md", "package.json"], "docs/plans/constraints.md"), ["src/a.js", "package.json"]);
+});
+
+test("plan branch: lookalike prefixes are refused", () => {
+  assert.deepEqual(planBranchViolations(["docs-old/x", "docsx.md", "memory-bankx/a", "docs", "rules/c.md.bak"], "rules/c.md"), ["docs-old/x", "docsx.md", "memory-bankx/a", "docs", "rules/c.md.bak"]);
+});
+
+test("plan branch: constraintsPath is normalised", () => {
+  assert.deepEqual(planBranchViolations(["rules/c.md"], "./rules/c.md"), []);
+  assert.deepEqual(planBranchViolations(["rules/c.md"], "rules\\c.md"), []);
+  assert.deepEqual(planBranchViolations(["rules/c.md"], ".\\rules\\c.md"), []);
+});
+
+test("merge refused: plan branch changes a non-doc file", () => {
+  const root = idProject("P3");
+  const f = fake({
+    "git branch --show-current": PLAN_BRANCH,
+    "git diff --name-only main...HEAD": { stdout: MB_DIFF },
+  });
+  const r = mergeTask(root, "P3", { title: "Phase 3 plan" });
+  assert.equal(r.ok, false);
+  assert.equal(r.message, "refused: a plan branch may change only docs/, memory-bank/ and docs/plans/constraints.md; also changed: src/a.rs");
+  assert.ok(!f.lines().some((l) => l.startsWith("git merge") || l.startsWith("git switch")));
+  assert.equal(readState(root).task, "P3");
+});
+
+test("merge refused: plan branch names the configured constraintsPath", () => {
+  const root = idProject("P3");
+  const cfg = path.join(root, ".darkforge", "config.json");
+  fs.writeFileSync(cfg, JSON.stringify({ schemaVersion: 1, constraintsPath: "./rules/c.md", git: { remote: null, baseBranch: "main" } }));
+  fake({
+    "git branch --show-current": PLAN_BRANCH,
+    "git diff --name-only main...HEAD": { stdout: PLAN_DOCS + "rules/c.md\nsrc/b.js\nlib/c.js\n" },
+  });
+  const r = mergeTask(root, "P3", { title: "Phase 3 plan" });
+  assert.equal(r.ok, false);
+  assert.equal(r.message, "refused: a plan branch may change only docs/, memory-bank/ and rules/c.md; also changed: src/b.js, lib/c.js");
+});
+
+test("merge: plan branch with docs only merges", () => {
+  const root = idProject("P3");
+  const f = fake({
+    "git branch --show-current": PLAN_BRANCH,
+    "git diff --name-only main...HEAD": { stdout: PLAN_DOCS },
+  });
+  const r = mergeTask(root, "P3", { title: "Phase 3 plan" });
+  assert.equal(r.ok, true, r.message);
+  assert.ok(f.lines().includes("git merge --no-ff task/P3-plan -m Merge task/P3-plan"));
+});
+
+test("plan guard applies only to task/P<N>-plan", () => {
+  for (const [id, branch] of [["12", "task/12-plan"], ["P3R", "task/P3R-review"], ["P3", "task/P3-planning"]]) {
+    const root = idProject(id);
+    const f = fake({
+      "git branch --show-current": { stdout: branch + "\n" },
+      "git diff --name-only main...HEAD": { stdout: MB_DIFF },
+    });
+    const r = mergeTask(root, id, { title: "T" });
+    assert.equal(r.ok, true, `${branch}: ${r.message}`);
+    assert.ok(f.lines().includes(`git merge --no-ff ${branch} -m Merge ${branch}`));
+  }
 });
 
 // ---------- CLI ----------

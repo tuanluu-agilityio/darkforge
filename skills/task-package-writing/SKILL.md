@@ -22,6 +22,7 @@ Copy `${CLAUDE_PLUGIN_ROOT}/templates/task-package.md` to `docs/tasks/NNN-<slug>
 ## Rules
 - One package = one branch = one implementer, finishable in one session. Split anything larger.
 - Size: aim for 4 KB or less. Point to sections instead of restating them.
+- Prototypes and spikes: "Read first" may cite `docs/prototypes/phase-N/README.md § Decisions` or `docs/spikes/P<N>-<slug>.md § Findings`. A prototype is a visual reference only: the package still states exact requirements and tests, never "match the prototype". No code is copied from a prototype or spike; the implementer builds it test-first.
 - No decisions hidden in a package: a choice the owner has not made becomes a `Q-NN` (via `grill`), not a default.
 - Never name a banned model. Never weaken a constraint.
 - Before finishing, check: could the implementer start without opening any file not under Read first? Do the tests prove each requirement? If not, fix the package.

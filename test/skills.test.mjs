@@ -8,7 +8,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dir = join(root, 'skills');
 // Per code.claude.com/docs/en/skills: `user-invocable` defaults to true; `false` hides the skill from the / menu.
 const USER = ['init', 'plan-phase', 'next-task', 'phase-review', 'status'];
-const MODEL_ONLY = ['grill', 'task-package-writing', 'model-routing'];
+const MODEL_ONLY = ['grill', 'task-package-writing', 'model-routing', 'prototype'];
 const FORBIDDEN = ['fable', 'dark clipboard', 'darkshot', 'clipboard'];
 const MAX_BYTES = 4600;
 
@@ -25,7 +25,7 @@ function parse(text) {
 
 const read = (n) => readFileSync(join(dir, n, 'SKILL.md'), 'utf8');
 
-test('exactly the eight skills exist', () => {
+test('exactly the nine skills exist', () => {
   const names = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
   assert.deepEqual(names, [...USER, ...MODEL_ONLY].sort());
   for (const n of names) assert.ok(existsSync(join(dir, n, 'SKILL.md')), `${n}/SKILL.md`);
@@ -87,4 +87,32 @@ test('next-task: auto-merge pending only in the PR flow; merge-queue stop is exp
   const t = read('next-task');
   assert.match(t, /`auto-merge pending` instead of `done` only when `git\.autoMerge`, `git\.prFlow` and `git\.remote` are all set/);
   assert.match(t, /merge queue/);
+});
+
+const has = (n, list) => {
+  const t = read(n);
+  for (const s of list) assert.ok(t.includes(s), `${n} lacks "${s}"`);
+};
+
+test('prototype skill: ui brief and coverage', () => {
+  has('prototype', ['Requirements to show', 'Sample data', 'Out of scope', '## Skills', 'routing.low.implementer.model', 'darkforge:prototyper',
+    'Not shown', 'Assumptions', 'does not count', '3 owner rounds', '## Decisions', 'AskUserQuestion']);
+});
+
+test('prototype skill: spike cleanup and access', () => {
+  has('prototype', ['## Question', '## Why', '## Access', '## Stop rule', '## Findings', 'isolation: "worktree"',
+    'git worktree remove --force', 'git branch -D', 'Q-NN', 'never merged']);
+});
+
+test('plan-phase: optional prototype and spike', () => {
+  has('plan-phase', ['`prototype` skill in `ui` mode', '`prototype` skill in `spike` mode', 'UI prototype recommended: yes',
+    'With a superpowers plan', 'git add docs/plans docs/tasks docs/prototypes docs/spikes', 'refuses']);
+});
+
+test('grill: UI and unknowns checks', () => {
+  has('grill', ['UI prototype recommended', '6. Unknowns', 'spike']);
+});
+
+test('task-package-writing: prototype is reference', () => {
+  has('task-package-writing', ['docs/prototypes/', 'docs/spikes/', 'never "match the prototype"']);
 });

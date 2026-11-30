@@ -116,3 +116,12 @@ test('grill: UI and unknowns checks', () => {
 test('task-package-writing: prototype is reference', () => {
   has('task-package-writing', ['docs/prototypes/', 'docs/spikes/', 'never "match the prototype"']);
 });
+
+test('prototype skill: spike agent gets its file text; ui runs in this checkout; cleanup matches the tree', () => {
+  has('prototype', ['full text of the spike file', 'no isolation', 'git worktree list', 'if the result names one']);
+  assert.ok(!read('prototype').includes('must show only the spike file'), 'cleanup check contradicts the planning tree');
+});
+
+test('plan-phase: a declined spike is never guessed', () => {
+  has('plan-phase', ['On no, record a `Q-NN` or raise the dependent tasks\' risk']);
+});

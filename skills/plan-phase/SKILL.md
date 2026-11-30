@@ -28,7 +28,7 @@ Copy `${CLAUDE_PLUGIN_ROOT}/templates/phase-plan.md` to `docs/plans/phase-N-<slu
 - Exit checklist: keep the template items; add phase-specific ones.
 
 ## 4. Stress test
-Load `grill` in plan mode on the new plan and apply its changes. For each unknown it lists, offer a spike; on yes load the `prototype` skill in `spike` mode, then update the plan from its findings before step 5.
+Load `grill` in plan mode on the new plan and apply its changes. For each unknown it lists, offer a spike; on yes load the `prototype` skill in `spike` mode, then update the plan from its findings before step 5. On no, record a `Q-NN` or raise the dependent tasks' risk; never write a guessed interface into a package.
 
 ## 5. Task packages
 Load `task-package-writing`; write one package per task in `docs/tasks/`.

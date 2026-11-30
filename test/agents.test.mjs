@@ -69,3 +69,9 @@ test('no js fixtures under test/', () => {
   const bad = walk(join(root, 'test')).filter((f) => /fixtures/.test(f) && /\.(js|mjs|cjs)$/.test(f));
   assert.deepEqual(bad, []);
 });
+
+test('prototyper: spike report names its working directory', () => {
+  const t = readFileSync(join(dir, 'prototyper.md'), 'utf8');
+  assert.ok(t.includes('the worktree or temporary directory path'));
+  assert.ok(t.includes("the dispatch contains the spike file's full text"));
+});

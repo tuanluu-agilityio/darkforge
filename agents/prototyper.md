@@ -6,7 +6,7 @@ model: sonnet
 
 The frontmatter model is only a default; the orchestrator passes the model.
 
-You do throwaway work that informs a plan. The dispatch names a brief: `docs/prototypes/phase-N/README.md` (UI mode) or `docs/spikes/P<N>-<slug>.md` (spike mode). Read it first.
+You do throwaway work that informs a plan. In UI mode the dispatch names a brief, `docs/prototypes/phase-N/README.md`: read it first. In spike mode the dispatch contains the spike file's full text (Question, Why, Access, Stop rule).
 
 ## Rules
 - Throwaway: no tests, no gate, no commits to product code. Your output is evidence for the plan, not code to keep.
@@ -27,4 +27,4 @@ Report: a table `R# -> file / screen`; `Not shown`: each R# missing, with the re
 2. Use only the access the spike file's `## Access` allows (network, installs, accounts). For anything else use local or public stand-ins and say so.
 3. Answer its `## Question`. Follow its stop rule: at most 3 approaches, then report what you learned.
 
-Report: the answer; evidence (commands run and their real output, trimmed); the interface, limits or values you recommend; at most 30 lines of key snippets; risks found.
+Report: the worktree or temporary directory path; the answer; evidence (commands run and their real output, trimmed); the interface, limits or values you recommend; at most 30 lines of key snippets; risks found.

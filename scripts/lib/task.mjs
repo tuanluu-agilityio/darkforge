@@ -55,6 +55,21 @@ function config(root) {
   return git;
 }
 
+const PLAN_ID_RE = /^P\d+$/i;
+const PLAN_DIRS = ["docs/", "memory-bank/"];
+
+/** git's spelling of a configured path: forward slashes, no leading "./". */
+const gitPath = (p) => String(p).replace(/\\/g, "/").replace(/^(\.\/)+/, "");
+
+/**
+ * Changed paths a plan branch may not touch: anything outside docs/, memory-bank/ and the
+ * constraints file. Keeps prototype and spike code from reaching the base through a plan.
+ */
+export function planBranchViolations(changed, constraintsPath) {
+  const constraints = gitPath(constraintsPath);
+  return changed.filter((p) => p !== "" && p !== constraints && !PLAN_DIRS.some((d) => p.startsWith(d)));
+}
+
 function validId(id) {
   if (typeof id !== "string" || !ID_RE.test(id)) throw new Stop(`invalid id "${id ?? ""}": use letters and digits only`);
 }
@@ -137,10 +152,18 @@ function checkPreconditions(root, git, id) {
   }
   const head = step(root, "git", ["rev-parse", "HEAD"]).stdout.trim();
   const base = git.remote ? `${git.remote}/${git.baseBranch}` : git.baseBranch;
-  const changed = step(root, "git", ["diff", "--name-only", `${base}...HEAD`]).stdout.split(/\r?\n/).map((l) => l.trim());
+  // --no-renames: a rename out of a guarded path must show its old path too (plan-branch guard).
+  const changed = step(root, "git", ["diff", "--name-only", "--no-renames", `${base}...HEAD`]).stdout.split(/\r?\n/).map((l) => l.trim());
   const missing = MEMORY_FILES.filter((f) => !changed.includes(f));
   if (missing.length) {
     throw new Stop(`refused: memory bank not updated on this branch (vs ${base}); missing: ${missing.join(", ")}`);
+  }
+  if (PLAN_ID_RE.test(id) && branch === `task/${id}-plan`) {
+    const constraintsPath = gitPath(loadConfig(root).config.constraintsPath);
+    const extra = planBranchViolations(changed, constraintsPath);
+    if (extra.length) {
+      throw new Stop(`refused: a plan branch may change only docs/, memory-bank/ and ${constraintsPath}; also changed: ${extra.join(", ")}`);
+    }
   }
   const lint = lintMemory(root);
   if (!lint.ok) throw new Stop(`refused: memory lint failed:\n${lint.problems.join("\n")}`);

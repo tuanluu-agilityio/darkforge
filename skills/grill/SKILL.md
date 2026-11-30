@@ -23,7 +23,8 @@ Goal: enough to write the phase plan. Cover, skipping what the docs settle:
 3. Constraints touched (constraints file ids) and any new non-negotiable.
 4. Risk: which `riskAreas` the work enters; data loss, security, concurrency, external APIs.
 5. Acceptance: a check that passes or fails, not an opinion.
-End with a 5-10 line summary in English for the phase plan.
+6. UI: does the outcome add or change screens the owner has not seen, with no approved design for them?
+End with a 5-10 line summary in English for the phase plan. Its last line: `UI prototype recommended: yes` or `no`, with one reason.
 
 ## Plan mode
 Input: the phase plan file. Work through this checklist; fix the plan yourself where the docs decide, ask only the rest:
@@ -32,4 +33,5 @@ Input: the phase plan file. Work through this checklist; fix the plan yourself w
 3. Under-rated risk: a task touching `riskAreas`, concurrency, persistence, security or an external API marked lower than `high`.
 4. Measurable acceptance: each task's acceptance is observable and maps to named tests.
 5. Scope creep: work outside the phase goal, or "while we are at it" items; move them to `memory-bank/backlog.md`.
-End with the list of plan changes made and the questions still open.
+6. Unknowns: an interface, limit, format or acceptance that depends on behaviour nobody has verified (external API, performance, library, platform) and that the repo cannot answer. Do not guess or pick a default: list each as a spike candidate with the one question a spike must answer and the tasks it blocks.
+End with the list of plan changes made, the questions still open and the spike candidates.

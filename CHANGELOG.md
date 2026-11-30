@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-30
+
+### Added
+
+- Optional UI prototype in `plan-phase`, before the phase plan: a new `prototype` skill (`ui` mode) and `prototyper` agent build static, clickable HTML under `docs/prototypes/phase-N/` from numbered requirements; the agent reports what it could not show and every assumption it made (also labelled on screen), and the owner's answers become decisions.
+- Optional technical spike in `plan-phase`, before task packages (`prototype` skill, `spike` mode): one question per unknown, owner-approved access, a stop rule, work in a throwaway worktree, findings in `docs/spikes/P<N>-<slug>.md`; the worktree and branch are removed afterwards.
+- `grill`: requirements mode ends with `UI prototype recommended: yes/no`; plan mode check 6 lists unknowns as spike candidates instead of guessing.
+- `task-package-writing` may cite prototype decisions and spike findings; packages still state exact requirements and tests. `reviewer` and `security-reviewer` check that product code does not use prototype files or spike snippets without tests.
+
+### Changed
+
+- `task finish` / `task merge` refuse a plan branch (`task/P<N>-plan`) that changes files outside `docs/`, `memory-bank/` and the configured `constraintsPath`, naming them. The merge-precondition diff now uses `--no-renames`, so a rename shows both paths.
+
+### Known issues
+
+- On a plan branch, a doc whose name git quotes (non-ASCII with `core.quotePath` on) or a `Docs/` path is refused; an absolute or `../` `constraintsPath` never matches. The guard errs toward refusing.
+
 ## [0.5.0] - 2026-11-27
 
 ### Added

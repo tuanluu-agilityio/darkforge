@@ -18,6 +18,8 @@ Planning is merged like a task, so the plan reaches the base branch that task br
 - Otherwise: `df task start P<N> plan`.
 Then: with a superpowers plan, read its tasks and acceptance (do not copy its text); without one, ask the owner for the requirements and load the `grill` skill in requirements mode.
 
+UI prototype (optional): if the `grill` summary says `UI prototype recommended: yes`, offer it; on yes load the `prototype` skill in `ui` mode before step 3. With a superpowers plan as input, do not offer it (its acceptance is already approved); if the owner asks for one anyway and it contradicts that plan, the owner decides which changes before step 3.
+
 ## 3. Phase plan
 Copy `${CLAUDE_PLUGIN_ROOT}/templates/phase-plan.md` to `docs/plans/phase-N-<slug>.md` and fill it:
 - Goal: one paragraph, observable.
@@ -26,7 +28,7 @@ Copy `${CLAUDE_PLUGIN_ROOT}/templates/phase-plan.md` to `docs/plans/phase-N-<slu
 - Exit checklist: keep the template items; add phase-specific ones.
 
 ## 4. Stress test
-Load `grill` in plan mode on the new plan and apply its changes.
+Load `grill` in plan mode on the new plan and apply its changes. For each unknown it lists, offer a spike; on yes load the `prototype` skill in `spike` mode, then update the plan from its findings before step 5. On no, record a `Q-NN` or raise the dependent tasks' risk; never write a guessed interface into a package.
 
 ## 5. Task packages
 Load `task-package-writing`; write one package per task in `docs/tasks/`.
@@ -35,7 +37,7 @@ Load `task-package-writing`; write one package per task in `docs/tasks/`.
 - `memory-bank/decisions.md`: one line per new decision.
 - `memory-bank/progress.md`: row `| P<N> | task/P<N>-plan | orchestrator | - | done | - |`.
 - `memory-bank/activeContext.md`: `## Where we are` = phase N planned; `## Next` = the first task with no open dependency; keep open `Q-NN` rows.
-- Stage only `git add docs/plans docs/tasks` (plus `docs/superpowers/` with the spec and plan, if used); never `git add -A` or `.`. Commit `docs: phase N plan`.
+- Stage only `git add docs/plans docs/tasks docs/prototypes docs/spikes` (those that exist; plus `docs/superpowers/` with the spec and plan, if used); never `git add -A` or `.`. Commit `docs: phase N plan`. `task finish` refuses a plan branch that changes files outside `docs/`, `memory-bank/` and the constraints file.
 - `df task finish P<N> --title "Phase N plan"`: commits `memory-bank/`, `memory lint`, gate, merge. If it stops, fix what it names and re-run.
 
 Tell the owner, briefly: the task table (id, title, risk, models), open questions, and `/darkforge:next-task` to start.

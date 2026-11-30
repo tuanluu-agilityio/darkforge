@@ -108,7 +108,7 @@ export function decide(toolInput, config) {
   return ALLOW;
 }
 
-const PHASE_OF = { builder: "implement", specialist: "implement", scaffolder: "implement", reviewer: "review", "security-reviewer": "review" };
+const PHASE_OF = { builder: "implement", specialist: "implement", scaffolder: "implement", prototyper: "implement", reviewer: "review", "security-reviewer": "review" };
 
 /** Ledger phase an allowed dispatch starts: implementer agents -> implement, reviewer agents -> review, others -> null. */
 export function dispatchPhase(toolInput) {

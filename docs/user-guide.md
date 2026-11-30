@@ -48,6 +48,15 @@ Inside `next-task`, two CLI commands do the mechanical steps, so the main sessio
 
 `task start` and `task merge` remain for `plan-phase` and `phase-review` and for manual use.
 
+## Prototypes and spikes
+
+`plan-phase` can settle an unknown before it is frozen into the plan or a task package. Both steps are optional, start only after you say yes, and produce documents, never product code.
+
+- **UI prototype**, before the phase plan. Offered when `grill` finds the phase adds or changes screens you have not seen (not offered when a superpowers plan is the input; you can still ask). The `prototyper` agent builds static, clickable HTML under `docs/prototypes/phase-N/` from a brief that numbers the requirements to show (`R1`, `R2`, ...). It lists anything it could not show and every assumption it made (`A1`, ...), also labelled on screen. You confirm or change each assumption; the answers become `## Decisions` in the prototype README and lines in `memory-bank/decisions.md`. A project design-system skill named in the brief is loaded; otherwise a design skill is used if one is installed.
+- **Technical spike**, before task packages. Offered for each unknown `grill` plan mode finds (an external API, performance, a library, platform behaviour). The question, why it matters, the access it may use and its stop rule go in `docs/spikes/P<N>-<slug>.md` first. The agent works in a throwaway worktree; real credentials, real data or paid services only if you name them when you agree. Its answer and evidence go under `## Findings`; the worktree and its branch are deleted, and the plan is updated from the findings. An inconclusive spike becomes an open question, not a guess.
+
+Packages may point to a prototype's decisions or a spike's findings, but still state exact requirements and tests; implementers rebuild everything test-first. As a backstop, `task finish` and `task merge` refuse a plan branch (`task/P<N>-plan`) that changes anything outside `docs/`, `memory-bank/` and the constraints file.
+
 ## Dashboard
 
 `node "<plugin dir>/scripts/darkforge.mjs" dashboard --open` (or ask `/darkforge:status` for a visual view) writes one read-only HTML page and opens it: phases and their tasks with status, risk, models, dependencies and blocking questions; task details (acceptance, tests, tokens); the next step; open questions; tokens by task, by model and orchestrator vs subagents; tasks per Claude Code session; recent decisions and the backlog. Each panel names the file it was read from.

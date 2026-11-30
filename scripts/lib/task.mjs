@@ -55,7 +55,7 @@ function config(root) {
   return git;
 }
 
-const PLAN_ID_RE = /^P\d+$/;
+const PLAN_ID_RE = /^P\d+$/i;
 const PLAN_DIRS = ["docs/", "memory-bank/"];
 
 /** git's spelling of a configured path: forward slashes, no leading "./". */
@@ -152,7 +152,8 @@ function checkPreconditions(root, git, id) {
   }
   const head = step(root, "git", ["rev-parse", "HEAD"]).stdout.trim();
   const base = git.remote ? `${git.remote}/${git.baseBranch}` : git.baseBranch;
-  const changed = step(root, "git", ["diff", "--name-only", `${base}...HEAD`]).stdout.split(/\r?\n/).map((l) => l.trim());
+  // --no-renames: a rename out of a guarded path must show its old path too (plan-branch guard).
+  const changed = step(root, "git", ["diff", "--name-only", "--no-renames", `${base}...HEAD`]).stdout.split(/\r?\n/).map((l) => l.trim());
   const missing = MEMORY_FILES.filter((f) => !changed.includes(f));
   if (missing.length) {
     throw new Stop(`refused: memory bank not updated on this branch (vs ${base}); missing: ${missing.join(", ")}`);

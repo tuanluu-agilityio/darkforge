@@ -69,7 +69,7 @@ const PRECHECKS = [
   "git rev-parse HEAD",
   STATUS,
   "git rev-parse HEAD",
-  "git diff --name-only origin/main...HEAD",
+  "git diff --name-only --no-renames origin/main...HEAD",
 ];
 // Local flow: no gh call at all. PR flow: only the read-only merged-PR lookup.
 const LOCAL_PRECHECKS = PRECHECKS.filter((l) => l !== MERGED_LIST);
@@ -406,11 +406,11 @@ test("merge local (prFlow false, remote set): failing push after the merge says 
 
 test("merge local (remote null): diff against local base", () => {
   const root = project({ remote: null, baseBranch: "dev" });
-  const f = fake({ "git diff --name-only dev...HEAD": { stdout: MB_DIFF } });
+  const f = fake({ "git diff --name-only --no-renames dev...HEAD": { stdout: MB_DIFF } });
   assert.equal(mergeTask(root, "7", { title: "T" }).ok, true);
   assert.deepEqual(f.lines(), [
     ...LOCAL_PRECHECKS.slice(0, 4),
-    "git diff --name-only dev...HEAD",
+    "git diff --name-only --no-renames dev...HEAD",
     "git switch dev",
     "git merge --no-ff task/7-add-thing -m Merge task/7-add-thing",
     "git branch -d task/7-add-thing",
@@ -419,7 +419,7 @@ test("merge local (remote null): diff against local base", () => {
 
 test("merge local: a failing branch delete after the merge is reported but the merge stands", () => {
   const root = project({ remote: null, baseBranch: "dev" });
-  fake({ "git diff --name-only dev...HEAD": { stdout: MB_DIFF }, "git branch -d task/7-add-thing": { code: 1, stderr: "error: cannot delete" } });
+  fake({ "git diff --name-only --no-renames dev...HEAD": { stdout: MB_DIFF }, "git branch -d task/7-add-thing": { code: 1, stderr: "error: cannot delete" } });
   const r = mergeTask(root, "7", { title: "T" });
   assert.equal(r.ok, true, r.message);
   assert.match(r.message, /merged task\/7-add-thing into dev/);
@@ -528,7 +528,7 @@ test("merge refused: plan branch changes a non-doc file", () => {
   const root = idProject("P3");
   const f = fake({
     "git branch --show-current": PLAN_BRANCH,
-    "git diff --name-only main...HEAD": { stdout: MB_DIFF },
+    "git diff --name-only --no-renames main...HEAD": { stdout: MB_DIFF },
   });
   const r = mergeTask(root, "P3", { title: "Phase 3 plan" });
   assert.equal(r.ok, false);
@@ -537,13 +537,24 @@ test("merge refused: plan branch changes a non-doc file", () => {
   assert.equal(readState(root).task, "P3");
 });
 
+test("merge refused: a lowercase plan id is guarded too", () => {
+  const root = idProject("p3");
+  fake({
+    "git branch --show-current": { stdout: "task/p3-plan\n" },
+    "git diff --name-only --no-renames main...HEAD": { stdout: MB_DIFF },
+  });
+  const r = mergeTask(root, "p3", { title: "Phase 3 plan" });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /a plan branch may change only .*also changed: src\/a\.rs/);
+});
+
 test("merge refused: plan branch names the configured constraintsPath", () => {
   const root = idProject("P3");
   const cfg = path.join(root, ".darkforge", "config.json");
   fs.writeFileSync(cfg, JSON.stringify({ schemaVersion: 1, constraintsPath: "./rules/c.md", git: { remote: null, baseBranch: "main" } }));
   fake({
     "git branch --show-current": PLAN_BRANCH,
-    "git diff --name-only main...HEAD": { stdout: PLAN_DOCS + "rules/c.md\nsrc/b.js\nlib/c.js\n" },
+    "git diff --name-only --no-renames main...HEAD": { stdout: PLAN_DOCS + "rules/c.md\nsrc/b.js\nlib/c.js\n" },
   });
   const r = mergeTask(root, "P3", { title: "Phase 3 plan" });
   assert.equal(r.ok, false);
@@ -554,7 +565,7 @@ test("merge: plan branch with docs only merges", () => {
   const root = idProject("P3");
   const f = fake({
     "git branch --show-current": PLAN_BRANCH,
-    "git diff --name-only main...HEAD": { stdout: PLAN_DOCS },
+    "git diff --name-only --no-renames main...HEAD": { stdout: PLAN_DOCS },
   });
   const r = mergeTask(root, "P3", { title: "Phase 3 plan" });
   assert.equal(r.ok, true, r.message);
@@ -566,7 +577,7 @@ test("plan guard applies only to task/P<N>-plan", () => {
     const root = idProject(id);
     const f = fake({
       "git branch --show-current": { stdout: branch + "\n" },
-      "git diff --name-only main...HEAD": { stdout: MB_DIFF },
+      "git diff --name-only --no-renames main...HEAD": { stdout: MB_DIFF },
     });
     const r = mergeTask(root, id, { title: "T" });
     assert.equal(r.ok, true, `${branch}: ${r.message}`);

@@ -48,7 +48,7 @@ Each phase is planned once, built one task at a time and closed by a whole-phase
 ```mermaid
 flowchart TD
     init["/darkforge:init<br/>interview, config, memory bank"] --> plan
-    plan["/darkforge:plan-phase<br/>grill, phase plan, task packages"] --> next
+    plan["/darkforge:plan-phase<br/>grill, optional prototype or spike,<br/>phase plan, task packages"] --> next
     next["/darkforge:next-task<br/>one task end to end"] -->|more tasks| next
     next -->|all tasks merged| review
     review["/darkforge:phase-review<br/>whole-phase review, exit checklist"] -->|next phase| plan

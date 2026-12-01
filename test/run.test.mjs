@@ -183,7 +183,7 @@ test("stop request ends after current session", async (t) => {
   const s = sessions((o) => {
     if (o.step === "implement") {
       fs.mkdirSync(path.join(root, ".darkforge", "run-requests"), { recursive: true });
-      fs.writeFileSync(path.join(root, ".darkforge", "run-requests", "1-stop.json"), JSON.stringify({ action: "stop" }));
+      fs.writeFileSync(path.join(root, ".darkforge", "run-requests", `${Date.now()}-aa-stop.json`), JSON.stringify({ action: "stop" }));
     }
     return {};
   });
@@ -216,6 +216,7 @@ test("cli status prints current step", async (t) => {
 
 test("cli stop writes a stop request", async (t) => {
   const root = project(t);
+  writeRun(root, { id: "r1", status: "running", pid: process.pid });
   const code = await main(["run", "stop"], { cwd: root, stdout: () => {}, stderr: () => {} });
   assert.equal(code, 0);
   const files = fs.readdirSync(path.join(root, ".darkforge", "run-requests"));
@@ -264,7 +265,7 @@ test("fix rounds exhausted skips the task", async (t) => {
   assert.match(run.skipped[0].reason, /fix rounds exhausted/);
   assert.equal(run.skipped[0].q, "Q-01");
   assert.equal(git(root, "branch", "--show-current"), "main");
-  assert.equal(git(root, "log", "-1", "--format=%s", "main"), "docs: open questions from run " + run.id);
+  assert.equal(git(root, "log", "-1", "--format=%s", "main"), "docs: Q-01 waiting on owner (task 001)");
   assert.match(mbText(root, "activeContext.md"), /\| Q-01 \| .*fix rounds exhausted.* \| 001 \|/);
 });
 
@@ -420,4 +421,167 @@ test("cli accepts --package-only", async (t) => {
   const code = await main(["run", "--package-only", "--bogus"], { cwd: root, stdout: () => {}, stderr: (x) => (err += x) });
   assert.equal(code, 1);
   assert.match(err, /--package-only/);
+});
+
+// ---------- engine review fixes ----------
+
+const PLAN_INDEP =
+  "# Phase 1: Core\n\n## Tasks\n\n| Task | Title | Depends | Risk | Implementer/model | Reviewer/model | Acceptance | Tests |\n|---|---|---|---|---|---|---|---|\n" +
+  "| 001 | One | none | low | builder/sonnet | reviewer/opus | works | t1 |\n| 002 | Two | none | low | builder/sonnet | reviewer/opus | works | t2 |\n";
+function indepProject(t) {
+  const root = project(t);
+  fs.writeFileSync(path.join(root, "docs", "plans", "phase-1-core.md"), PLAN_INDEP);
+  git(root, "commit", "-qam", "independent plan");
+  return root;
+}
+const onMain = (root, file) => git(root, "show", `main:memory-bank/${file}`).replace(/\r\n/g, "\n");
+
+test("fix C1: questions and decisions from two parked tasks get distinct numbers", async (t) => {
+  const root = indepProject(t);
+  const impl = {};
+  const r = await runEngine(root, {}, deps(sessions((o) => {
+    if (o.step === "implement") {
+      impl[o.task] = (impl[o.task] ?? 0) + 1;
+      return { reportText: "QUESTION: " + (impl[o.task] === 1 ? "A or B?" : "which provider?") };
+    }
+    if (o.step === "decide") return { reportText: o.prompt.includes("A or B") ? "DECIDED: A\nReason: fits" : "NEEDS OWNER: business call" };
+    return {};
+  })));
+  assert.equal(r.reason, "nothing runnable");
+  const run = readRun(root);
+  assert.deepEqual(run.autoDecisions.map((d) => d.id), ["D-001", "D-002"]);
+  assert.deepEqual(run.skipped.map((s) => s.q), ["Q-01", "Q-02"]);
+  const a = onMain(root, "activeContext.md");
+  assert.match(a, /\| Q-01 \| .* \| 001 \|/);
+  assert.match(a, /\| Q-02 \| .* \| 002 \|/);
+});
+
+test("fix C2: a skipped task's question reaches base at once, even when the run halts later", async (t) => {
+  const root = indepProject(t);
+  await runEngine(root, {}, deps(sessions((o) => {
+    if (o.task === "001" && o.step === "implement") return { reportText: "QUESTION: which provider?" };
+    if (o.step === "decide") return { reportText: "NEEDS OWNER: business call" };
+    if (o.task === "002" && o.step === "review") return { limitHit: true };
+    return {};
+  })));
+  assert.equal(git(root, "branch", "--show-current"), "task/002-two");
+  assert.match(onMain(root, "activeContext.md"), /\| Q-01 \| .* \| 001 \|/);
+});
+
+test("fix C2/I2: an answer given in one run is used by the next, and the parked branch merges cleanly", async (t) => {
+  const root = project(t);
+  let impl = 0;
+  await runEngine(root, {}, deps(sessions((o) => {
+    if (o.step === "implement") return { reportText: ++impl === 1 ? "QUESTION: A or B?" : "QUESTION: which provider?" };
+    if (o.step === "decide") return { reportText: o.prompt.includes("A or B") ? "DECIDED: A\nReason: fits" : "NEEDS OWNER: business call" };
+    return {};
+  })));
+  request(root, { action: "answer", q: "Q-01", text: "use Stripe" });
+  const r2 = await runEngine(root, {}, deps(sessions((o) => (o.step === "implement" ? { limitHit: true } : {}))));
+  assert.equal(r2.reason, "usage limit");
+  const s = sessions();
+  const r3 = await runEngine(root, { once: true }, deps(s));
+  assert.equal(r3.reason, "task done (once)", JSON.stringify(readRun(root).skipped));
+  assert.match(s.calls[0].prompt, /Owner answer to Q-01: use Stripe/);
+  const d = onMain(root, "decisions.md");
+  assert.match(d, /\| D-001 \| .*\(auto, pending owner\) A/);
+  assert.match(d, /\| D-002 \| .*Answer to Q-01: use Stripe/);
+  assert.doesNotMatch(onMain(root, "activeContext.md"), /\| Q-01 \|/);
+});
+
+test("fix I3: a code conflict when resuming a parked branch skips instead of taking the base side", async (t) => {
+  const root = project(t);
+  fs.writeFileSync(path.join(root, "x.txt"), "base 1\n");
+  git(root, "add", "x.txt");
+  git(root, "commit", "-qm", "x");
+  await runEngine(root, {}, deps(sessions((o, n, r) => {
+    if (o.step === "implement") {
+      fs.writeFileSync(path.join(r, "x.txt"), "branch work\n");
+      return { reportText: "QUESTION: which provider?" };
+    }
+    if (o.step === "decide") return { reportText: "NEEDS OWNER: business call" };
+    return {};
+  })));
+  fs.writeFileSync(path.join(root, "x.txt"), "base 2\n");
+  git(root, "commit", "-qam", "base changes x");
+  request(root, { action: "answer", q: "Q-01", text: "Stripe" });
+  const s = sessions();
+  const r = await runEngine(root, { once: true }, deps(s));
+  assert.deepEqual(s.calls, []);
+  assert.match(readRun(root).skipped[0].reason, /could not update the parked branch/);
+  assert.equal(git(root, "show", "task/001-one:x.txt"), "branch work");
+  assert.equal(git(root, "branch", "--show-current"), "main");
+  assert.equal(git(root, "status", "--porcelain"), "");
+  void r;
+});
+
+test("fix I1: resuming at finish does not write the decisions twice", async (t) => {
+  const root = project(t);
+  fs.writeFileSync(path.join(root, "check.js"), 'const fs=require("fs"); if (fs.existsSync(".darkforge/offsets/gate-fail")) { console.log("CHECK FAILED: lint"); process.exit(1) } console.log("ALL CHECKS PASSED")\n');
+  git(root, "commit", "-qam", "gate script");
+  fs.mkdirSync(path.join(root, ".darkforge", "offsets"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".darkforge", "offsets", "gate-fail"), "");
+  await runEngine(root, { once: true }, deps(sessions((o) => {
+    if (o.step === "implement") return { reportText: "DONE\nDecisions: use CSV\nHow to try: x" };
+    if (o.step === "fix") return { limitHit: true };
+    return {};
+  })));
+  fs.rmSync(path.join(root, ".darkforge", "offsets", "gate-fail"), { force: true });
+  const r = await runEngine(root, { once: true }, deps(sessions()));
+  assert.equal(r.reason, "task done (once)");
+  assert.equal((onMain(root, "decisions.md").match(/use CSV/g) ?? []).length, 1);
+});
+
+test("fix I4: stop requests older than the run are ignored; df run stop with no run writes none", async (t) => {
+  const root = project(t);
+  fs.mkdirSync(path.join(root, ".darkforge", "run-requests"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".darkforge", "run-requests", "1000-aa-stop.json"), JSON.stringify({ action: "stop" }));
+  const r = await runEngine(root, { once: true }, deps(sessions(), { now: () => new Date() }));
+  assert.equal(r.reason, "task done (once)");
+  let out = "";
+  await main(["run", "stop"], { cwd: root, stdout: (x) => (out += x), stderr: () => {} });
+  assert.match(out, /no run is active/);
+  assert.deepEqual(fs.readdirSync(path.join(root, ".darkforge", "run-requests")), []);
+});
+
+test("fix I5: the engine records the session pid for stop --now", async (t) => {
+  const root = project(t);
+  const s = sessions((o) => {
+    o.onSpawn?.(4242);
+    return o.step === "review" ? { limitHit: true } : {};
+  });
+  await runEngine(root, {}, deps(s));
+  assert.equal(readRun(root).current.sessionPid, 4242);
+});
+
+test("fix I6: free-form questions written by skills survive an engine question", async (t) => {
+  const root = indepProject(t);
+  const f = path.join(root, "memory-bank", "activeContext.md");
+  fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace("None.", "- Q-05: which database? Blocks 009."));
+  git(root, "commit", "-qam", "skill question");
+  await runEngine(root, {}, deps(sessions((o) => {
+    if (o.task === "001" && o.step === "implement") return { reportText: "QUESTION: which provider?" };
+    if (o.step === "decide") return { reportText: "NEEDS OWNER: business call" };
+    return {};
+  })));
+  const a = onMain(root, "activeContext.md");
+  assert.match(a, /- Q-05: which database\? Blocks 009\./);
+  assert.match(a, /\| Q-06 \| .* \| 001 \|/);
+});
+
+test("fix: a resumed fix round keeps the raised model", async (t) => {
+  const root = project(t);
+  let first = true;
+  await runEngine(root, {}, deps(sessions((o) => {
+    if (o.step === "review") return { reportText: CHANGES };
+    if (o.step === "fix" && o.model === "opus" && first) {
+      first = false;
+      return { limitHit: true };
+    }
+    return {};
+  })));
+  assert.equal(readRun(root).current.model, "opus");
+  const s = sessions((o) => (o.step === "review" ? { reportText: CHANGES } : {}));
+  await runEngine(root, {}, deps(s));
+  assert.ok(s.calls.filter((c) => c.step === "fix").every((c) => c.model === "opus"), JSON.stringify(s.calls.map((c) => [c.step, c.model])));
 });

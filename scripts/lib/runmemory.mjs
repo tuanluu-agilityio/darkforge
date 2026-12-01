@@ -45,12 +45,19 @@ export function openQuestions(root) {
     .map((m) => ({ id: m[1], text: m[2], blocks: m[3] }));
 }
 
+const isPlaceholder = (l) => /^\s*(none|-)\.?\s*$/i.test(l);
+const isTableLine = (l) => /^\s*\|.*\|\s*$/.test(l);
+
+/** Rewrite the questions table; other lines in the section (free-form Q-NN written by skills) are kept. */
 function writeQuestions(root, questions) {
   const f = file(root, "activeContext.md");
-  const body = questions.length
+  const text = read(f);
+  const free = sectionLines(text, "## Waiting on owner").filter((l) => l.trim() && !isTableLine(l) && !isPlaceholder(l) && !/^\s*<!--.*-->\s*$/.test(l));
+  const table = questions.length
     ? ["| ID | Question | Blocks |", "|---|---|---|", ...questions.map((q) => `| ${q.id} | ${cell(q.text)} | ${cell(q.blocks)} |`)]
-    : ["None."];
-  fs.writeFileSync(f, setSection(read(f), "## Waiting on owner", body));
+    : [];
+  const body = [...free, ...(free.length && table.length ? [""] : []), ...table];
+  fs.writeFileSync(f, setSection(text, "## Waiting on owner", body.length ? body : ["None."]));
 }
 
 const maxId = (text, prefix) => Math.max(0, ...[...text.matchAll(new RegExp(`\\b${prefix}-(\\d+)\\b`, "g"))].map((m) => Number(m[1])));
@@ -64,27 +71,28 @@ export function addQuestion(root, { text, blocks, condition }, now = new Date())
   return id;
 }
 
-function addDecisionRow(root, text, source, now) {
+/** floor: the highest D number already used elsewhere (e.g. on a parked branch), so ids never repeat. */
+function addDecisionRow(root, text, source, now, floor = 0) {
   const f = file(root, "decisions.md");
   const cur = read(f);
-  const id = `D-${String(maxId(cur, "D") + 1).padStart(3, "0")}`;
+  const id = `D-${String(Math.max(maxId(cur, "D"), floor) + 1).padStart(3, "0")}`;
   fs.writeFileSync(f, `${cur.replace(/\n*$/, "\n")}| ${id} | ${day(now)} | ${cell(text)} | ${cell(source)} |\n`);
   return id;
 }
 
 /** Record the owner's answer as a decision and remove the open question. Returns the decision id. */
-export function answerQuestion(root, q, text, now = new Date()) {
+export function answerQuestion(root, q, text, now = new Date(), floor = 0) {
   const open = openQuestions(root);
   if (!open.some((x) => x.id === q)) throw new Error(`${q} is not open under "## Waiting on owner"`);
-  const id = addDecisionRow(root, `Answer to ${q}: ${text}`, "owner", now);
+  const id = addDecisionRow(root, `Answer to ${q}: ${text}`, "owner", now, floor);
   writeQuestions(root, open.filter((x) => x.id !== q));
   return id;
 }
 
 /** An automatic decision (run.autonomy decide-safe), pending the owner's review. */
-export function addAutoDecision(root, { task, choice, reason, alternatives, assumptions }, now = new Date()) {
+export function addAutoDecision(root, { task, choice, reason, alternatives, assumptions }, now = new Date(), floor = 0) {
   const text = `(auto, pending owner) ${choice}. Reason: ${reason}. Alternatives: ${alternatives}. Assumptions: ${assumptions}`;
-  return addDecisionRow(root, text, task, now);
+  return addDecisionRow(root, text, task, now, floor);
 }
 
 /** Mark an automatic decision confirmed, or rejected with the owner's note. */
@@ -99,8 +107,10 @@ export function setDecisionVerdict(root, id, verdict, note = "") {
 }
 
 /** One decision row per line of a report, source = the task id. */
-export function appendDecisions(root, task, items, now = new Date()) {
-  return items.map((t) => addDecisionRow(root, t, task, now));
+export function appendDecisions(root, task, items, now = new Date(), floor = 0) {
+  const ids = [];
+  for (const t of items) ids.push(addDecisionRow(root, t, task, now, Math.max(floor, ...ids.map((x) => Number(x.slice(2))))));
+  return ids;
 }
 
 export function appendBacklog(root, items) {
@@ -115,6 +125,9 @@ export function appendBacklog(root, items) {
  */
 /** Make `## Waiting on owner` hold `questions` (added when missing) and none of the ids in `drop`. */
 export function ensureQuestions(root, questions = [], drop = []) {
+  // A question mentioned in decisions.md is answered (memory lint rule 3): never keep or re-add it.
+  const decided = new Set(read(file(root, "decisions.md")).match(/\bQ-\d+\b/g) ?? []);
+  drop = [...drop, ...decided];
   const before = openQuestions(root);
   const open = before.filter((q) => !drop.includes(q.id));
   for (const q of questions) if (!drop.includes(q.id) && !open.some((x) => x.id === q.id)) open.push(q);

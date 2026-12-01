@@ -100,7 +100,9 @@ export function takeRequests(root) {
     const f = path.join(requestsDir(root), n);
     try {
       const v = JSON.parse(fs.readFileSync(f, "utf8"));
-      if (isObj(v) && typeof v.action === "string") out.push(v);
+      // The file name starts with the time it was written (ms); a request older than the run is stale.
+      const at = Number(n.split("-")[0]);
+      if (isObj(v) && typeof v.action === "string") out.push({ ...v, _at: Number.isFinite(at) ? at : 0 });
     } catch {
       // dropped
     }
@@ -229,6 +231,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
   const budget = Number.isFinite(opts.budget) && opts.budget > 0 ? opts.budget : config.run.budgetTokens;
   const spentStart = sameRun && Number.isFinite(prev.spentStart) ? prev.spentStart : ledgerTotal(root);
   const keep = (k, empty) => (sameRun && prev[k] !== undefined ? prev[k] : empty);
+  // The owner's answers, rejections and pending follow-ups, and the id counter, outlive a stopped run.
+  const always = (k, empty) => (prev && prev[k] !== undefined ? prev[k] : empty);
 
   let run = writeRun(
     root,
@@ -250,17 +254,26 @@ export async function runEngine(root, opts = {}, deps = {}) {
       skipped: keep("skipped", []),
       autoDecisions: keep("autoDecisions", []),
       tasks: keep("tasks", []),
-      questions: keep("questions", []),
-      answered: keep("answered", []),
-      answers: keep("answers", {}),
-      rejectNotes: keep("rejectNotes", {}),
-      followUps: keep("followUps", []),
+      questions: always("questions", []),
+      answered: always("answered", []),
+      answers: always("answers", {}),
+      rejectNotes: always("rejectNotes", {}),
+      followUps: always("followUps", []),
+      lastD: always("lastD", 0),
     },
     now(),
   );
   const save = (patch) => (run = writeRun(root, patch, now()));
+  // Request files are named with the wall clock (Date.now()), so compare with the wall clock too.
+  const startedMs = sameRun ? Date.parse(prev.startedAt) || Date.now() : Date.now();
   const spent = () => ledgerTotal(root) - spentStart;
   const onBase = () => readState(root).task === null;
+  /** Note D ids handed out, so a parked branch's ids are never reused on another branch. */
+  const usedD = (ids) => {
+    const n = Math.max(run.lastD ?? 0, ...[].concat(ids).map((x) => Number(String(x).slice(2)) || 0));
+    if (n !== run.lastD) save({ lastD: n });
+    return ids;
+  };
   const git1 = (args) => exec("git", args, { cwd: root });
 
   /** Commit `paths` on the base branch (between tasks only); no-op when nothing changed. */
@@ -276,9 +289,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
     if (typeof q !== "string" || typeof text !== "string" || !text.trim()) return;
     const known = [...openQuestions(root), ...run.questions].find((x) => x.id === q);
     try {
-      answerQuestion(root, q, text.trim(), now());
+      usedD(answerQuestion(root, q, text.trim(), now(), run.lastD));
     } catch {
-      appendDecisions(root, "owner", [`Answer to ${q}: ${text.trim()}`], now());
+      usedD(appendDecisions(root, "owner", [`Answer to ${q}: ${text.trim()}`], now(), run.lastD));
     }
     const tasks = new Set([...(known?.blocks ?? "").split(/[,\s]+/).filter(Boolean), ...run.skipped.filter((s) => s.q === q).map((s) => s.task)]);
     const answers = { ...run.answers };
@@ -329,7 +342,10 @@ export async function runEngine(root, opts = {}, deps = {}) {
   /** Between sessions: requests, then budget. Throws Halt to stop. */
   const checkpoint = () => {
     for (const r of takeRequests(root)) {
-      if (r.action === "stop") save({ status: "stopping" });
+      if (r.action === "stop") {
+        // A stop written before this run started (e.g. after stop --now killed the engine) is stale.
+        if (r._at >= startedMs - 1000) save({ status: "stopping" });
+      }
       else if (r.action === "answer") applyAnswer(r);
       else if (r.action === "decision") applyDecision(r);
     }
@@ -339,7 +355,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
   };
 
   const session = async (o) => {
-    const r = await runSession(root, { runId: run.id, ...o });
+    const r = await runSession(root, { runId: run.id, ...o, onSpawn: (p) => save({ current: { ...(run.current ?? {}), sessionPid: p } }) });
     if (r.quota) save({ quota: { ...r.quota, at: now().toISOString() } });
     if (r.limitHit) throw new Halt(STOP.limit);
     if (r.authError) throw new Halt(STOP.auth);
@@ -348,17 +364,53 @@ export async function runEngine(root, opts = {}, deps = {}) {
 
   const oneLine = (s, n = 200) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 
-  /** Record Q-NN on the task branch, park the branch, skip the task (its dependents follow). */
+  /**
+   * Park the branch, then write Q-NN on the base and commit it there at once, so the question is numbered
+   * from the base (never twice) and survives whatever happens later in the run. The task is skipped.
+   */
   function skipWithQuestion(id, reason, condition) {
+    const parked = parkTask(root, id, { reason: "waiting on owner" });
+    if (!parked.ok) throw new Error(parked.message);
     const q = addQuestion(root, { text: oneLine(reason), blocks: id, condition: oneLine(condition) }, now());
+    commitOnBase(["memory-bank"], `docs: ${q} waiting on owner (task ${id})`);
     const text = `${oneLine(reason)}; continue when: ${oneLine(condition)}`;
-    const parked = parkTask(root, id, { reason: q });
     save({
       questions: [...run.questions, { id: q, text, blocks: id }],
       skipped: [...run.skipped, { task: id, reason: oneLine(reason), q }],
       current: null,
     });
-    if (!parked.ok) throw new Error(parked.message);
+  }
+
+  /**
+   * Bring the base into a parked branch. memory-bank conflicts resolve to the base side, except decisions.md and
+   * backlog.md, which keep both sides' lines. A conflict anywhere else aborts: code is never resolved silently.
+   */
+  function updateFromBase() {
+    const m = git1(["merge", "--no-edit", base]);
+    if (m.code === 0) return true;
+    const conflicted = git1(["diff", "--name-only", "--diff-filter=U"]).stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (!conflicted.length || conflicted.some((p) => !p.startsWith("memory-bank/"))) {
+      git1(["merge", "--abort"]);
+      return false;
+    }
+    for (const p of conflicted) {
+      const ours = git1(["show", `:2:${p}`]).stdout.split(/\r?\n/);
+      const theirs = git1(["show", `:3:${p}`]).stdout.split(/\r?\n/);
+      const union = /(decisions|backlog)\.md$/.test(p);
+      let lines = theirs;
+      if (union) {
+        const seen = new Set(theirs);
+        lines = [...theirs.filter((l, i) => !(i === theirs.length - 1 && l === "")), ...ours.filter((l) => l !== "" && !seen.has(l)), ""];
+      }
+      fs.writeFileSync(path.join(root, p), lines.join("\n"));
+      git1(["add", "--", p]);
+    }
+    const c = git1(["commit", "--no-edit", "-q"]);
+    if (c.code !== 0) {
+      git1(["merge", "--abort"]);
+      return false;
+    }
+    return true;
   }
 
   const skipPlain = (task, reason) => save({ skipped: [...run.skipped, { task, reason: oneLine(reason), q: null }], current: null });
@@ -403,17 +455,17 @@ export async function runEngine(root, opts = {}, deps = {}) {
     const branch = `task/${id}-${pkg.slug}`;
     // A parked branch: bring in what the base gained meanwhile (answers, merged tasks); base wins memory-bank conflicts.
     if (!wasActive && /resumed/.test(b.message)) {
-      const m = git1(["merge", "--no-edit", "-X", "theirs", base]);
-      if (m.code !== 0) {
-        git1(["merge", "--abort"]);
-        parkTask(root, id, { reason: "merge from base failed" });
-        skipPlain(id, `could not update the parked branch from ${base}`);
+      if (!updateFromBase()) {
+        const p = parkTask(root, id, { reason: "merge from base failed" });
+        if (!p.ok) throw new Error(p.message);
+        skipPlain(id, `could not update the parked branch from ${base}: a conflict outside memory-bank/`);
         return;
       }
     }
     const st = readState(root);
     const rev = st.reviewer;
     let impl = { ...st.implementer };
+    if (from && run.current?.model) impl = { agent: run.current.agent ?? impl.agent, model: run.current.model };
     const models = new Set([impl.model]);
     const cur = (patch) => save({ current: { ...(run.current ?? {}), task: id, ...patch } });
     cur({ step: from ?? "implement", round: run.current?.round ?? 0, model: impl.model });
@@ -442,7 +494,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
             skipWithQuestion(id, `${b2.detail} (${dec.what})`, "the owner answers this question");
             return null;
           }
-          const dId = addAutoDecision(root, { task: id, ...dec }, now());
+          const dId = usedD(addAutoDecision(root, { task: id, ...dec }, now(), run.lastD));
           save({ autoDecisions: [...run.autoDecisions, { id: dId, task: id, choice: dec.choice, state: "pending" }] });
           checkpoint();
           cur({ step: "implement" });
@@ -499,14 +551,17 @@ export async function runEngine(root, opts = {}, deps = {}) {
       const prevHead = git1(["rev-parse", "HEAD"]).stdout.trim();
       const raise = config.escalation.raiseAfterFixRounds;
       let resume = run.current?.implementerSession ?? null;
-      if (round === raise + 1) {
+      if (round > raise && !run.current?.raised) {
         impl = { ...impl, model: raiseTier(impl.model, config) };
         resume = null;
-      } else if (round === raise + 2 && impl.agent !== "specialist") {
+        cur({ raised: true });
+      } else if (round > raise + 1 && impl.agent !== "specialist" && !run.current?.specialist) {
         impl = { agent: "specialist", model: impl.model };
         resume = null;
+        cur({ specialist: true });
       }
       models.add(impl.model);
+      cur({ model: impl.model, agent: impl.agent });
       const prompt = `Fix these blocking defects:\n${lines.join("\n")}${resume ? "" : `\nPackage: ${pkg.rel} on branch ${branch}.`}`;
       const r = await session({ task: id, step: "fix", phase: "fix", role: impl.agent, agent: impl.agent, model: impl.model, resume: resume ?? undefined, prompt });
       cur({ implementerSession: r.sessionId ?? run.current?.implementerSession, model: impl.model });
@@ -551,6 +606,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     checkpoint();
     cur({ step: "finish" });
     const row = planRow(root, id);
+    if (!run.current?.recorded) {
     recordTaskDone(root, {
       id,
       branch,
@@ -562,8 +618,10 @@ export async function runEngine(root, opts = {}, deps = {}) {
       questions: run.questions,
       drop: run.answered,
     });
-    appendDecisions(root, id, builder.decisions, now());
+    usedD(appendDecisions(root, id, builder.decisions, now(), run.lastD));
     if (rv) appendBacklog(root, rv.shouldFix.map((l) => `${l} (task ${id})`));
+    cur({ recorded: true });
+    }
     let f = finishTask(root, id, { title: pkg.title, noPush: localMode });
     if (!f.ok && /next: fix round/.test(f.message)) {
       const gateLines = f.message.split(/\r?\n/).filter((l) => l.trim() && !/^next: fix round/.test(l) && !/^(tokens|memory|gate: already)/.test(l));
@@ -575,7 +633,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     }
     if (!f.ok) {
       const p = parkTask(root, id, { reason: "finish refused" });
-      void p;
+      if (!p.ok) throw new Error(`finish refused and the task could not be parked: ${p.message}`);
       skipPlain(id, `finish refused: ${f.message.split("\n").at(-1)}`);
       return;
     }
@@ -671,12 +729,20 @@ export async function runCommand(args, ctx) {
     return 0;
   }
   if (sub === "stop" && (rest.length === 0 || (rest.length === 1 && rest[0] === "--now"))) {
-    writeRequest(root, "stop");
-    if (rest[0] === "--now") {
-      const lock = runLock(root);
-      if (lock.held) killPid(lock.pid);
-      writeRun(root, { status: "stopped", reason: STOP.owner, endedAt: new Date().toISOString() });
+    const lock = runLock(root);
+    if (!lock.held) {
+      ctx.stdout("no run is active\n");
+      return 0;
     }
+    if (rest[0] === "--now") {
+      killPid(lock.pid);
+      const sp = readRun(root)?.current?.sessionPid;
+      if (Number.isInteger(sp)) killPid(sp);
+      writeRun(root, { status: "stopped", reason: STOP.owner, endedAt: new Date().toISOString() });
+      ctx.stdout("run stopped\n");
+      return 0;
+    }
+    writeRequest(root, "stop");
     ctx.stdout("stop requested\n");
     return 0;
   }

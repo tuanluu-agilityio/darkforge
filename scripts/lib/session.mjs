@@ -221,7 +221,7 @@ export async function runSession(root, opts, deps = {}) {
 
   let r;
   try {
-    r = await spawn(config.run.claudeCommand, args, { cwd: root, env, onLine, timeoutMs: opts.timeoutMs ?? config.run.sessionTimeoutMinutes * 60_000 });
+    r = await spawn(config.run.claudeCommand, args, { cwd: root, env, onLine, onSpawn: opts.onSpawn, timeoutMs: opts.timeoutMs ?? config.run.sessionTimeoutMinutes * 60_000 });
   } catch (e) {
     if (e?.code === "ENOENT" || e?.code === "EINVAL") {
       throw new Error(`cannot start ${config.run.claudeCommand}; set run.claudeCommand in .darkforge/config.json to the claude executable (${e.code})`);

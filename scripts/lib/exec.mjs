@@ -54,7 +54,7 @@ function killTree(child) {
   }
 }
 
-const realStream = (cmd, args = [], { cwd, env, onLine = () => {}, timeoutMs = 0 } = {}) =>
+const realStream = (cmd, args = [], { cwd, env, onLine = () => {}, onSpawn = () => {}, timeoutMs = 0 } = {}) =>
   new Promise((resolve, reject) => {
     let child;
     try {
@@ -66,6 +66,7 @@ const realStream = (cmd, args = [], { cwd, env, onLine = () => {}, timeoutMs = 0
     }
     let timedOut = false;
     let timer = null;
+    if (child.pid) onSpawn(child.pid);
     child.once("error", (e) => {
       clearTimeout(timer);
       reject(e);

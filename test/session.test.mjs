@@ -105,6 +105,13 @@ test("redacts bearer, key=, sk-, ghp_, long base64", () => {
   assert.equal(redact("npm test -- merge"), "npm test -- merge");
 });
 
+test("redact keeps long file paths readable", () => {
+  const win = 'cd "C:\\Users\\Client\\AppData\\Local\\Temp\\claude\\359fa902b90ead3f\\280aabb4\\scratchpad\\accept" && node --test';
+  const unix = "cat /home/someone/projects/very-long-project-name/src/components/settings/panel.ts";
+  assert.equal(redact(win), win);
+  assert.equal(redact(unix), unix);
+});
+
 test("never logs tool_result content", () => {
   const events = FIXTURE.split("\n").filter(Boolean).flatMap((l) => toEvents(l, ctx));
   const text = JSON.stringify(events);

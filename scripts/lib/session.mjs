@@ -72,7 +72,8 @@ export function redact(text) {
     .replace(/sk-[A-Za-z0-9_-]{8,}/g, "[redacted]")
     .replace(/gh[pousr]_[A-Za-z0-9]{20,}/g, "[redacted]")
     .replace(/xox[abprs]-\S+/g, "[redacted]")
-    .replace(/[A-Za-z0-9+/=_-]{40,}/g, "[redacted]");
+    // Long opaque tokens; "/" is left out so long file paths stay readable (path segments are short).
+    .replace(/[A-Za-z0-9+=_-]{40,}/g, "[redacted]");
 }
 
 const cut = (s) => (s.length > TARGET_MAX ? s.slice(0, TARGET_MAX) : s);

@@ -84,7 +84,7 @@ git commit -m "docs(spike): claude -p behaviour for the run engine"
 - Test: `test/config.test.mjs`, `test/agents.test.mjs`, `test/init.test.mjs`
 
 **Interfaces:**
-- Produces: `config.run = { autonomy: "decide-safe"|"ask", budgetTokens: 0, sessionTimeoutMinutes: 45, stallWarnMinutes: 10, allowPush: false, allowWeb: false, denyRead: [], claudeCommand: "claude" }`.
+- Produces: `config.run = { autonomy: "decide-safe"|"ask", budgetTokens: 0, sessionTimeoutMinutes: 45, stallWarnMinutes: 10, allowPush: false, allowWeb: false, denyRead: [], keepPlugins: ["darkforge", "superpowers"], claudeCommand: "claude" }` (spike: `keepPlugins` added).
 - Produces: builder-family report contract: first line `DONE`, `BLOCKED: <what is missing; condition to continue>` or `QUESTION: <the decision needed; options>`; lines `Decisions: <one per line or none>` and `How to try: <how the owner sees it working>`.
 
 - [ ] **Step 1: Failing tests**
@@ -141,7 +141,7 @@ Current phase = the lowest-numbered phase plan that has a `P<N>` progress row `d
 **Interfaces:**
 - Produces: when `env.DARKFORGE_RUN_PHASE` ∈ `PHASES` and `env.DARKFORGE_RUN_AGENT` is a lowercase name, `recordStop(root, input, now, env = process.env)` writes `{ task: state.task, phase: <env phase>, kind: "run", agent: <env agent>, run: env.DARKFORGE_RUN_ID ?? null }` and does not touch `lastTask`. Otherwise unchanged.
 
-(If the Task 1 spike shows hooks do not inherit env: instead, `recordStop` returns null when `.darkforge/run.json` names a live run whose `currentSessionId` equals `input.session_id`, and Task 8 appends the record from the stream `result` usage with `appendRecord`. Step 1 tests change accordingly.)
+(Spike confirmed: Stop fires in `-p` sessions and hooks inherit the environment.)
 
 - [ ] **Step 1: Failing tests**
   - `run env records phase and agent` → env `{DARKFORGE_RUN_PHASE:"review", DARKFORGE_RUN_AGENT:"reviewer", DARKFORGE_RUN_ID:"r1"}` → record `phase:"review", kind:"run", agent:"reviewer", run:"r1"`.
@@ -186,13 +186,13 @@ Current phase = the lowest-numbered phase plan that has a `P<N>` progress row `d
 - Test: `test/session.test.mjs`, fixtures `test/fixtures/stream/*.jsonl` (from Task 1)
 
 **Interfaces:**
-- Produces (exec): `spawnStream(cmd, args, { cwd, env, onLine, timeoutMs }) → Promise<{ code, timedOut }>`; on timeout kills the process tree (Windows `taskkill /pid <pid> /T /F`, else `process.kill(-pid)` with `detached:true`). Command resolution per the Task 1 finding.
+- Produces (exec): `spawnStream(cmd, args, { cwd, env, onLine, timeoutMs }) → Promise<{ code, timedOut }>`; on timeout kills the process tree (Windows `taskkill /pid <pid> /T /F`, else `process.kill(-pid)` with `detached:true`). Spawns `cmd` without a shell, stdin `ignore`; an `ENOENT`/`EINVAL` spawn error rejects with `cannot start <cmd>; set run.claudeCommand in .darkforge/config.json to the claude executable`. Kill on Windows: `taskkill /pid <pid> /T /F` (spike-verified).
 - Produces (session):
-  - `runSettings(config) → object` — `permissions.deny` with `Read(**/.env*)`, `Read(**/*.pem)`, `Read(**/*.key)`, `Read(**/id_rsa*)`, `Read(**/id_ed25519*)`, `Read(**/credentials*)`, `Read(**/*.p12)`, each `config.run.denyRead` glob as `Read(<glob>)`, `Bash(git push:*)`, `Bash(gh:*)`, `Bash(npm publish:*)`, plus `WebFetch` and `WebSearch` unless `config.run.allowWeb`; plus the shell-read denies the spike found necessary.
-  - `sessionArgs({ prompt, model, systemFile, settingsFile, resume, readOnly }) → string[]` — `-p <prompt> --model <model> --output-format stream-json --verbose --append-system-prompt-file <systemFile> --settings <settingsFile>`; `--resume <id>` when given; `readOnly` adds `--disallowedTools Edit Write NotebookEdit MultiEdit`.
+  - `runSettings(config) → object` — `permissions.deny` with `Read(**/.env*)`, `Read(**/*.pem)`, `Read(**/*.key)`, `Read(**/id_rsa*)`, `Read(**/id_ed25519*)`, `Read(**/credentials*)`, `Read(**/*.p12)`, each `config.run.denyRead` glob as `Read(<glob>)`, `Bash(git push:*)`, `Bash(gh:*)`, `Bash(npm publish:*)`, plus `WebFetch` and `WebSearch` unless `config.run.allowWeb`; `permissions.allow`: `Bash`, `PowerShell`, `Read`, `Edit`, `Write`, `Glob`, `Grep`; `enabledPlugins`: every key of the user settings `enabledPlugins` (`~/.claude/settings.json`, passed in as `userPlugins`) whose name part is not in `config.run.keepPlugins` set to `false`. Signature `runSettings(config, { userPlugins = {} } = {})`.
+  - `sessionArgs({ prompt, model, systemFile, settingsFile, resume, readOnly }) → string[]` — `-p <prompt> --model <model> --output-format stream-json --verbose --append-system-prompt-file <systemFile> --settings <settingsFile>`; `--resume <id>` when given; always `--permission-mode acceptEdits --strict-mcp-config`; `readOnly` adds `--disallowedTools Edit Write NotebookEdit MultiEdit`.
   - `redact(text) → string` — replaces with `[redacted]`: `Bearer \S+`, `(key|token|secret|password)=\S+` (case-insensitive), `sk-[A-Za-z0-9_-]{8,}`, `gh[pousr]_[A-Za-z0-9]{20,}`, `xox[abprs]-\S+`, any `[A-Za-z0-9+/=_-]{40,}`.
-  - `toEvent(line, ctx) → event | null` — `ctx = {task, step, role}`; tool_use → `{at, task, step, role, kind:"tool", tool, target}` where target = `file_path`/`path`/`pattern` for file tools, `redact(command)` cut to 120 chars for Bash/PowerShell; tool_result → `{kind:"result", ok: !is_error}` (no content); final result → `{kind:"status", sessionId, usage, isError, limitHit}`; anything else null.
-  - `runSession(root, opts, deps = { spawnStream }) → Promise<{ code, timedOut, sessionId, reportText, usage, limitHit }>` — writes the system file (agent body without frontmatter + `templates/run-policy.md`) and settings file under `.darkforge/runs/<runId>/`, sets env `DARKFORGE_RUN_ID/PHASE/AGENT`, appends each event to `.darkforge/runs/<runId>.jsonl`, returns the final assistant text as `reportText`.
+  - `toEvent(line, ctx) → event | null` — `ctx = {task, step, role}`; tool_use → `{at, task, step, role, kind:"tool", tool, target}` where target = `file_path`/`path`/`pattern` for file tools, `redact(command)` cut to 120 chars for Bash/PowerShell; tool_result → `{kind:"result", ok: !is_error}` (no content); `rate_limit_event` → `{kind:"quota", status, fiveHour, sevenDay, resetsAt}` (utilisations 0–1) and `limitHit` when status is not `allowed`; final result → `{kind:"status", sessionId, usage, isError, limitHit, authError}` where `limitHit` = `is_error` and (`api_error_status` 429 or text /usage limit|rate limit|quota/i), `authError` = `is_error` and text /log ?in|authenticat|credential/i; anything else null.
+  - `runSession(root, opts, deps = { spawnStream }) → Promise<{ code, timedOut, sessionId, reportText, usage, limitHit, authError, quota }>` — writes the system file (agent body without frontmatter + `templates/run-policy.md`) and settings file under `.darkforge/runs/<runId>/`, sets env `DARKFORGE_RUN_ID/PHASE/AGENT`, appends each event to `.darkforge/runs/<runId>.jsonl`, returns the final assistant text as `reportText`.
   - `pruneRuns(root, keep = 20)`.
 
 - [ ] **Step 1: Failing tests**
@@ -202,11 +202,30 @@ Current phase = the lowest-numbered phase plan that has a `P<N>` progress row `d
   - `never logs tool_result content` → event for a tool_result line has no field containing the fixture's content string.
   - `bash target cut to 120 chars`.
   - `runSession replays approved.jsonl` → fake `spawnStream` feeds the fixture; result has the session id and usage from the fixture; event log has one line per tool call.
-  - `limit error sets limitHit` (fixture or synthetic result per Task 1 finding).
+  - `limit error sets limitHit` (synthetic `rate_limit_event` with status `rejected`, and synthetic result `is_error` + 429).
+  - `quota event carries utilisation` → fixture `rate_limit_event` → `fiveHour 0.2`, `sevenDay 0.48`.
+  - `runSettings disables plugins not kept` → userPlugins `{"a@m":true,"darkforge@d":true}` → `enabledPlugins` `{"a@m":false}`.
+  - `spawn EINVAL names run.claudeCommand`.
   - `kill tree on timeout` → fake child ignores the first signal → `timedOut:true` and the kill command was issued.
   - `pruneRuns keeps 20`.
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** `npm test` → PASS.
 - [ ] **Step 5:** Commit `feat(run): claude -p session runner with redacted event log`.
+
+---
+
+### Task 6b: Run guard hook (from the spike)
+
+**Files:**
+- Create: `hooks/run-guard.mjs`, `scripts/lib/runguard.mjs`
+- Modify: `hooks/hooks.json` (PreToolUse matcher `Bash|PowerShell|Read|Edit|Write`)
+- Test: `test/runguard.test.mjs`
+
+**Interfaces:**
+- Produces: `guardRunTool(input, env, config) → { allow: true } | { allow: false, reason }`. Active only when `env.DARKFORGE_RUN_ID` is set (manual sessions: always allow). Denies: Read/Edit/Write whose `file_path` basename matches the secret patterns of `runSettings` (plus `config.run.denyRead`); Bash/PowerShell whose command text contains a secret file name pattern (`.env`, `.pem`, `.key`, `id_rsa`, `id_ed25519`, `credentials`, `.p12`), `git push`, `gh `, `npm publish`. Hook output: `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":<reason>}}`; silent on allow and on malformed input.
+
+- [ ] **Step 1: Failing tests** — `manual session allows everything`; `run denies node readFileSync .env`; `run denies git push and gh pr`; `run allows npm test`; `run denies Read of id_rsa`; `hook prints deny JSON` (spawn the hook with a sample input).
+- [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** `npm test` → PASS.
+- [ ] **Step 5:** Commit `feat(run): guard hook for run sessions`.
 
 ---
 
@@ -317,7 +336,7 @@ Current phase = the lowest-numbered phase plan that has a `P<N>` progress row `d
 - Produces:
   - `POST <base>api/<action>` for `run-next`, `run-phase`, `stop`, `answer`, `decision` (bodies per spec §5.10). Checks in order: token path (404), method (405), Host (421), `Origin` === `http://127.0.0.1:<port>` or `http://localhost:<port>` (403), `Content-Type` starts `application/json` (415), body ≤ 16384 bytes (413), JSON object with only the action's keys and right types (400), unknown action (404). Response `{ ok, message }` JSON.
   - With a run active: every action becomes `.darkforge/run-requests/<Date.now()>-<action>.json`; `run-next`/`run-phase` → 409 `a run is already active`. With no run: `answer` and `decision approve` applied directly; `decision reject` and `run-*` start the engine detached (`spawn(process.execPath, [darkforge.mjs, "run", ...flags], { detached:true, stdio:"ignore", cwd:root }).unref()` through an injectable `startEngine` option for tests).
-  - `collect()` gains `run: { status, reason, mode, current, elapsedMs, spent, budget, skipped, autoDecisions, stalled, activity: last 30 events, summary }` (null when no `run.json`); `WATCHED` adds `.darkforge/runs` and `signature()` includes `run.json` and the current event log.
+  - `collect()` gains `run: { status, reason, mode, current, elapsedMs, spent, budget, skipped, autoDecisions, stalled, quota: last quota event or null, activity: last 30 events, summary }` (null when no `run.json`); `WATCHED` adds `.darkforge/runs` and `signature()` includes `run.json` and the current event log.
   - Page: pipeline row, activity list, queue/skipped, auto decisions with Approve/Reject (+ note), questions with answer box, buttons Run next task / Run phase / Stop, budget field, "allow push for this run" checkbox, stall banner, summary panel. Buttons use `fetch` POST JSON with the page origin; text only through `textContent`. Static `--out` render has no controls (`live:false`).
 - [ ] **Step 1: Failing tests**
   - `POST without matching Origin is 403`, `text/plain simple request is refused` (415), `oversized body is 413`, `unknown action is 404`, `extra key is 400`, `GET api is 405`.

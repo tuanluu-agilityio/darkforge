@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import readline from "node:readline";
 
 const real = {
   run(cmd, args = [], opts = {}) {
@@ -33,4 +34,67 @@ export function run(cmd, args = [], opts = {}) {
 
 export function runShell(command, opts = {}) {
   return runner ? runner(command, [], { ...opts, shell: true }) : real.runShell(command, opts);
+}
+
+/** Kill a process and all its children: taskkill /T on Windows, the process group elsewhere. */
+function killTree(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+  } else {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // already gone
+      }
+    }
+  }
+}
+
+const realStream = (cmd, args = [], { cwd, env, onLine = () => {}, timeoutMs = 0 } = {}) =>
+  new Promise((resolve, reject) => {
+    let child;
+    try {
+      // No shell: arguments never pass through a command interpreter. stdin ignored (claude -p waits for it otherwise).
+      child = spawn(cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
+    } catch (e) {
+      reject(e);
+      return;
+    }
+    let timedOut = false;
+    let timer = null;
+    child.once("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    readline.createInterface({ input: child.stdout }).on("line", (l) => onLine(l));
+    child.stderr.resume();
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        killTree(child);
+      }, timeoutMs);
+    }
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code: code ?? 1, timedOut });
+    });
+  });
+
+let streamRunner = null;
+
+/** Replace the streaming runner (tests). fake(cmd, args, opts) => Promise<{code, timedOut}>. */
+export function setStreamRunner(fake) {
+  streamRunner = fake;
+}
+export function resetStreamRunner() {
+  streamRunner = null;
+}
+
+/** Run a command, calling onLine for each stdout line; kills the whole tree after timeoutMs. */
+export function spawnStream(cmd, args = [], opts = {}) {
+  return streamRunner ? streamRunner(cmd, args, opts) : realStream(cmd, args, opts);
 }

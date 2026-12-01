@@ -20,6 +20,12 @@
 - `task begin` resumes a task whose branch exists while no task is active (a task set aside by a run).
 - The dashboard's live server accepts an allow-listed set of POST actions from its own page; the static page stays read-only.
 
+### Known issues
+
+- The run budget counts recorded tokens, about 90% of which are cache reads, and is checked between sessions, so one session can overshoot it. Claude Code's built-in plugins still load in run sessions.
+- A manual `/darkforge:next-task` that resumes a task set aside by a run does not merge the base branch into it first (a run does).
+- Two very quick clicks on Run can start two engines; a crash between a follow-up package being written and committed can write it twice.
+
 ## [0.6.0] - 2026-11-30
 
 ### Added

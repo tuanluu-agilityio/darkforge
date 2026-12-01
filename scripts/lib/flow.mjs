@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { loadConfig } from "./config.mjs";
 import { run } from "./exec.mjs";
-import { gateFresh, runGate } from "./gate.mjs";
+import { DIRTY_PATHSPEC, gateFresh, runGate } from "./gate.mjs";
 import { decide } from "./guard.mjs";
 import { readRecords } from "./ledger.mjs";
 import { lintMemory } from "./memory.mjs";
@@ -25,7 +25,7 @@ const read = (file) => {
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** The one docs/tasks/<id>-<slug>.md file, or an error message. */
-function findPackage(root, id) {
+export function findPackage(root, id) {
   const dir = path.join(root, "docs", "tasks");
   let names;
   try {
@@ -95,7 +95,7 @@ const block = (id, h, base, extra = "") =>
   ].join("\n");
 
 /** Read the package, check it can run, start (or resume) the task branch, print who does what. */
-export function beginTask(root, id) {
+export function beginTask(root, id, { noPush = false } = {}) {
   if (typeof id !== "string" || !ID_RE.test(id)) return fail(`invalid id "${id ?? ""}": use letters and digits only`);
   const loaded = loadConfig(root);
   if (!loaded.ok) return fail(loaded.error);
@@ -116,13 +116,28 @@ export function beginTask(root, id) {
   const blocked = blockingQuestions(root, id);
   if (blocked.length) return fail(`refused: task ${id} is blocked by ${blocked.join(", ")} under "## Waiting on owner" in memory-bank/activeContext.md`);
 
-  const base = config.git.remote ? `${config.git.remote}/${config.git.baseBranch}` : config.git.baseBranch;
+  const base = config.git.remote && !noPush ? `${config.git.remote}/${config.git.baseBranch}` : config.git.baseBranch;
   const current = run("git", ["branch", "--show-current"], { cwd: root }).stdout.trim();
   if (readState(root).task === id && current === h.branch) {
     writeState(root, { implementer: h.implementer, reviewer: h.reviewer });
     return { ok: true, message: block(id, h, base, "resumed") };
   }
-  const s = startTask(root, id, pkg.slug);
+  // A parked task (df run skipped it) keeps its branch: resume it when it is the only branch for the id.
+  if (readState(root).task === null) {
+    const list = run("git", ["branch", "--list", `task/${id}-*`], { cwd: root });
+    const names = list.code === 0 ? list.stdout.split(/\r?\n/).map((l) => l.replace(/^[*+]?\s+/, "").trim()).filter(Boolean) : [];
+    if (names.length === 1 && names[0] === h.branch) {
+      const dirty = run("git", ["status", "--porcelain", "--", ...DIRTY_PATHSPEC], { cwd: root });
+      if (dirty.code !== 0 || dirty.stdout.trim()) {
+        return fail(`refused: working tree has uncommitted changes; commit or stash them before resuming ${h.branch}:\n${dirty.stdout.trimEnd()}`);
+      }
+      const sw = run("git", ["switch", h.branch], { cwd: root });
+      if (sw.code !== 0) return fail(`refused: cannot switch to ${h.branch}:\n${[sw.stdout, sw.stderr].join("\n").trim()}`);
+      writeState(root, { task: id, phase: "implement", lastTask: null, implementer: h.implementer, reviewer: h.reviewer, round: 0 });
+      return { ok: true, message: block(id, h, base, "resumed") };
+    }
+  }
+  const s = startTask(root, id, pkg.slug, { noPush });
   if (!s.ok) return s;
   writeState(root, { implementer: h.implementer, reviewer: h.reviewer, round: 0 });
   return { ok: true, message: block(id, h, base) };
@@ -167,7 +182,7 @@ const out = (r) => [r.stdout, r.stderr].map((s) => (s ?? "").trim()).filter(Bool
  * Close a task: token total into progress.md, commit memory-bank/, memory lint, gate, merge, ledger row.
  * Stops at the first failure with that step's output; a re-run continues where it stopped.
  */
-export function finishTask(root, id, { title } = {}) {
+export function finishTask(root, id, { title, noPush = false } = {}) {
   if (typeof id !== "string" || !ID_RE.test(id)) return fail(`invalid id "${id ?? ""}": use letters and digits only`);
   if (typeof title !== "string" || !title.trim()) return fail("a non-empty --title is required");
   // Only on this task's own branch while it is active: never commit memory-bank/ onto the base or another task.
@@ -180,7 +195,7 @@ export function finishTask(root, id, { title } = {}) {
 
   // The gate already passed on this exact commit (a re-run after a merge refusal or a merge queue):
   // change nothing and go straight to the merge, so the gated commit stays the one that merges.
-  if (gateFresh(root)) return merge(root, id, title, ["gate: already passed on this commit"]);
+  if (gateFresh(root)) return merge(root, id, title, ["gate: already passed on this commit"], noPush);
 
   if (fillTokens(root, id, taskTokens(root, id).total)) done.push("tokens: progress.md row filled");
   const changes = git(root, ["status", "--porcelain", "--", "memory-bank"]);
@@ -200,12 +215,12 @@ export function finishTask(root, id, { title } = {}) {
   const gate = runGate(root);
   if (!gate.ok) return fail([...done, gate.output, "next: fix round (send these lines to the implementer), then re-run task finish"].join("\n"));
   done.push(gate.output);
-  return merge(root, id, title, done);
+  return merge(root, id, title, done, noPush);
 }
 
-function merge(root, id, title, done) {
+function merge(root, id, title, done, noPush = false) {
   writeState(root, { phase: "orchestrator" });
-  const merged = mergeTask(root, id, { title });
+  const merged = mergeTask(root, id, { title, noPush });
   if (!merged.ok) return fail([...done, merged.message].join("\n"));
   done.push(merged.message);
   const t = taskTokens(root, id);

@@ -439,3 +439,42 @@ test("Stop with no waiting leaves state.json untouched; with waiting it clears i
   runHook(dir, hookInput("stop.json", { cwd: dir, transcript_path: t }));
   assert.equal(readState(dir).waiting, undefined);
 });
+
+// ---- run sessions (df run) ----
+
+function runHookEnv(cwd, input, env) {
+  return spawnSync(process.execPath, [hook], { cwd, input: JSON.stringify(input), encoding: "utf8", env: { ...process.env, ...env } });
+}
+const clean = { DARKFORGE_RUN_ID: "", DARKFORGE_RUN_PHASE: "", DARKFORGE_RUN_AGENT: "" };
+
+test("run env records phase and agent", () => {
+  const dir = tmpProject();
+  writeState(dir, { task: "001", phase: "implement", lastTask: "000" });
+  const r = runHookEnv(dir, hookInput("stop.json", { cwd: dir, transcript_path: path.join(transcripts, "main.jsonl") }),
+    { DARKFORGE_RUN_PHASE: "review", DARKFORGE_RUN_AGENT: "reviewer", DARKFORGE_RUN_ID: "r1" });
+  assert.equal(r.status, 0);
+  const [rec] = records(dir);
+  assert.equal(rec.task, "001");
+  assert.equal(rec.phase, "review");
+  assert.equal(rec.kind, "run");
+  assert.equal(rec.agent, "reviewer");
+  assert.equal(rec.run, "r1");
+  assert.equal(readState(dir).lastTask, "000", "a run session never clears lastTask");
+});
+
+test("bad run env falls back to orchestrator", () => {
+  const dir = tmpProject();
+  runHookEnv(dir, hookInput("stop.json", { cwd: dir, transcript_path: path.join(transcripts, "main.jsonl") }),
+    { ...clean, DARKFORGE_RUN_PHASE: "deploy", DARKFORGE_RUN_AGENT: "reviewer" });
+  const [rec] = records(dir);
+  assert.equal(rec.phase, "orchestrator");
+  assert.equal(rec.kind, "orchestrator");
+  assert.equal(rec.agent, null);
+});
+
+test("taskTokens counts run records by phase", async () => {
+  const { taskTokens } = await import("../scripts/lib/flow.mjs");
+  const dir = tmpProject();
+  appendRecord(dir, { at: "2026-12-01T00:00:00.000Z", task: "001", phase: "review", kind: "run", agent: "reviewer", model: "m", tokens: 100 });
+  assert.equal(taskTokens(dir, "001").review, 100);
+});

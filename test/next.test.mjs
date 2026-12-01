@@ -1,0 +1,91 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { applyInit } from "../scripts/lib/init.mjs";
+import { nextTask } from "../scripts/lib/next.mjs";
+import { main } from "../scripts/darkforge.mjs";
+
+const PLAN =
+  "# Phase 1: Core\n\n## Tasks\n\n| Task | Title | Depends | Risk |\n|---|---|---|---|\n" +
+  "| 001 | One | none | low |\n| 002 | Two | 001 | low |\n| 003 | Three | - | low |\n| 004 | Four | 002 | low |\n\n## Exit checklist\n";
+
+/** rows: { id: status } for progress.md; P1 plan row is added unless plan === false. */
+function project(t, { rows = {}, plan = true, waiting = "", planFile = PLAN } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "df next "));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  applyInit(root, { config: { project: { name: "next" } } });
+  fs.mkdirSync(path.join(root, "docs", "plans"), { recursive: true });
+  if (planFile) fs.writeFileSync(path.join(root, "docs", "plans", "phase-1-core.md"), planFile);
+  const all = plan ? { P1: "done", ...rows } : rows;
+  const lines = Object.entries(all).map(([id, s]) => `| ${id} | task/${id}-x | builder | sonnet | ${s} | - |`);
+  fs.appendFileSync(path.join(root, "memory-bank", "progress.md"), lines.join("\n") + (lines.length ? "\n" : ""));
+  if (waiting) {
+    const f = path.join(root, "memory-bank", "activeContext.md");
+    fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace("## Waiting on owner\n", `## Waiting on owner\n\n| ID | Question | Blocks |\n|---|---|---|\n${waiting}\n`));
+  }
+  return root;
+}
+
+test("first task in table order", (t) => {
+  assert.deepEqual(nextTask(project(t)), { kind: "task", id: "001" });
+});
+
+test("dependency not done is skipped over", (t) => {
+  assert.deepEqual(nextTask(project(t, { rows: { "001": "done" } })), { kind: "task", id: "002" });
+  assert.deepEqual(nextTask(project(t), { skipped: ["001"] }), { kind: "task", id: "003" });
+});
+
+test("auto-merge pending is not done", (t) => {
+  const root = project(t, { rows: { "001": "auto-merge pending", "003": "done" } });
+  assert.deepEqual(nextTask(root), { kind: "waiting-merge", ids: ["001"] });
+});
+
+test("skipped task and dependents excluded", (t) => {
+  const root = project(t, { rows: { "001": "done", "003": "done" } });
+  assert.deepEqual(nextTask(root, { skipped: ["002"] }), { kind: "none", skipped: ["002"] });
+});
+
+test("waiting-on-owner row blocks", (t) => {
+  const root = project(t, { waiting: "| Q-01 | Which format? | 001 |" });
+  assert.deepEqual(nextTask(root), { kind: "task", id: "003" });
+});
+
+test("all done gives phase-review", (t) => {
+  const root = project(t, { rows: { "001": "done", "002": "done", "003": "done", "004": "done" } });
+  assert.deepEqual(nextTask(root), { kind: "phase-review", phase: 1 });
+});
+
+test("reviewed phase moves on to plan", (t) => {
+  const root = project(t, { rows: { "001": "done", "002": "done", "003": "done", "004": "done", P1R: "done" } });
+  assert.deepEqual(nextTask(root), { kind: "plan" });
+});
+
+test("no plan gives plan", (t) => {
+  assert.deepEqual(nextTask(project(t, { planFile: null })), { kind: "plan" });
+  assert.deepEqual(nextTask(project(t, { plan: false })), { kind: "plan" });
+});
+
+test("cli prints task 001", async (t) => {
+  const root = project(t);
+  let out = "";
+  const code = await main(["task", "next"], { cwd: root, stdout: (s) => (out += s), stderr: () => {} });
+  assert.equal(code, 0);
+  assert.equal(out, "task 001\n");
+});
+
+test("cli prints waiting-merge and phase-review forms", async (t) => {
+  const run = async (root) => {
+    let out = "";
+    await main(["task", "next"], { cwd: root, stdout: (s) => (out += s), stderr: () => {} });
+    return out;
+  };
+  assert.equal(await run(project(t, { rows: { "001": "auto-merge pending", "003": "done" } })), "waiting-merge 001\n");
+  assert.equal(await run(project(t, { rows: { "001": "done", "002": "done", "003": "done", "004": "done" } })), "phase-review P1\n");
+});
+
+test("final #5: a second phase review (P1R2) counts as reviewed", (t) => {
+  const root = project(t, { rows: { "001": "done", "002": "done", "003": "done", "004": "done", P1R2: "done" } });
+  assert.deepEqual(nextTask(root), { kind: "plan" });
+});

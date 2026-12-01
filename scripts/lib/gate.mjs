@@ -26,6 +26,9 @@ export const DIRTY_PATHSPEC = [
   ":(exclude).darkforge/gate.json",
   ":(exclude).darkforge/offsets",
   ":(exclude).darkforge/ledger.jsonl",
+  ":(exclude).darkforge/run.json",
+  ":(exclude).darkforge/runs",
+  ":(exclude).darkforge/run-requests",
 ];
 
 /** True when the working tree has uncommitted or untracked changes, or when `git status` fails. */

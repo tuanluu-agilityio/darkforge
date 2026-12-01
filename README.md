@@ -35,7 +35,7 @@ No npm dependencies, no network access except `git` and `gh` (`dashboard --watch
 
 1. `/darkforge:init` in your repository: answer the interview (one question at a time).
 2. `/darkforge:plan-phase`: plan the first phase and its task packages.
-3. `/darkforge:next-task`: run one task end to end; then `/clear` and repeat.
+3. `/darkforge:next-task`: run one task end to end; then `/clear` and repeat. Or run the rest of the phase unattended from the live dashboard (`dashboard --watch --open`, Run phase) or `darkforge run`: one fresh `claude -p` session per role, a decision step for safe open questions, and a summary at the end.
 4. `/darkforge:phase-review`: close the phase.
 5. `/darkforge:status` at any time; ask it for a visual view, or run `darkforge dashboard --open`, for a one-page HTML dashboard.
 

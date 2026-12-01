@@ -1,0 +1,172 @@
+// Memory-bank writes done by Node during df run (the manual next-task flow writes the same rows by model).
+// Every function keeps `memory lint` passing.
+import fs from "node:fs";
+import path from "node:path";
+import { formatNext, nextTask } from "./next.mjs";
+
+const file = (root, f) => path.join(root, "memory-bank", f);
+const read = (p) => {
+  try {
+    return fs.readFileSync(p, "utf8").replace(/^﻿/, "");
+  } catch {
+    return "";
+  }
+};
+const cell = (s) => String(s ?? "").replace(/\r?\n/g, " ").replace(/\|/g, "/").trim() || "-";
+const day = (now) => now.toISOString().slice(0, 10);
+
+/** Replace the body of `## heading` (up to the next `#`/`##` heading); comment lines in it are kept. */
+function setSection(text, heading, body) {
+  const ls = text.split(/\r?\n/);
+  const start = ls.findIndex((l) => l.trim() === heading);
+  if (start < 0) return `${text.replace(/\n*$/, "")}\n\n${heading}\n\n${body.join("\n")}\n`;
+  let end = ls.findIndex((l, i) => i > start && /^#{1,2} /.test(l));
+  if (end < 0) end = ls.length;
+  const comments = ls.slice(start + 1, end).filter((l) => /^\s*<!--.*-->\s*$/.test(l));
+  const tail = ls.slice(end);
+  const out = [...ls.slice(0, start + 1), "", ...comments, ...body, ...(tail.length ? [""] : []), ...tail];
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\n*$/, "\n");
+}
+
+function sectionLines(text, heading) {
+  const ls = text.split(/\r?\n/);
+  const start = ls.findIndex((l) => l.trim() === heading);
+  if (start < 0) return [];
+  let end = ls.findIndex((l, i) => i > start && /^#{1,2} /.test(l));
+  if (end < 0) end = ls.length;
+  return ls.slice(start + 1, end);
+}
+
+/** Open questions under `## Waiting on owner`: [{ id, text, blocks }]. */
+export function openQuestions(root) {
+  return sectionLines(read(file(root, "activeContext.md")), "## Waiting on owner")
+    .map((l) => l.trim().match(/^\|\s*(Q-\d+)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|$/))
+    .filter(Boolean)
+    .map((m) => ({ id: m[1], text: m[2], blocks: m[3] }));
+}
+
+const isPlaceholder = (l) => /^\s*(none|-)\.?\s*$/i.test(l);
+const isTableLine = (l) => /^\s*\|.*\|\s*$/.test(l);
+
+/** Rewrite the questions table; other lines in the section (free-form Q-NN written by skills) are kept. */
+function writeQuestions(root, questions) {
+  const f = file(root, "activeContext.md");
+  const text = read(f);
+  const free = sectionLines(text, "## Waiting on owner").filter((l) => l.trim() && !isTableLine(l) && !isPlaceholder(l) && !/^\s*<!--.*-->\s*$/.test(l));
+  const table = questions.length
+    ? ["| ID | Question | Blocks |", "|---|---|---|", ...questions.map((q) => `| ${q.id} | ${cell(q.text)} | ${cell(q.blocks)} |`)]
+    : [];
+  const body = [...free, ...(free.length && table.length ? [""] : []), ...table];
+  fs.writeFileSync(f, setSection(text, "## Waiting on owner", body.length ? body : ["None."]));
+}
+
+const maxId = (text, prefix) => Math.max(0, ...[...text.matchAll(new RegExp(`\\b${prefix}-(\\d+)\\b`, "g"))].map((m) => Number(m[1])));
+
+/** Add an open question; returns its id (next free Q number across activeContext and decisions). */
+export function addQuestion(root, { text, blocks, condition }, now = new Date()) {
+  void now;
+  const n = Math.max(maxId(read(file(root, "activeContext.md")), "Q"), maxId(read(file(root, "decisions.md")), "Q")) + 1;
+  const id = `Q-${String(n).padStart(2, "0")}`;
+  writeQuestions(root, [...openQuestions(root), { id, text: `${text}; continue when: ${condition}`, blocks }]);
+  return id;
+}
+
+/** floor: the highest D number already used elsewhere (e.g. on a parked branch), so ids never repeat. */
+function addDecisionRow(root, text, source, now, floor = 0) {
+  const f = file(root, "decisions.md");
+  const cur = read(f);
+  const id = `D-${String(Math.max(maxId(cur, "D"), floor) + 1).padStart(3, "0")}`;
+  fs.writeFileSync(f, `${cur.replace(/\n*$/, "\n")}| ${id} | ${day(now)} | ${cell(text)} | ${cell(source)} |\n`);
+  return id;
+}
+
+/** Record the owner's answer as a decision and remove the open question. Returns the decision id. */
+export function answerQuestion(root, q, text, now = new Date(), floor = 0) {
+  const open = openQuestions(root);
+  if (!open.some((x) => x.id === q)) throw new Error(`${q} is not open under "## Waiting on owner"`);
+  const id = addDecisionRow(root, `Answer to ${q}: ${text}`, "owner", now, floor);
+  writeQuestions(root, open.filter((x) => x.id !== q));
+  return id;
+}
+
+/** An automatic decision (run.autonomy decide-safe), pending the owner's review. */
+export function addAutoDecision(root, { task, choice, reason, alternatives, assumptions }, now = new Date(), floor = 0) {
+  const text = `(auto, pending owner) ${choice}. Reason: ${reason}. Alternatives: ${alternatives}. Assumptions: ${assumptions}`;
+  return addDecisionRow(root, text, task, now, floor);
+}
+
+/** Mark an automatic decision confirmed, or rejected with the owner's note. */
+export function setDecisionVerdict(root, id, verdict, note = "") {
+  const f = file(root, "decisions.md");
+  const ls = read(f).split("\n");
+  const i = ls.findIndex((l) => l.startsWith(`| ${id} |`) && l.includes("(auto, pending owner)"));
+  if (i < 0) throw new Error(`${id} is not a pending automatic decision`);
+  const tag = verdict === "approve" ? "(auto, confirmed)" : `(auto, rejected: ${cell(note)})`;
+  ls[i] = ls[i].replace("(auto, pending owner)", tag);
+  fs.writeFileSync(f, ls.join("\n"));
+}
+
+/** One decision row per line of a report, source = the task id. */
+export function appendDecisions(root, task, items, now = new Date(), floor = 0) {
+  const ids = [];
+  for (const t of items) ids.push(addDecisionRow(root, t, task, now, Math.max(floor, ...ids.map((x) => Number(x.slice(2))))));
+  return ids;
+}
+
+export function appendBacklog(root, items) {
+  if (!items.length) return;
+  const f = file(root, "backlog.md");
+  fs.writeFileSync(f, `${read(f).replace(/\n*$/, "\n")}${items.map((t) => `- ${cell(t)}`).join("\n")}\n`);
+}
+
+/**
+ * After a task's review passed: its progress row, `## Where we are`, `## Next` (from nextTask) and the
+ * run's open questions (so they travel with every merged branch).
+ */
+/** Make `## Waiting on owner` hold `questions` (added when missing) and none of the ids in `drop`. */
+export function ensureQuestions(root, questions = [], drop = []) {
+  // A question mentioned in decisions.md is answered (memory lint rule 3): never keep or re-add it.
+  const decided = new Set(read(file(root, "decisions.md")).match(/\bQ-\d+\b/g) ?? []);
+  drop = [...drop, ...decided];
+  const before = openQuestions(root);
+  const open = before.filter((q) => !drop.includes(q.id));
+  for (const q of questions) if (!drop.includes(q.id) && !open.some((x) => x.id === q.id)) open.push(q);
+  if (open.length !== before.length || open.some((q, i) => q.id !== before[i]?.id)) writeQuestions(root, open);
+}
+
+/** Set the Status cell of these tasks' progress rows to `done` (an auto-merge PR that has merged). */
+export function markDone(root, ids) {
+  const pf = file(root, "progress.md");
+  const text = read(pf);
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/).map((l) => {
+    const cells = l.split("|");
+    if (cells.length < 8 || !ids.includes(cells[1].trim())) return l;
+    cells[5] = " done ";
+    return cells.join("|");
+  });
+  fs.writeFileSync(pf, lines.join(eol));
+}
+
+/** `## Next` = what nextTask prints with these tasks skipped. */
+export function setNext(root, skipped = []) {
+  const af = file(root, "activeContext.md");
+  fs.writeFileSync(af, setSection(read(af), "## Next", [formatNext(nextTask(root, { skipped }))]));
+}
+
+export function recordTaskDone(root, { id, branch, agent, models, status, where, skipped = [], questions = [], drop = [] }) {
+  const pf = file(root, "progress.md");
+  const row = `| ${id} | ${cell(branch)} | ${cell(agent)} | ${cell(models)} | ${cell(status)} | - |`;
+  const pl = read(pf).replace(/\n*$/, "").split("\n");
+  const at = pl.findIndex((l) => l.startsWith(`| ${id} |`));
+  if (at >= 0) pl[at] = row;
+  else pl.push(row);
+  fs.writeFileSync(pf, pl.join("\n") + "\n");
+
+  ensureQuestions(root, questions, drop);
+
+  const af = file(root, "activeContext.md");
+  let text = setSection(read(af), "## Where we are", [cell(where)]);
+  text = setSection(text, "## Next", [formatNext(nextTask(root, { skipped }))]);
+  fs.writeFileSync(af, text);
+}

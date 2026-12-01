@@ -40,10 +40,12 @@ function step(root, cmd, args) {
   return r;
 }
 
-function config(root) {
+/** Git settings; noPush (df run without push permission) works as if there were no remote: local base, no fetch/pull/push. */
+function config(root, { noPush = false } = {}) {
   const loaded = loadConfig(root);
   if (!loaded.ok) throw new Stop(loaded.error);
-  const git = loaded.config.git;
+  const git = { ...loaded.config.git };
+  if (noPush && git.prFlow && git.remote) throw new Stop("noPush cannot be used with git.prFlow: a PR needs a push; allow push for the run");
   // These values become git/gh arguments: refuse anything git could read as an option.
   const bad = (v) => typeof v !== "string" || v === "" || v.startsWith("-");
   if (bad(git.baseBranch)) {
@@ -52,6 +54,7 @@ function config(root) {
   if (git.remote !== null && bad(git.remote)) {
     throw new Stop(`invalid git.remote "${git.remote}" in .darkforge/config.json: must be null, or non-empty and not start with "-"`);
   }
+  if (noPush) git.remote = null;
   return git;
 }
 
@@ -75,13 +78,13 @@ function validId(id) {
 }
 
 /** Create task/<id>-<slug> from the (remote) base branch and mark the task active. */
-export function startTask(root, id, slug) {
+export function startTask(root, id, slug, { noPush = false } = {}) {
   try {
     validId(id);
     if (typeof slug !== "string" || !SLUG_RE.test(slug)) {
       throw new Stop(`invalid slug "${slug ?? ""}": use lowercase words joined by single hyphens`);
     }
-    const git = config(root);
+    const git = config(root, { noPush });
     const branch = `task/${id}-${slug}`;
 
     const status = step(root, "git", ["status", "--porcelain", "--", ...DIRTY_PATHSPEC]);
@@ -97,6 +100,35 @@ export function startTask(root, id, slug) {
     step(root, "git", ["switch", "-c", branch, from]);
     writeState(root, { task: id, phase: "implement", lastTask: null });
     return { ok: true, message: `on ${branch} (from ${from}); task ${id} phase implement` };
+  } catch (e) {
+    if (e instanceof Stop) return fail(e.message);
+    throw e;
+  }
+}
+
+/**
+ * Set a blocked task aside (df run): commit any work on its branch as "wip: blocked (<reason>)",
+ * switch to the local base branch and clear the active task. The branch is kept for a later resume.
+ */
+export function parkTask(root, id, { reason = "" } = {}) {
+  try {
+    validId(id);
+    const git = config(root);
+    const branch = step(root, "git", ["branch", "--show-current"]).stdout.trim();
+    if (!branch.startsWith(`task/${id}-`) || branch.length === `task/${id}-`.length) {
+      throw new Stop(`refused: not on a task/${id}-* branch (current: ${branch || "detached HEAD"}); nothing was changed`);
+    }
+    const dirty = step(root, "git", ["status", "--porcelain", "--", ...DIRTY_PATHSPEC]).stdout.trim();
+    if (dirty) {
+      const why = String(reason).replace(/\s+/g, " ").trim().slice(0, 60) || "no reason given";
+      step(root, "git", ["add", "-A"]);
+      // Run files are local state, never committed (projects set up before 0.7.0 may not ignore them).
+      step(root, "git", ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", ".darkforge/run.json", ".darkforge/runs", ".darkforge/run-requests"]);
+      step(root, "git", ["commit", "-q", "-m", `wip: blocked (${why})`]);
+    }
+    step(root, "git", ["switch", git.baseBranch]);
+    writeState(root, { task: null, phase: null });
+    return { ok: true, message: `task ${id} parked on ${branch}${dirty ? " (work committed as wip)" : ""}; on ${git.baseBranch}` };
   } catch (e) {
     if (e instanceof Stop) return fail(e.message);
     throw e;
@@ -218,12 +250,12 @@ function cleanupAfterMerge(root, git, id, branch, n) {
  * Merge the current task branch into the base branch (PR flow or local), then clear the task state.
  * `lastTask` keeps the id so the next Stop hook still attributes this turn's orchestrator tokens to it.
  */
-export function mergeTask(root, id, { title } = {}) {
+export function mergeTask(root, id, { title, noPush = false } = {}) {
   let merged = null; // set once the merge has landed; later failures are cleanup failures
   try {
     validId(id);
     if (typeof title !== "string" || !title.trim()) throw new Stop("a non-empty --title is required");
-    const git = config(root);
+    const git = config(root, { noPush });
     const { branch, head, alreadyMerged } = checkPreconditions(root, git, id);
     const base = git.baseBranch;
     if (alreadyMerged) {
@@ -241,7 +273,10 @@ export function mergeTask(root, id, { title } = {}) {
         throw new Stop(`${e.message}\nrun "git merge --abort" to undo the partial merge`);
       }
       writeState(root, { task: null, phase: null, lastTask: id });
-      if (!git.remote) return { ok: true, message: `merged ${branch} into ${base} (local, no remote)${deleteMerged(root, branch)}` };
+      if (!git.remote) {
+        const how = noPush ? "local mode, not pushed" : "local, no remote";
+        return { ok: true, message: `merged ${branch} into ${base} (${how})${deleteMerged(root, branch)}` };
+      }
       try {
         step(root, "git", ["push", git.remote, base]);
       } catch (e) {
@@ -296,7 +331,7 @@ export function mergeTask(root, id, { title } = {}) {
 }
 
 const USAGE =
-  'usage: darkforge task begin <id>\n       darkforge task finish <id> --title "<title>"\n' +
+  'usage: darkforge task next\n       darkforge task begin <id>\n       darkforge task finish <id> --title "<title>"\n' +
   '       darkforge task start <id> <slug>\n       darkforge task merge <id> --title "<title>"\n';
 
 /** CLI handler: darkforge task begin|finish|start|merge ... */
@@ -305,7 +340,10 @@ export async function taskCommand(args, ctx) {
   // flow.mjs imports this module; load it at call time.
   const flow = () => import("./flow.mjs");
   let call;
-  if (sub === "begin" && id && rest.length === 0) {
+  if (sub === "next" && !id) {
+    const { nextTask, formatNext } = await import("./next.mjs");
+    call = (root) => ({ ok: true, message: formatNext(nextTask(root)) });
+  } else if (sub === "begin" && id && rest.length === 0) {
     const { beginTask } = await flow();
     call = (root) => beginTask(root, id);
   } else if (sub === "finish" && id && rest.length === 2 && rest[0] === "--title") {

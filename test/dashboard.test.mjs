@@ -355,3 +355,45 @@ test("a __proto__ task or model stays a plain key in cost", (t) => {
   assert.equal(Object.getOwnPropertyDescriptor(c.byTask, "__proto__").value.unpricedTokens, 7);
   assert.equal(Object.getOwnPropertyDescriptor(c.byModel, "__proto__").value.unpricedTokens, 7);
 });
+
+test("collect includes run activity without contents", (t) => {
+  const root = project(t);
+  const runs = path.join(root, ".darkforge", "runs");
+  fs.mkdirSync(runs, { recursive: true });
+  const old = new Date(Date.now() - 20 * 60_000).toISOString();
+  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({
+    id: "r1", status: "running", pid: process.pid, mode: "phase", startedAt: old, spent: 1200, budget: 5000,
+    current: { task: "002", step: "review", round: 1 }, skipped: [{ task: "003", reason: "blocked: key", q: "Q-02" }],
+    autoDecisions: [{ id: "D-001", task: "002", choice: "A", state: "pending" }], quota: { status: "allowed", fiveHour: 0.2, sevenDay: 0.5 },
+  }));
+  const ev = (o) => JSON.stringify({ at: old, task: "002", step: "implement", role: "builder", ...o });
+  fs.writeFileSync(path.join(runs, "r1.jsonl"), [ev({ kind: "init", plugins: ["darkforge"] }), ev({ kind: "tool", tool: "Bash", target: "npm test" }), ev({ kind: "result", ok: false })].join("\n") + "\n");
+  const d = collect(root);
+  assert.equal(d.run.id, "r1");
+  assert.equal(d.run.current.step, "review");
+  assert.equal(d.run.stalled, true);
+  assert.deepEqual(d.run.activity.map((e) => e.kind), ["tool", "result"]);
+  assert.equal(d.run.activity[0].target, "npm test");
+  assert.equal(d.run.quota.fiveHour, 0.2);
+  assert.equal(d.run.autoDecisions[0].id, "D-001");
+});
+
+test("collect has run null without run.json; a finished run carries its summary", (t) => {
+  const root = project(t);
+  assert.equal(collect(root).run, null);
+  fs.mkdirSync(path.join(root, ".darkforge", "runs"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ id: "r2", status: "done", reason: "phase done", skipped: [], autoDecisions: [] }));
+  fs.writeFileSync(path.join(root, ".darkforge", "runs", "r2-summary.md"), "# Run r2\n");
+  const d = collect(root);
+  assert.equal(d.run.stalled, false);
+  assert.equal(d.run.summary, "# Run r2\n");
+});
+
+test("static render has no controls", (t) => {
+  const root = project(t);
+  const html = render(collect(root), { live: false });
+  assert.match(html, /const LIVE=false;/);
+  assert.match(html, /<div id="runCtl" hidden><\/div>/);
+  const live = render(collect(root), { live: true });
+  assert.match(live, /const LIVE=true;/);
+});

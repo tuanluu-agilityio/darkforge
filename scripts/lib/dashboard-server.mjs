@@ -3,14 +3,55 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { collect, embedJson, render } from "./dashboard.mjs";
+import { run as exec } from "./exec.mjs";
+import { abortRun, runLock, writeRequest } from "./run.mjs";
+import { killPid } from "./exec.mjs";
+import { answerQuestion, setDecisionVerdict } from "./runmemory.mjs";
+import { readState } from "./state.mjs";
+
+const DARKFORGE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "darkforge.mjs");
+const MAX_BODY = 16384;
+
+/** Start the engine detached, so closing the dashboard never stops a run. */
+function defaultStartEngine(root, args) {
+  const child = spawn(process.execPath, [DARKFORGE, ...args], { cwd: root, detached: true, stdio: "ignore", windowsHide: true });
+  child.on("error", () => {});
+  child.unref();
+}
+
+const isStr = (v, max = 2000) => typeof v === "string" && v.trim() !== "" && v.length <= max;
+const optBool = (v) => v === undefined || typeof v === "boolean";
+const optBudget = (v) => v === undefined || (Number.isInteger(v) && v > 0 && v <= 1e10);
+/** Allowed actions: the keys each body may carry and their check. Anything else is refused. */
+const ACTIONS = {
+  "run-next": { keys: ["budget", "allowPush"], ok: (b) => optBudget(b.budget) && optBool(b.allowPush) },
+  "run-phase": { keys: ["budget", "allowPush"], ok: (b) => optBudget(b.budget) && optBool(b.allowPush) },
+  stop: { keys: ["now"], ok: (b) => optBool(b.now) },
+  answer: { keys: ["q", "text"], ok: (b) => typeof b.q === "string" && /^Q-\d{1,4}$/.test(b.q) && isStr(b.text) },
+  decision: {
+    keys: ["id", "verdict", "note"],
+    ok: (b) => typeof b.id === "string" && /^D-\d{1,5}$/.test(b.id) && (b.verdict === "approve" || b.verdict === "reject") && (b.note === undefined || (typeof b.note === "string" && b.note.length <= 2000)),
+  },
+};
+
+/** Commit memory-bank/ on the base branch when no task is active (a manual task commits it at its finish). */
+function commitMemory(root, message) {
+  if (readState(root).task !== null) return;
+  const st = exec("git", ["status", "--porcelain", "--", "memory-bank"], { cwd: root });
+  if (st.code !== 0 || !st.stdout.trim()) return;
+  exec("git", ["add", "-A", "--", "memory-bank"], { cwd: root });
+  exec("git", ["commit", "-q", "-m", message, "--", "memory-bank"], { cwd: root });
+}
 
 const CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 const BASE_HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" };
 
-const WATCHED = [[".darkforge"], ["memory-bank"], ["docs", "plans"]];
+const WATCHED = [[".darkforge"], [".darkforge", "runs"], ["memory-bank"], ["docs", "plans"]];
 
 /** size:mtime of every file collect() reads, as one string; changes when any of them changes. */
 function signature(root) {
@@ -30,7 +71,13 @@ function signature(root) {
       return [];
     }
   };
-  for (const f of ["config.json", "state.json", "ledger.jsonl"]) stat(path.join(root, ".darkforge", f));
+  for (const f of ["config.json", "state.json", "ledger.jsonl", "run.json"]) stat(path.join(root, ".darkforge", f));
+  try {
+    const id = JSON.parse(fs.readFileSync(path.join(root, ".darkforge", "run.json"), "utf8")).id;
+    if (typeof id === "string" && /^[A-Za-z0-9-]+$/.test(id)) stat(path.join(root, ".darkforge", "runs", `${id}.jsonl`));
+  } catch {
+    // no run
+  }
   const mb = path.join(root, "memory-bank");
   for (const n of list(mb, /\.md$/)) stat(path.join(mb, n));
   const plans = path.join(root, "docs", "plans");
@@ -43,7 +90,7 @@ const failedFrame = (msg) => `event: failed\ndata: ${msg.replace(/\s+/g, " ")}\n
 
 export function startLiveServer(
   root,
-  { port = 0, pollMs = 2000, debounceMs = 200, keepAliveMs = 25000, maxStreams = 8, onCollect = null } = {},
+  { port = 0, pollMs = 2000, debounceMs = 200, keepAliveMs = 25000, maxStreams = 8, onCollect = null, startEngine = null, kill = killPid } = {},
 ) {
   const token = crypto.randomBytes(32).toString("base64url");
   const base = `/${token}/`;
@@ -129,6 +176,7 @@ export function startLiveServer(
     };
     const url = (req.url ?? "").split("?")[0];
     if (!url.startsWith(base)) return reply(404);
+    if (url.startsWith(`${base}api/`)) return api(req, res, url.slice(base.length + 4), reply);
     if (req.method !== "GET") return reply(405, { Allow: "GET" });
     const host = req.headers.host ?? "";
     const p = server.address().port;
@@ -152,6 +200,103 @@ export function startLiveServer(
       return;
     }
     return reply(404);
+  }
+
+  /**
+   * POST <base>api/<action>: token path, method, Host, Origin (this page only), JSON content type, body size,
+   * allow-listed action and keys. Never runs a command built from request text.
+   */
+  function api(req, res, action, reply) {
+    const json = (status, ok, message) => reply(status, { "Content-Type": "application/json; charset=utf-8" }, JSON.stringify({ ok, message }));
+    if (req.method !== "POST") return reply(405, { Allow: "POST" });
+    const p = server.address().port;
+    const host = req.headers.host ?? "";
+    if (host !== `127.0.0.1:${p}` && host !== `localhost:${p}`) return reply(421);
+    const origin = req.headers.origin ?? "";
+    if (origin !== `http://127.0.0.1:${p}` && origin !== `http://localhost:${p}`) return reply(403);
+    if (!/^application\/json(\s*;|$)/i.test(req.headers["content-type"] ?? "")) return reply(415);
+    if (!Object.hasOwn(ACTIONS, action)) return reply(404);
+    if (Number(req.headers["content-length"] ?? 0) > MAX_BODY) {
+      req.resume();
+      return reply(413);
+    }
+    let size = 0;
+    const chunks = [];
+    let over = false;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > MAX_BODY) over = true;
+      else chunks.push(c);
+    });
+    req.on("end", () => {
+      if (over) return reply(413);
+      let body;
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+      } catch {
+        return json(400, false, "body is not JSON");
+      }
+      const spec = ACTIONS[action];
+      if (body === null || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some((k) => !spec.keys.includes(k)) || !spec.ok(body)) {
+        return json(400, false, `invalid body for ${action}`);
+      }
+      try {
+        const [status, ok, message] = act(action, body);
+        return json(status, ok, message);
+      } catch (e) {
+        return json(500, false, String(e?.message ?? e));
+      }
+    });
+    req.on("error", () => {});
+  }
+
+  /** The effect of one allowed action. Returns [status, ok, message]. */
+  function act(action, b) {
+    const lock = runLock(root);
+    const active = lock.held;
+    const start = (args) => (startEngine ? startEngine(args) : defaultStartEngine(root, args));
+    if (action === "run-next" || action === "run-phase") {
+      if (active) return [409, false, "a run is already active"];
+      const args = ["run", ...(action === "run-next" ? ["--once"] : []), ...(b.budget ? ["--budget", String(b.budget)] : []), ...(b.allowPush ? ["--allow-push"] : [])];
+      start(args);
+      return [202, true, "run started"];
+    }
+    if (action === "stop") {
+      if (!active) return [409, false, "no run is active"];
+      if (b.now) {
+        kill(lock.pid);
+        abortRun(root, { kill });
+        return [200, true, "run stopped now"];
+      }
+      writeRequest(root, "stop");
+      return [200, true, "stop requested; the run ends after the current session"];
+    }
+    if (active) {
+      writeRequest(root, action, b);
+      return [202, true, "sent to the running engine"];
+    }
+    if (action === "answer") {
+      try {
+        answerQuestion(root, b.q, b.text.trim());
+      } catch (e) {
+        return [409, false, e.message];
+      }
+      commitMemory(root, `docs: owner answer to ${b.q}`);
+      return [200, true, `${b.q} answered`];
+    }
+    // decision
+    if (b.verdict === "approve") {
+      try {
+        setDecisionVerdict(root, b.id, "approve");
+      } catch (e) {
+        return [409, false, e.message];
+      }
+      commitMemory(root, `docs: owner verdict on ${b.id}`);
+      return [200, true, `${b.id} confirmed`];
+    }
+    writeRequest(root, "decision", b);
+    start(["run", "--package-only"]);
+    return [202, true, `${b.id} rejected; writing a follow-up task`];
   }
 
   const server = http.createServer(handle);

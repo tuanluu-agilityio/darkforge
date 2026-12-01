@@ -1,0 +1,709 @@
+import { test, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { resetRunner } from "../scripts/lib/exec.mjs";
+import { applyInit } from "../scripts/lib/init.mjs";
+import { appendRecord } from "../scripts/lib/ledger.mjs";
+import { readRun, runEngine, runLock, writeRun } from "../scripts/lib/run.mjs";
+import { main } from "../scripts/darkforge.mjs";
+
+afterEach(() => resetRunner());
+
+const PLAN =
+  "# Phase 1: Core\n\n## Tasks\n\n| Task | Title | Depends | Risk | Implementer/model | Reviewer/model | Acceptance | Tests |\n|---|---|---|---|---|---|---|---|\n" +
+  "| 001 | One | none | low | builder/sonnet | reviewer/opus | works | t1 |\n| 002 | Two | 001 | low | builder/sonnet | reviewer/opus | works | t2 |\n";
+const header = (id, slug) => `Agent: builder · Model: sonnet · Branch: task/${id}-${slug} · Reviewer: reviewer/opus · Risk: low`;
+
+function git(root, ...args) {
+  const r = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+/** Real git repo, no remote unless given; plan P1 done; packages 001 and 002; passing gate. */
+function project(t, { git: gitCfg = { remote: null, prFlow: false }, run = {} } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "df run "));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  git(root, "init", "-q", "--template=");
+  git(root, "symbolic-ref", "HEAD", "refs/heads/main");
+  git(root, "config", "user.name", "t");
+  git(root, "config", "user.email", "t@example.com");
+  git(root, "config", "commit.gpgsign", "false");
+  fs.writeFileSync(path.join(root, "check.js"), 'console.log("ALL CHECKS PASSED")\n');
+  applyInit(root, {
+    config: { project: { name: "run" }, gate: { command: { windows: "node check.js", unix: "node check.js" } }, git: gitCfg, run },
+  });
+  fs.mkdirSync(path.join(root, "docs", "plans"), { recursive: true });
+  fs.writeFileSync(path.join(root, "docs", "plans", "phase-1-core.md"), PLAN);
+  fs.mkdirSync(path.join(root, "docs", "tasks"), { recursive: true });
+  fs.writeFileSync(path.join(root, "docs", "tasks", "001-one.md"), `# Task 001: One\n\n${header("001", "one")}\n`);
+  fs.writeFileSync(path.join(root, "docs", "tasks", "002-two.md"), `# Task 002: Two\n\n${header("002", "two")}\n`);
+  fs.appendFileSync(path.join(root, "memory-bank", "progress.md"), "| P1 | task/P1-plan | orchestrator | - | done | - |\n");
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "init");
+  return root;
+}
+
+const DONE = "DONE\nGate: ALL CHECKS PASSED\nDecisions: none\nHow to try: npm test";
+const APPROVED = "APPROVED\nALL CHECKS PASSED";
+
+/** Fake session runner: script(opts, n) -> partial result. Records every call. */
+function sessions(script = () => ({})) {
+  const calls = [];
+  const fn = async (root, opts) => {
+    calls.push({ step: opts.step, task: opts.task, model: opts.model, resume: opts.resume ?? null, readOnly: !!opts.readOnly, prompt: opts.prompt, agent: opts.agent ?? null, role: opts.role });
+    const base = { code: 0, timedOut: false, sessionId: `s-${opts.step}-${opts.task}-${calls.length}`, usage: null, limitHit: false, authError: false, quota: null };
+    const scripted = script(opts, calls.length, root) ?? {};
+    const reportText = scripted.reportText ?? (opts.step === "review" ? APPROVED : DONE);
+    return { ...base, reportText, ...scripted };
+  };
+  fn.calls = calls;
+  fn.lines = () => calls.map((c) => `${c.step} ${c.task ?? "-"}`);
+  return fn;
+}
+
+const deps = (runSession, extra = {}) => {
+  const notes = [];
+  const d = { runSession, notify: (title, body) => notes.push({ title, body }), now: () => new Date("2026-12-01T10:00:00Z"), pid: process.pid, ...extra };
+  d.notes = notes;
+  return d;
+};
+
+test("once runs one task to merged", async (t) => {
+  const root = project(t);
+  const s = sessions();
+  const d = deps(s);
+  const r = await runEngine(root, { once: true }, d);
+  assert.deepEqual(s.lines(), ["implement 001", "review 001"]);
+  assert.equal(r.reason, "task done (once)");
+  assert.equal(r.status, "done");
+  const run = readRun(root);
+  assert.equal(run.tasks[0].id, "001");
+  assert.equal(run.tasks[0].result, "merged");
+  assert.equal(git(root, "branch", "--show-current"), "main");
+  assert.match(git(root, "log", "--oneline", "-3"), /Merge task\/001-one/);
+  assert.equal(d.notes.length, 1);
+  assert.ok(fs.existsSync(r.summaryFile));
+});
+
+test("phase runs until phase-review", async (t) => {
+  const root = project(t);
+  const s = sessions();
+  const r = await runEngine(root, {}, deps(s));
+  assert.deepEqual(s.lines(), ["implement 001", "review 001", "implement 002", "review 002"]);
+  assert.equal(r.reason, "phase done");
+  // git may check the file out with CRLF (core.autocrlf on Windows).
+  assert.match(fs.readFileSync(path.join(root, "memory-bank", "activeContext.md"), "utf8").replace(/\r\n/g, "\n"), /## Next\n\nphase-review P1/);
+});
+
+test("implement session gets the package prompt, review is read-only", async (t) => {
+  const root = project(t);
+  const s = sessions();
+  await runEngine(root, { once: true }, deps(s));
+  assert.equal(s.calls[0].prompt, "Implement docs/tasks/001-one.md on branch task/001-one.");
+  assert.equal(s.calls[0].model, "sonnet");
+  assert.equal(s.calls[0].agent, "builder");
+  assert.equal(s.calls[1].readOnly, true);
+  assert.equal(s.calls[1].model, "opus");
+  assert.equal(s.calls[1].prompt, "Review branch task/001-one against docs/tasks/001-one.md. Base ref: main.");
+});
+
+test("live pid refuses", async (t) => {
+  const root = project(t);
+  writeRun(root, { id: "r0", status: "running", pid: process.pid });
+  await assert.rejects(runEngine(root, {}, deps(sessions(), { pid: 999999 })), /another run is active \(pid \d+\)/);
+  assert.equal(runLock(root).held, true);
+});
+
+test("stale run.json with dead pid resumes current task", async (t) => {
+  const root = project(t);
+  const s0 = sessions();
+  // Start task 001 and stop after implement, as a crash would.
+  await runEngine(root, { once: true }, deps(sessions((o) => (o.step === "review" ? { limitHit: true } : {}))));
+  assert.equal(readRun(root).current.task, "001");
+  writeRun(root, { status: "running", pid: 999999 });
+  assert.equal(runLock(root).stale, true);
+  const s = sessions();
+  await runEngine(root, { once: true }, deps(s));
+  assert.equal(s.lines()[0], "review 001");
+  void s0;
+});
+
+test("budget reached stops between sessions", async (t) => {
+  const root = project(t);
+  const s = sessions((o) => {
+    if (o.step === "implement") appendRecord(root, { at: "x", task: "001", phase: "implement", kind: "run", agent: "builder", model: "m", tokens: 150 });
+    return {};
+  });
+  const r = await runEngine(root, { budget: 100 }, deps(s));
+  assert.equal(r.reason, "budget reached");
+  assert.deepEqual(s.lines(), ["implement 001"]);
+});
+
+test("usage limit stops at once", async (t) => {
+  const root = project(t);
+  const s = sessions((o) => (o.step === "implement" ? { limitHit: true, quota: { status: "rejected", resetsAt: 1796119800 } } : {}));
+  const d = deps(s);
+  const r = await runEngine(root, {}, d);
+  assert.equal(r.reason, "usage limit");
+  assert.equal(r.status, "stopped");
+  assert.deepEqual(s.lines(), ["implement 001"]);
+  assert.match(d.notes[0].body, /usage limit/);
+});
+
+test("authentication error stops at once", async (t) => {
+  const root = project(t);
+  const r = await runEngine(root, {}, deps(sessions(() => ({ authError: true }))));
+  assert.equal(r.reason, "authentication failed");
+});
+
+test("prFlow without allowPush refuses before any session", async (t) => {
+  const root = project(t, { git: { remote: "origin", prFlow: true } });
+  const s = sessions();
+  const r = await runEngine(root, {}, deps(s));
+  assert.equal(r.reason, "needs push permission");
+  assert.deepEqual(s.calls, []);
+});
+
+test("remote without prFlow runs in local mode", async (t) => {
+  const root = project(t, { git: { remote: "origin", prFlow: false } });
+  const s = sessions();
+  const r = await runEngine(root, { once: true }, deps(s));
+  assert.equal(r.reason, "task done (once)", r.summary);
+  assert.match(git(root, "log", "--oneline", "-3"), /Merge task\/001-one/);
+  const summary = fs.readFileSync(r.summaryFile, "utf8");
+  assert.match(summary, /git push origin main/);
+});
+
+test("stop request ends after current session", async (t) => {
+  const root = project(t);
+  const s = sessions((o) => {
+    if (o.step === "implement") {
+      fs.mkdirSync(path.join(root, ".darkforge", "run-requests"), { recursive: true });
+      fs.writeFileSync(path.join(root, ".darkforge", "run-requests", `${Date.now()}-aa-stop.json`), JSON.stringify({ action: "stop" }));
+    }
+    return {};
+  });
+  const r = await runEngine(root, {}, deps(s));
+  assert.equal(r.reason, "stopped by owner");
+  assert.deepEqual(s.lines(), ["implement 001"]);
+  assert.deepEqual(fs.readdirSync(path.join(root, ".darkforge", "run-requests")), []);
+});
+
+test("summary has result, how to try, evidence, decisions, skipped, reason", async (t) => {
+  const root = project(t);
+  const r = await runEngine(root, { once: true }, deps(sessions((o) => (o.step === "implement" ? { reportText: "DONE\nDecisions: use CSV\nHow to try: open /sum" } : {}))));
+  const s = fs.readFileSync(r.summaryFile, "utf8");
+  for (const want of ["## Tasks", "001 One: merged", "How to try: open /sum", "Evidence: gate ALL CHECKS PASSED; tests: t1", "Decisions: use CSV", "## Automatic decisions", "## Skipped", "Reason: task done (once)"]) {
+    assert.ok(s.includes(want), `summary lacks "${want}":\n${s}`);
+  }
+  assert.match(fs.readFileSync(path.join(root, "memory-bank", "decisions.md"), "utf8"), /\| use CSV \| 001 \|/);
+});
+
+test("cli status prints current step", async (t) => {
+  const root = project(t);
+  writeRun(root, { id: "r9", status: "stopped", reason: "usage limit", current: { task: "002", step: "review", round: 1 }, spent: 1200, budget: 5000, skipped: [] });
+  let out = "";
+  const code = await main(["run", "status"], { cwd: root, stdout: (x) => (out += x), stderr: () => {} });
+  assert.equal(code, 0);
+  assert.match(out, /run r9: stopped \(usage limit\)/);
+  assert.match(out, /task 002, step review, round 1/);
+  assert.match(out, /tokens 1200 of 5000/);
+});
+
+test("cli stop writes a stop request", async (t) => {
+  const root = project(t);
+  writeRun(root, { id: "r1", status: "running", pid: process.pid });
+  const code = await main(["run", "stop"], { cwd: root, stdout: () => {}, stderr: () => {} });
+  assert.equal(code, 0);
+  const files = fs.readdirSync(path.join(root, ".darkforge", "run-requests"));
+  assert.equal(files.length, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, ".darkforge", "run-requests", files[0]), "utf8")).action, "stop");
+});
+
+// ---------- Task 9: fix rounds, escalation, decide or skip ----------
+
+const CHANGES = "CHANGES REQUIRED\n- src/one.js:3 — sum('1',2) gives '12' — blocking\nCHECK FAILED: t1";
+const mbText = (root, f) => fs.readFileSync(path.join(root, "memory-bank", f), "utf8").replace(/\r\n/g, "\n");
+let reqN = 0;
+const request = (root, body) => {
+  fs.mkdirSync(path.join(root, ".darkforge", "run-requests"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".darkforge", "run-requests", `${Date.now()}-${++reqN}-${body.action}.json`), JSON.stringify(body));
+};
+
+test("one fix round then approved", async (t) => {
+  const root = project(t);
+  let reviews = 0;
+  const s = sessions((o) => (o.step === "review" ? { reportText: ++reviews === 1 ? CHANGES : APPROVED } : {}));
+  const r = await runEngine(root, { once: true }, deps(s));
+  assert.equal(r.reason, "task done (once)");
+  assert.deepEqual(s.lines(), ["implement 001", "review 001", "fix 001", "review 001"]);
+  assert.equal(s.calls[2].resume, "s-implement-001-1");
+  assert.match(s.calls[2].prompt, /^Fix these blocking defects:\n- src\/one\.js:3/);
+  assert.equal(s.calls[3].resume, "s-review-001-2");
+  assert.match(s.calls[3].prompt, /^Re-check only these defects and the commits after [0-9a-f]{7,}; run the gate once\./);
+  assert.equal(readRun(root).tasks[0].rounds, 1);
+});
+
+test("escalates model after raiseAfterFixRounds", async (t) => {
+  const root = project(t);
+  const s = sessions((o) => (o.step === "review" ? { reportText: CHANGES } : {}));
+  const r = await runEngine(root, {}, deps(s));
+  const fixes = s.calls.filter((c) => c.step === "fix");
+  assert.deepEqual(fixes.map((c) => [c.model, c.resume !== null]), [["sonnet", true], ["sonnet", true], ["opus", false]]);
+  assert.equal(r.reason, "nothing runnable");
+});
+
+test("fix rounds exhausted skips the task", async (t) => {
+  const root = project(t);
+  await runEngine(root, {}, deps(sessions((o) => (o.step === "review" ? { reportText: CHANGES } : {}))));
+  const run = readRun(root);
+  assert.equal(run.skipped[0].task, "001");
+  assert.match(run.skipped[0].reason, /fix rounds exhausted/);
+  assert.equal(run.skipped[0].q, "Q-01");
+  assert.equal(git(root, "branch", "--show-current"), "main");
+  assert.equal(git(root, "log", "-1", "--format=%s", "main"), "docs: Q-01 waiting on owner (task 001)");
+  assert.match(mbText(root, "activeContext.md"), /\| Q-01 \| .*fix rounds exhausted.* \| 001 \|/);
+});
+
+test("gate failure in finish runs one fix round", async (t) => {
+  const root = project(t);
+  fs.writeFileSync(path.join(root, "check.js"), 'const fs=require("fs"); if (fs.existsSync(".darkforge/offsets/gate-fail")) { console.log("CHECK FAILED: lint"); process.exit(1) } console.log("ALL CHECKS PASSED")\n');
+  git(root, "commit", "-qam", "gate script");
+  fs.mkdirSync(path.join(root, ".darkforge", "offsets"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".darkforge", "offsets", "gate-fail"), "");
+  const s = sessions((o) => {
+    if (o.step === "fix") fs.rmSync(path.join(root, ".darkforge", "offsets", "gate-fail"), { force: true });
+    return {};
+  });
+  const r = await runEngine(root, { once: true }, deps(s));
+  assert.equal(r.reason, "task done (once)", JSON.stringify(readRun(root).skipped));
+  assert.deepEqual(s.lines(), ["implement 001", "review 001", "fix 001", "review 001"]);
+  assert.match(s.calls[2].prompt, /CHECK FAILED: lint/);
+});
+
+test("question decided continues the task", async (t) => {
+  const root = project(t);
+  let impl = 0;
+  const s = sessions((o) => {
+    if (o.step === "implement") return { reportText: ++impl === 1 ? "QUESTION: error text for empty input? A 'required' or B 'missing'" : DONE };
+    if (o.step === "decide") return { reportText: "DECIDED: A 'required'\nReason: matches src/validate.js\nAlternatives: B\nAssumptions: English" };
+    return {};
+  });
+  const r = await runEngine(root, { once: true }, deps(s));
+  assert.equal(r.reason, "task done (once)");
+  assert.deepEqual(s.lines(), ["implement 001", "decide 001", "implement 001", "review 001"]);
+  const decide = s.calls[1];
+  assert.equal(decide.readOnly, true);
+  assert.equal(decide.model, "opus");
+  assert.equal(decide.role, "decider");
+  assert.match(decide.prompt, /error text for empty input/);
+  assert.match(decide.prompt, /docs\/tasks\/001-one\.md/);
+  assert.match(decide.prompt, /NEEDS OWNER:/);
+  assert.equal(s.calls[2].resume, "s-implement-001-1");
+  assert.match(s.calls[2].prompt, /^Owner policy decision D-001: A 'required'\. Continue\./);
+  assert.match(mbText(root, "decisions.md"), /\| D-001 \| .* \| \(auto, pending owner\) A 'required'\./);
+  assert.deepEqual(readRun(root).autoDecisions.map((d) => [d.id, d.task, d.state]), [["D-001", "001", "pending"]]);
+});
+
+test("question needs owner skips task and dependents", async (t) => {
+  const root = project(t);
+  const s = sessions((o) => {
+    if (o.step === "implement") return { reportText: "QUESTION: which payment provider?" };
+    if (o.step === "decide") return { reportText: "NEEDS OWNER: a provider contract is a business decision" };
+    return {};
+  });
+  const r = await runEngine(root, {}, deps(s));
+  assert.equal(r.reason, "nothing runnable");
+  assert.deepEqual(s.lines(), ["implement 001", "decide 001"]);
+  const summary = fs.readFileSync(r.summaryFile, "utf8");
+  assert.match(summary, /- 001: .*a provider contract is a business decision.* \(Q-01\)/);
+});
+
+test("ask autonomy never runs a decision session", async (t) => {
+  const root = project(t, { run: { autonomy: "ask" } });
+  const s = sessions((o) => (o.step === "implement" ? { reportText: "QUESTION: A or B?" } : {}));
+  const r = await runEngine(root, {}, deps(s));
+  assert.deepEqual(s.lines(), ["implement 001"]);
+  assert.equal(r.reason, "nothing runnable");
+});
+
+test("session timeout skips the task as BLOCKED: timeout", async (t) => {
+  const root = project(t);
+  const r = await runEngine(root, {}, deps(sessions((o) => (o.step === "implement" ? { timedOut: true, reportText: "" } : {}))));
+  assert.match(readRun(root).skipped[0].reason, /timeout/);
+  assert.equal(r.reason, "nothing runnable");
+});
+
+test("answer request un-skips and resumes with the answer", async (t) => {
+  const root = project(t);
+  await runEngine(root, {}, deps(sessions((o) => {
+    if (o.step === "implement") return { reportText: "QUESTION: which provider?" };
+    if (o.step === "decide") return { reportText: "NEEDS OWNER: business call" };
+    return {};
+  })));
+  request(root, { action: "answer", q: "Q-01", text: "use Stripe" });
+  const s = sessions();
+  const r = await runEngine(root, { once: true }, deps(s));
+  assert.equal(r.reason, "task done (once)", JSON.stringify(readRun(root).skipped));
+  assert.equal(s.lines()[0], "implement 001");
+  assert.match(s.calls[0].prompt, /Owner answer to Q-01: use Stripe\. The branch already has your earlier commits; continue from them\./);
+  assert.doesNotMatch(mbText(root, "activeContext.md"), /\| Q-01 \|/);
+  assert.match(mbText(root, "decisions.md"), /Answer to Q-01: use Stripe/);
+});
+
+test("reject while current goes into next fix prompt", async (t) => {
+  const root = project(t);
+  let impl = 0;
+  let reviews = 0;
+  const s = sessions((o) => {
+    if (o.step === "implement") return { reportText: ++impl === 1 ? "QUESTION: A or B?" : DONE };
+    if (o.step === "decide") return { reportText: "DECIDED: A\nReason: fits" };
+    if (o.step === "review" && ++reviews === 1) request(root, { action: "decision", id: "D-001", verdict: "reject", note: "use B" });
+    return {};
+  });
+  const r = await runEngine(root, { once: true }, deps(s));
+  assert.equal(r.reason, "task done (once)");
+  const fix = s.calls.find((c) => c.step === "fix");
+  assert.ok(fix, s.lines().join(", "));
+  assert.match(fix.prompt, /Owner rejected D-001: use B/);
+  assert.match(mbText(root, "decisions.md"), /\(auto, rejected: use B\) A/);
+});
+
+test("reject after merge writes a follow-up package first", async (t) => {
+  const root = project(t);
+  let impl = 0;
+  await runEngine(root, { once: true }, deps(sessions((o) => {
+    if (o.step === "implement") return { reportText: ++impl === 1 ? "QUESTION: A or B?" : DONE };
+    if (o.step === "decide") return { reportText: "DECIDED: A\nReason: fits" };
+    return {};
+  })));
+  request(root, { action: "decision", id: "D-001", verdict: "reject", note: "use B" });
+  const s = sessions((o, n, r) => {
+    if (o.step === "package") {
+      fs.writeFileSync(path.join(r, "docs", "tasks", "003-change-d-001.md"), `# Task 003: Change D-001\n\n${header("003", "change-d-001")}\n`);
+      fs.appendFileSync(path.join(r, "docs", "plans", "phase-1-core.md"), "| 003 | Change D-001 | 001 | low | builder/sonnet | reviewer/opus | B used | t3 |\n");
+      return { reportText: "DONE" };
+    }
+    return {};
+  });
+  const r = await runEngine(root, {}, deps(s));
+  assert.equal(s.lines()[0], "package -");
+  assert.match(s.calls[0].prompt, /docs\/tasks\/003-/);
+  assert.match(s.calls[0].prompt, /D-001/);
+  assert.match(s.calls[0].prompt, /use B/);
+  assert.ok(s.lines().includes("implement 003"), s.lines().join(", "));
+  assert.equal(r.reason, "phase done");
+});
+
+test("package-only writes the follow-up and stops", async (t) => {
+  const root = project(t);
+  let impl = 0;
+  await runEngine(root, { once: true }, deps(sessions((o) => {
+    if (o.step === "implement") return { reportText: ++impl === 1 ? "QUESTION: A or B?" : DONE };
+    if (o.step === "decide") return { reportText: "DECIDED: A\nReason: fits" };
+    return {};
+  })));
+  request(root, { action: "decision", id: "D-001", verdict: "reject", note: "use B" });
+  const s = sessions();
+  const r = await runEngine(root, { packageOnly: true }, deps(s));
+  assert.deepEqual(s.lines(), ["package -"]);
+  assert.equal(r.reason, "follow-up written");
+  assert.equal(r.status, "done");
+});
+
+test("cli accepts --package-only", async (t) => {
+  const root = project(t);
+  let err = "";
+  const code = await main(["run", "--package-only", "--bogus"], { cwd: root, stdout: () => {}, stderr: (x) => (err += x) });
+  assert.equal(code, 1);
+  assert.match(err, /--package-only/);
+});
+
+// ---------- engine review fixes ----------
+
+const PLAN_INDEP =
+  "# Phase 1: Core\n\n## Tasks\n\n| Task | Title | Depends | Risk | Implementer/model | Reviewer/model | Acceptance | Tests |\n|---|---|---|---|---|---|---|---|\n" +
+  "| 001 | One | none | low | builder/sonnet | reviewer/opus | works | t1 |\n| 002 | Two | none | low | builder/sonnet | reviewer/opus | works | t2 |\n";
+function indepProject(t) {
+  const root = project(t);
+  fs.writeFileSync(path.join(root, "docs", "plans", "phase-1-core.md"), PLAN_INDEP);
+  git(root, "commit", "-qam", "independent plan");
+  return root;
+}
+const onMain = (root, file) => git(root, "show", `main:memory-bank/${file}`).replace(/\r\n/g, "\n");
+
+test("fix C1: questions and decisions from two parked tasks get distinct numbers", async (t) => {
+  const root = indepProject(t);
+  const impl = {};
+  const r = await runEngine(root, {}, deps(sessions((o) => {
+    if (o.step === "implement") {
+      impl[o.task] = (impl[o.task] ?? 0) + 1;
+      return { reportText: "QUESTION: " + (impl[o.task] === 1 ? "A or B?" : "which provider?") };
+    }
+    if (o.step === "decide") return { reportText: o.prompt.includes("A or B") ? "DECIDED: A\nReason: fits" : "NEEDS OWNER: business call" };
+    return {};
+  })));
+  assert.equal(r.reason, "nothing runnable");
+  const run = readRun(root);
+  assert.deepEqual(run.autoDecisions.map((d) => d.id), ["D-001", "D-002"]);
+  assert.deepEqual(run.skipped.map((s) => s.q), ["Q-01", "Q-02"]);
+  const a = onMain(root, "activeContext.md");
+  assert.match(a, /\| Q-01 \| .* \| 001 \|/);
+  assert.match(a, /\| Q-02 \| .* \| 002 \|/);
+});
+
+test("fix C2: a skipped task's question reaches base at once, even when the run halts later", async (t) => {
+  const root = indepProject(t);
+  await runEngine(root, {}, deps(sessions((o) => {
+    if (o.task === "001" && o.step === "implement") return { reportText: "QUESTION: which provider?" };
+    if (o.step === "decide") return { reportText: "NEEDS OWNER: business call" };
+    if (o.task === "002" && o.step === "review") return { limitHit: true };
+    return {};
+  })));
+  assert.equal(git(root, "branch", "--show-current"), "task/002-two");
+  assert.match(onMain(root, "activeContext.md"), /\| Q-01 \| .* \| 001 \|/);
+});
+
+test("fix C2/I2: an answer given in one run is used by the next, and the parked branch merges cleanly", async (t) => {
+  const root = project(t);
+  let impl = 0;
+  await runEngine(root, {}, deps(sessions((o) => {
+    if (o.step === "implement") return { reportText: ++impl === 1 ? "QUESTION: A or B?" : "QUESTION: which provider?" };
+    if (o.step === "decide") return { reportText: o.prompt.includes("A or B") ? "DECIDED: A\nReason: fits" : "NEEDS OWNER: business call" };
+    return {};
+  })));
+  request(root, { action: "answer", q: "Q-01", text: "use Stripe" });
+  const r2 = await runEngine(root, {}, deps(sessions((o) => (o.step === "implement" ? { limitHit: true } : {}))));
+  assert.equal(r2.reason, "usage limit");
+  const s = sessions();
+  const r3 = await runEngine(root, { once: true }, deps(s));
+  assert.equal(r3.reason, "task done (once)", JSON.stringify(readRun(root).skipped));
+  assert.match(s.calls[0].prompt, /Owner answer to Q-01: use Stripe/);
+  const d = onMain(root, "decisions.md");
+  assert.match(d, /\| D-001 \| .*\(auto, pending owner\) A/);
+  assert.match(d, /\| D-002 \| .*Answer to Q-01: use Stripe/);
+  assert.doesNotMatch(onMain(root, "activeContext.md"), /\| Q-01 \|/);
+});
+
+test("fix I3: a code conflict when resuming a parked branch skips instead of taking the base side", async (t) => {
+  const root = project(t);
+  fs.writeFileSync(path.join(root, "x.txt"), "base 1\n");
+  git(root, "add", "x.txt");
+  git(root, "commit", "-qm", "x");
+  await runEngine(root, {}, deps(sessions((o, n, r) => {
+    if (o.step === "implement") {
+      fs.writeFileSync(path.join(r, "x.txt"), "branch work\n");
+      return { reportText: "QUESTION: which provider?" };
+    }
+    if (o.step === "decide") return { reportText: "NEEDS OWNER: business call" };
+    return {};
+  })));
+  fs.writeFileSync(path.join(root, "x.txt"), "base 2\n");
+  git(root, "commit", "-qam", "base changes x");
+  request(root, { action: "answer", q: "Q-01", text: "Stripe" });
+  const s = sessions();
+  const r = await runEngine(root, { once: true }, deps(s));
+  assert.deepEqual(s.calls, []);
+  assert.match(readRun(root).skipped[0].reason, /could not update the parked branch/);
+  assert.equal(git(root, "show", "task/001-one:x.txt"), "branch work");
+  assert.equal(git(root, "branch", "--show-current"), "main");
+  assert.equal(git(root, "status", "--porcelain"), "");
+  void r;
+});
+
+test("fix I1: resuming at finish does not write the decisions twice", async (t) => {
+  const root = project(t);
+  fs.writeFileSync(path.join(root, "check.js"), 'const fs=require("fs"); if (fs.existsSync(".darkforge/offsets/gate-fail")) { console.log("CHECK FAILED: lint"); process.exit(1) } console.log("ALL CHECKS PASSED")\n');
+  git(root, "commit", "-qam", "gate script");
+  fs.mkdirSync(path.join(root, ".darkforge", "offsets"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".darkforge", "offsets", "gate-fail"), "");
+  await runEngine(root, { once: true }, deps(sessions((o) => {
+    if (o.step === "implement") return { reportText: "DONE\nDecisions: use CSV\nHow to try: x" };
+    if (o.step === "fix") return { limitHit: true };
+    return {};
+  })));
+  fs.rmSync(path.join(root, ".darkforge", "offsets", "gate-fail"), { force: true });
+  const r = await runEngine(root, { once: true }, deps(sessions()));
+  assert.equal(r.reason, "task done (once)");
+  assert.equal((onMain(root, "decisions.md").match(/use CSV/g) ?? []).length, 1);
+});
+
+test("fix I4: stop requests older than the run are ignored; df run stop with no run writes none", async (t) => {
+  const root = project(t);
+  fs.mkdirSync(path.join(root, ".darkforge", "run-requests"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".darkforge", "run-requests", "1000-aa-stop.json"), JSON.stringify({ action: "stop" }));
+  const r = await runEngine(root, { once: true }, deps(sessions(), { now: () => new Date() }));
+  assert.equal(r.reason, "task done (once)");
+  let out = "";
+  await main(["run", "stop"], { cwd: root, stdout: (x) => (out += x), stderr: () => {} });
+  assert.match(out, /no run is active/);
+  assert.deepEqual(fs.readdirSync(path.join(root, ".darkforge", "run-requests")), []);
+});
+
+test("fix I5: the engine records the session pid for stop --now", async (t) => {
+  const root = project(t);
+  let during = null;
+  const s = sessions((o) => {
+    o.onSpawn?.(4242);
+    during = readRun(root).current.sessionPid;
+    return o.step === "review" ? { limitHit: true } : {};
+  });
+  await runEngine(root, {}, deps(s));
+  assert.equal(during, 4242, "recorded while the session runs");
+  assert.equal(readRun(root).current.sessionPid ?? null, null, "cleared once it ended");
+});
+
+test("fix I6: free-form questions written by skills survive an engine question", async (t) => {
+  const root = indepProject(t);
+  const f = path.join(root, "memory-bank", "activeContext.md");
+  fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace("None.", "- Q-05: which database? Blocks 009."));
+  git(root, "commit", "-qam", "skill question");
+  await runEngine(root, {}, deps(sessions((o) => {
+    if (o.task === "001" && o.step === "implement") return { reportText: "QUESTION: which provider?" };
+    if (o.step === "decide") return { reportText: "NEEDS OWNER: business call" };
+    return {};
+  })));
+  const a = onMain(root, "activeContext.md");
+  assert.match(a, /- Q-05: which database\? Blocks 009\./);
+  assert.match(a, /\| Q-06 \| .* \| 001 \|/);
+});
+
+test("fix: a resumed fix round keeps the raised model", async (t) => {
+  const root = project(t);
+  let first = true;
+  await runEngine(root, {}, deps(sessions((o) => {
+    if (o.step === "review") return { reportText: CHANGES };
+    if (o.step === "fix" && o.model === "opus" && first) {
+      first = false;
+      return { limitHit: true };
+    }
+    return {};
+  })));
+  assert.equal(readRun(root).current.model, "opus");
+  const s = sessions((o) => (o.step === "review" ? { reportText: CHANGES } : {}));
+  await runEngine(root, {}, deps(s));
+  assert.ok(s.calls.filter((c) => c.step === "fix").every((c) => c.model === "opus"), JSON.stringify(s.calls.map((c) => [c.step, c.model])));
+});
+
+// ---------- acceptance-run findings ----------
+
+test("a run stopped before the decision resumes at the decision, not the implementation", async (t) => {
+  const root = project(t);
+  const s1 = sessions((o) => {
+    if (o.step === "implement") {
+      appendRecord(root, { at: "x", task: "001", phase: "implement", kind: "run", agent: "builder", model: "m", tokens: 500 });
+      return { reportText: "QUESTION: error text? A or B" };
+    }
+    return {};
+  });
+  const r1 = await runEngine(root, { budget: 100 }, deps(s1));
+  assert.equal(r1.reason, "budget reached");
+  assert.equal(readRun(root).current.step, "decide");
+  const s2 = sessions((o) => (o.step === "decide" ? { reportText: "DECIDED: A\nReason: fits" } : {}));
+  const r2 = await runEngine(root, { once: true }, deps(s2));
+  assert.equal(r2.reason, "task done (once)");
+  assert.deepEqual(s2.lines(), ["decide 001", "implement 001", "review 001"]);
+  assert.match(s2.calls[0].prompt, /error text\? A or B/);
+  assert.equal(s2.calls[1].resume, "s-implement-001-1");
+});
+
+test("a task set aside updates Next on the base", async (t) => {
+  const root = project(t);
+  await runEngine(root, {}, deps(sessions((o) => {
+    if (o.step === "implement") return { reportText: "QUESTION: which provider?" };
+    if (o.step === "decide") return { reportText: "NEEDS OWNER: business call" };
+    return {};
+  })));
+  assert.match(onMain(root, "activeContext.md"), /## Next\n\nnone\n/);
+});
+
+// ---------- final review fixes ----------
+import { abortRun } from "../scripts/lib/run.mjs";
+
+test("final #1: abortRun kills the current session tree and marks the run stopped", async (t) => {
+  const root = project(t);
+  writeRun(root, { id: "r1", status: "running", pid: process.pid, current: { task: "001", step: "implement", sessionPid: 4242 } });
+  const killed = [];
+  abortRun(root, { kill: (p) => killed.push(p) });
+  assert.deepEqual(killed, [4242]);
+  assert.equal(readRun(root).status, "stopped");
+  assert.equal(readRun(root).reason, "stopped by owner");
+});
+
+test("final #1: a stale run whose session is still alive is killed before resuming", async (t) => {
+  const root = project(t);
+  await runEngine(root, { once: true }, deps(sessions((o) => (o.step === "review" ? { limitHit: true } : {}))));
+  writeRun(root, { status: "running", pid: 999999, current: { ...readRun(root).current, sessionPid: 5555 } });
+  const killed = [];
+  const s = sessions();
+  await runEngine(root, { once: true }, deps(s, { kill: (p) => killed.push(p), alive: (p) => p === 5555 }));
+  assert.deepEqual(killed, [5555]);
+  assert.equal(s.lines()[0], "review 001");
+});
+
+test("final #2: a project without the run ignore lines still runs, and run files are never committed", async (t) => {
+  const root = project(t);
+  const gi = path.join(root, ".gitignore");
+  fs.writeFileSync(gi, fs.readFileSync(gi, "utf8").split("\n").filter((l) => !/run/.test(l)).join("\n"));
+  git(root, "commit", "-qam", "old init");
+  const r = await runEngine(root, { once: true }, deps(sessions()));
+  assert.equal(r.reason, "task done (once)", JSON.stringify(readRun(root).skipped));
+  assert.equal(git(root, "ls-files", ".darkforge/runs", ".darkforge/run.json"), "");
+});
+
+test("final #3: a live pid with an old heartbeat is stale; sessionPid is cleared after a session", async (t) => {
+  const root = project(t);
+  writeRun(root, { id: "r1", status: "running", pid: process.pid }, new Date(Date.now() - 10 * 60_000));
+  assert.deepEqual(runLock(root), { held: false, pid: process.pid, stale: true });
+  const s = sessions((o) => {
+    o.onSpawn?.(4242);
+    return o.step === "review" ? { limitHit: true } : {};
+  });
+  await runEngine(root, {}, deps(s));
+  assert.equal(readRun(root).current.sessionPid ?? null, null);
+});
+
+test("final #6: waiting-merge checks merged PRs, marks them done and goes on", async (t) => {
+  const root = project(t);
+  fs.appendFileSync(path.join(root, "memory-bank", "progress.md"), "| 001 | task/001-one | builder | sonnet | auto-merge pending | - |\n");
+  git(root, "commit", "-qam", "001 pending");
+  const asked = [];
+  const s = sessions();
+  const r = await runEngine(root, { once: true }, deps(s, { prMerged: (branch) => (asked.push(branch), true) }));
+  assert.deepEqual(asked, ["task/001-one"]);
+  assert.equal(r.reason, "task done (once)");
+  assert.equal(s.lines()[0], "implement 002");
+  assert.match(onMain(root, "progress.md"), /\| 001 \| task\/001-one \| builder \| sonnet \| done \|/);
+});
+
+test("final #7: a gate that keeps failing ends with a question, and the next run does not retry it", async (t) => {
+  const root = project(t);
+  fs.writeFileSync(path.join(root, "check.js"), 'console.log("CHECK FAILED: lint"); process.exit(1)\n');
+  git(root, "commit", "-qam", "gate always fails");
+  const r = await runEngine(root, {}, deps(sessions()));
+  assert.equal(r.reason, "nothing runnable");
+  const run = readRun(root);
+  assert.match(run.skipped[0].q ?? "", /^Q-\d+$/);
+  assert.match(onMain(root, "activeContext.md"), /\| Q-01 \| .* \| 001 \|/);
+  const s2 = sessions();
+  const r2 = await runEngine(root, {}, deps(s2));
+  assert.deepEqual(s2.calls, []);
+  assert.equal(r2.reason, "nothing runnable");
+});
+
+test("final #8: a markdown-wrapped APPROVED counts; a review timeout is retried once", async (t) => {
+  const root = project(t);
+  let reviews = 0;
+  const s = sessions((o) => {
+    if (o.step !== "review") return {};
+    reviews++;
+    return reviews === 1 ? { timedOut: true, reportText: "" } : { reportText: "**APPROVED**\nALL CHECKS PASSED" };
+  });
+  const r = await runEngine(root, { once: true }, deps(s));
+  assert.equal(r.reason, "task done (once)");
+  assert.deepEqual(s.lines(), ["implement 001", "review 001", "review 001"]);
+});

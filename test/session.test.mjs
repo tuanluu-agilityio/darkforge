@@ -1,0 +1,264 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { DEFAULT_CONFIG } from "../scripts/lib/config.mjs";
+import { spawnStream } from "../scripts/lib/exec.mjs";
+import { applyInit } from "../scripts/lib/init.mjs";
+import { pruneRuns, readEnabledPlugins, redact, runSession, runSettings, sessionArgs, toEvents } from "../scripts/lib/session.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const FIXTURE = fs.readFileSync(path.join(here, "fixtures", "stream", "approved.jsonl"), "utf8");
+const cfg = (run = {}) => ({ ...structuredClone(DEFAULT_CONFIG), run: { ...DEFAULT_CONFIG.run, ...run } });
+const ctx = { task: "001", step: "implement", role: "builder" };
+const tmp = (t) => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "df session "));
+  t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  return d;
+};
+
+// ---- sessionArgs ----
+
+test("sessionArgs builds the documented flags", () => {
+  const a = sessionArgs({ prompt: "Implement x", model: "sonnet", systemFile: "/s.md", settingsFile: "/s.json" });
+  assert.deepEqual(a, [
+    "-p", "Implement x", "--model", "sonnet", "--output-format", "stream-json", "--verbose",
+    "--append-system-prompt-file", "/s.md", "--settings", "/s.json",
+    "--permission-mode", "acceptEdits", "--permission-prompts", "none", "--strict-mcp-config",
+  ]);
+});
+
+test("readOnly disallows edit tools, as the last flag", () => {
+  const a = sessionArgs({ prompt: "p", model: "m", systemFile: "s", settingsFile: "t", readOnly: true });
+  assert.deepEqual(a.slice(-5), ["--disallowedTools", "Edit", "Write", "NotebookEdit", "MultiEdit"]);
+});
+
+test("resume adds --resume", () => {
+  const a = sessionArgs({ prompt: "p", model: "m", systemFile: "s", settingsFile: "t", resume: "sess-1" });
+  assert.equal(a[a.indexOf("--resume") + 1], "sess-1");
+});
+
+test("sessionArgs adds permission-prompts none and max-budget-usd", () => {
+  const a = sessionArgs({ prompt: "p", model: "m", systemFile: "s", settingsFile: "t", maxUsd: 2.5, pluginDir: "/plug" });
+  assert.equal(a[a.indexOf("--permission-prompts") + 1], "none");
+  assert.equal(a[a.indexOf("--max-budget-usd") + 1], "2.5");
+  assert.equal(a[a.indexOf("--plugin-dir") + 1], "/plug");
+  assert.ok(!sessionArgs({ prompt: "p", model: "m", systemFile: "s", settingsFile: "t", maxUsd: 0 }).includes("--max-budget-usd"));
+});
+
+// ---- runSettings ----
+
+test("runSettings denies secrets, push, gh, web", () => {
+  const s = runSettings(cfg());
+  for (const d of ["Read(**/.env*)", "Read(**/*.pem)", "Read(**/*.key)", "Read(**/id_rsa*)", "Read(**/id_ed25519*)", "Read(**/credentials*)",
+    "Read(**/*.p12)", "Bash(git push:*)", "Bash(gh:*)", "Bash(npm publish:*)", "WebFetch", "WebSearch"]) {
+    assert.ok(s.permissions.deny.includes(d), `deny lacks ${d}`);
+  }
+  for (const a of ["Bash", "PowerShell", "Read", "Edit", "Write", "Glob", "Grep"]) assert.ok(s.permissions.allow.includes(a), `allow lacks ${a}`);
+});
+
+test("runSettings denies PowerShell push, gh, publish", () => {
+  const s = runSettings(cfg());
+  for (const d of ["PowerShell(git push:*)", "PowerShell(gh:*)", "PowerShell(npm publish:*)"]) assert.ok(s.permissions.deny.includes(d));
+});
+
+test("allowWeb keeps web tools, denyRead adds globs", () => {
+  const s = runSettings(cfg({ allowWeb: true, denyRead: ["secrets/**"] }));
+  assert.ok(!s.permissions.deny.includes("WebFetch"));
+  assert.ok(s.permissions.deny.includes("Read(secrets/**)"));
+});
+
+test("runSettings disables plugins not kept", () => {
+  const s = runSettings(cfg(), { userPlugins: { "a@m": true, "darkforge@d": true, "b@m": false } });
+  assert.deepEqual(s.enabledPlugins, { "a@m": false, "b@m": false });
+});
+
+test("readEnabledPlugins merges user, project and local", (t) => {
+  const home = tmp(t);
+  const root = tmp(t);
+  fs.mkdirSync(path.join(home, ".claude"));
+  fs.mkdirSync(path.join(root, ".claude"));
+  fs.writeFileSync(path.join(home, ".claude", "settings.json"), JSON.stringify({ enabledPlugins: { "a@m": true } }));
+  fs.writeFileSync(path.join(root, ".claude", "settings.json"), JSON.stringify({ enabledPlugins: { "b@m": true } }));
+  fs.writeFileSync(path.join(root, ".claude", "settings.local.json"), "{ not json");
+  assert.deepEqual(readEnabledPlugins(root, home), { "a@m": true, "b@m": true });
+});
+
+// ---- redaction and events ----
+
+test("redacts bearer, key=, sk-, ghp_, long base64", () => {
+  const samples = [
+    'curl -H "Authorization: Bearer abc.def.ghi"',
+    "export API_KEY=supersecretvalue",
+    "TOKEN=abc123 node x.js",
+    "echo sk-ant-api03-abcdefghijkl",
+    "git clone https://ghp_abcdefghijklmnopqrstuvwxyz1234@github.com/o/r",
+    "echo QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9w",
+  ];
+  for (const s of samples) {
+    const r = redact(s);
+    assert.match(r, /\[redacted\]/, s);
+    assert.doesNotMatch(r, /supersecretvalue|abc123|abcdefghijkl|ghp_abc|QUJDREVG|abc\.def/, r);
+  }
+  assert.equal(redact("npm test -- merge"), "npm test -- merge");
+});
+
+test("redact keeps long file paths readable", () => {
+  const win = 'cd "C:\\Users\\Client\\AppData\\Local\\Temp\\claude\\359fa902b90ead3f\\280aabb4\\scratchpad\\accept" && node --test';
+  const unix = "cat /home/someone/projects/very-long-project-name/src/components/settings/panel.ts";
+  assert.equal(redact(win), win);
+  assert.equal(redact(unix), unix);
+});
+
+test("never logs tool_result content", () => {
+  const events = FIXTURE.split("\n").filter(Boolean).flatMap((l) => toEvents(l, ctx));
+  const text = JSON.stringify(events);
+  for (const s of ["SECRET-FILE-CONTENT", "TOOL-USE-RESULT-CONTENT", "ERROR-OUTPUT"]) assert.ok(!text.includes(s), `${s} leaked`);
+  const results = events.filter((e) => e.kind === "result");
+  assert.deepEqual(results.map((e) => e.ok), [true, false]);
+});
+
+test("tool events carry tool and target only", () => {
+  const events = FIXTURE.split("\n").filter(Boolean).flatMap((l) => toEvents(l, ctx));
+  const tools = events.filter((e) => e.kind === "tool");
+  assert.deepEqual(tools.map((e) => [e.tool, e.target]), [["Read", "/repo/CLAUDE.md"], ["Bash", "npm test -- merge"]]);
+  assert.equal(tools[0].task, "001");
+  assert.equal(tools[0].role, "builder");
+});
+
+test("bash target cut to 120 chars", () => {
+  const line = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "x".repeat(10) + " " + "y ".repeat(200) } }] } });
+  const [e] = toEvents(line, ctx);
+  assert.equal(e.target.length, 120);
+});
+
+test("quota event carries utilisation", () => {
+  const events = FIXTURE.split("\n").filter(Boolean).flatMap((l) => toEvents(l, ctx));
+  const q = events.find((e) => e.kind === "quota");
+  assert.equal(q.fiveHour, 0.2);
+  assert.equal(q.sevenDay, 0.48);
+  assert.equal(q.limitHit, false);
+});
+
+test("limit error sets limitHit; allowed_warning sets quotaWarning, not limitHit", () => {
+  const rl = (status) => JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status, resetsAt: 1, unifiedWindows: {} } });
+  assert.equal(toEvents(rl("rejected"), ctx)[0].limitHit, true);
+  const w = toEvents(rl("allowed_warning"), ctx)[0];
+  assert.equal(w.limitHit, false);
+  assert.equal(w.quotaWarning, true);
+  const res = (o) => toEvents(JSON.stringify({ type: "result", session_id: "s", ...o }), ctx)[0];
+  assert.equal(res({ is_error: true, api_error_status: 429, result: "x" }).limitHit, true);
+  assert.equal(res({ is_error: true, api_error_status: null, result: "Claude usage limit reached" }).limitHit, true);
+  assert.equal(res({ is_error: false, result: "rate limit discussed" }).limitHit, false);
+  assert.equal(res({ is_error: true, api_error_status: 401, result: "x" }).authError, true);
+  assert.equal(res({ is_error: true, api_error_status: null, result: "Not logged in" }).authError, true);
+  assert.equal(res({ is_error: true, api_error_status: 500, result: "bad credentials file in repo" }).authError, false);
+});
+
+test("malformed lines give no events", () => {
+  assert.deepEqual(toEvents("{oops", ctx), []);
+  assert.deepEqual(toEvents("42", ctx), []);
+});
+
+// ---- runSession ----
+
+function project(t) {
+  const root = tmp(t);
+  applyInit(root, { config: { project: { name: "s" } } });
+  return root;
+}
+
+test("runSession replays approved.jsonl", async (t) => {
+  const root = project(t);
+  let seen = null;
+  const fakeSpawn = async (cmd, args, opts) => {
+    seen = { cmd, args, env: opts.env };
+    for (const l of FIXTURE.split("\n").filter(Boolean)) opts.onLine(l);
+    return { code: 0, timedOut: false };
+  };
+  const r = await runSession(root, { runId: "r1", task: "001", step: "implement", phase: "implement", role: "builder", agent: "builder", model: "sonnet", prompt: "Implement docs/tasks/001-x.md" }, { spawnStream: fakeSpawn, userPlugins: {} });
+  assert.equal(r.code, 0);
+  assert.equal(r.sessionId, "sess-approved-1");
+  assert.match(r.reportText, /^DONE/);
+  assert.equal(r.usage.output_tokens > 0, true);
+  assert.equal(r.limitHit, false);
+  assert.equal(r.quota.fiveHour, 0.2);
+  assert.equal(seen.cmd, "claude");
+  assert.equal(seen.env.DARKFORGE_RUN_ID, "r1");
+  assert.equal(seen.env.DARKFORGE_RUN_PHASE, "implement");
+  assert.equal(seen.env.DARKFORGE_RUN_AGENT, "builder");
+  const sys = fs.readFileSync(seen.args[seen.args.indexOf("--append-system-prompt-file") + 1], "utf8");
+  assert.match(sys, /You implement one task package/);
+  assert.match(sys, /Run policy/);
+  assert.doesNotMatch(sys, /^---/);
+  const log = fs.readFileSync(path.join(root, ".darkforge", "runs", "r1.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(log.filter((e) => e.kind === "tool").length, 2);
+  assert.ok(!JSON.stringify(log).includes("SECRET-FILE-CONTENT"));
+});
+
+test("spawn EINVAL names run.claudeCommand", async (t) => {
+  const root = project(t);
+  const failing = async () => {
+    const e = new Error("spawn EINVAL");
+    e.code = "EINVAL";
+    throw e;
+  };
+  await assert.rejects(
+    runSession(root, { runId: "r1", task: "001", step: "implement", phase: "implement", role: "builder", agent: "builder", model: "m", prompt: "p" }, { spawnStream: failing, userPlugins: {} }),
+    /cannot start claude; set run\.claudeCommand/,
+  );
+});
+
+test("kill tree on timeout", async () => {
+  const lines = [];
+  const r = await spawnStream(process.execPath, ["-e", "process.on('SIGTERM',()=>{}); console.log('up'); setInterval(()=>{},1000)"], {
+    onLine: (l) => lines.push(l),
+    timeoutMs: 1500,
+  });
+  assert.equal(r.timedOut, true);
+  assert.deepEqual(lines, ["up"]);
+});
+
+test("spawnStream returns the exit code and lines", async () => {
+  const lines = [];
+  const r = await spawnStream(process.execPath, ["-e", "console.log('a'); console.log('b'); process.exit(3)"], { onLine: (l) => lines.push(l) });
+  assert.deepEqual(r, { code: 3, timedOut: false });
+  assert.deepEqual(lines, ["a", "b"]);
+});
+
+test("pruneRuns keeps 20", (t) => {
+  const root = tmp(t);
+  const dir = path.join(root, ".darkforge", "runs");
+  fs.mkdirSync(dir, { recursive: true });
+  for (let i = 0; i < 23; i++) {
+    const id = `20261201-0000${String(i).padStart(2, "0")}-ab`;
+    fs.writeFileSync(path.join(dir, `${id}.jsonl`), "");
+    fs.writeFileSync(path.join(dir, `${id}-summary.md`), "");
+    fs.mkdirSync(path.join(dir, id));
+  }
+  pruneRuns(root, 20);
+  const ids = new Set(fs.readdirSync(dir).map((n) => n.replace(/(-summary\.md|\.jsonl)$/, "")));
+  assert.equal(ids.size, 20);
+  assert.ok(!ids.has("20261201-000000-ab"));
+  assert.ok(ids.has("20261201-000022-ab"));
+});
+
+test("final #4: redact PowerShell env, Basic auth, URL userinfo, -u, --password, -p, api-key headers, npm_ and live keys", () => {
+  const samples = [
+    ['$env:API_KEY = "a1b2c3d4"', "a1b2c3d4"],
+    ['curl -H "Authorization: Basic dXNlcjpwYXNz" x', "dXNlcjpwYXNz"],
+    ["curl -u admin:hunter2 https://x", "hunter2"],
+    ["git clone https://user:s3cret@host/r.git", "s3cret"],
+    ["psql postgres://u:pw9x@h/db", "pw9x"],
+    ["tool --password Swordfish1", "Swordfish1"],
+    ["mysql -u root -pSwordfish2 db", "Swordfish2"],
+    ['curl -H "X-Api-Key: k3y9" x', "k3y9"],
+    ['echo \'{"apiKey": "zz11"}\'', "zz11"],
+    ["export NPM_TOKEN npm_abcDEF123", "npm_abcDEF123"],
+    ["stripe rk_live_abc123", "rk_live_abc123"],
+  ];
+  for (const [s, secret] of samples) assert.ok(!redact(s).includes(secret), `leaked in: ${redact(s)}`);
+  assert.equal(redact("git push -u origin main"), "git push -u origin main");
+});

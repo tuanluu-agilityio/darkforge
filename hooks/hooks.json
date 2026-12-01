@@ -1,5 +1,5 @@
 {
-  "description": "darkforge: model-guard for Agent calls, AskUserQuestion watch; token ledger on SubagentStop and Stop; session brief on SessionStart",
+  "description": "darkforge: model-guard for Agent calls, AskUserQuestion watch, run-guard for df run sessions; token ledger on SubagentStop and Stop; session brief on SessionStart",
   "hooks": {
     "PreToolUse": [
       {
@@ -23,6 +23,19 @@
             "command": "node",
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/hooks/ask-watch.mjs"
+            ],
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|PowerShell|Read|Edit|Write|Grep|Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/run-guard.mjs"
             ],
             "timeout": 10
           }

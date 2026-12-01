@@ -38,6 +38,7 @@ It writes `.darkforge/config.json`, `memory-bank/`, the constraints file, a mark
 | `/darkforge:next-task` | Runs one task: branch, implementer, independent review, fix rounds, gate, memory bank, merge, short report with token numbers. |
 | `/darkforge:phase-review` | When every task of the phase is merged: whole-phase review by an independent agent, gate, exit checklist with evidence. |
 | `/darkforge:status` | Read-only: where you are, what is next, open questions, token ledger. |
+| `dashboard --watch --open` or `darkforge run` | Runs the next task or the whole phase unattended; see "Running a phase unattended". |
 
 When a session starts in a darkforge project, a three-line brief names the project and the current task.
 
@@ -57,6 +58,29 @@ Inside `next-task`, two CLI commands do the mechanical steps, so the main sessio
 
 Packages may point to a prototype's decisions or a spike's findings, but still state exact requirements and tests; implementers rebuild everything test-first. As a backstop, `task finish` and `task merge` refuse a plan branch (`task/P<N>-plan`) that changes anything outside `docs/`, `memory-bank/` and the constraints file.
 
+## Running a phase unattended
+
+Once a phase is planned, darkforge can run its tasks without you: one task, or every task until the phase is done. Each task runs in fresh model sessions (`claude -p`), so the cost per task does not grow with the number of tasks, and Node (not a model) does the branch, gate, merge, memory bank and ledger. The builder works directly in the checkout; the reviewer is a separate read-only session.
+
+**From the dashboard (recommended).** Run `node "<plugin dir>/scripts/darkforge.mjs" dashboard --watch --open`. The "Unattended run" panel has **Run next task**, **Run phase** and **Stop**, a token budget field and an "allow push for this run" box. While a run works you see its step (implement, decide, review, fix, finish), the fix round and model, the last 30 actions of the active session (tool, file or command, failed or not; never file contents), tokens spent against the budget and your plan's 5-hour and 7-day quota use. A banner warns when nothing has happened for `run.stallWarnMinutes`. You answer open questions and approve or reject automatic decisions on the same page. Closing the page does not stop a run.
+
+**From a terminal.** `darkforge run [--once] [--budget <tokens>] [--allow-push]`, `darkforge run stop [--now]`, `darkforge run status`.
+
+**When a task gets stuck.** The builder stops after 3 approaches that fail for the same requirement and reports `BLOCKED:`, or reports `QUESTION:` when the package leaves a decision open.
+
+1. Failing tests or gate: fix rounds and model escalation as in `next-task`.
+2. A question, with `run.autonomy` `"decide-safe"` (the default): a read-only decision session decides it under the run policy (`templates/run-policy.md`), but only when the choice can be undone by changing code, stays inside the phase goal, needs no permission the run lacks and is backed by the repo. The decision is recorded as `D-NNN (auto, pending owner)`; you approve or reject it later. A rejection goes into the task's next fix round, or becomes a follow-up task when the task is already merged.
+3. Otherwise the task is set aside: its work is committed on its branch as `wip: blocked (...)`, an open question `Q-NN` is committed on the base branch, and the run continues with tasks that do not depend on it. When you answer, the task resumes from its branch with your answer.
+4. When nothing is left to run, the run stops and notifies you.
+
+**Stop reasons.** Phase done, one task done (`--once`), nothing runnable, waiting for a PR merge, stopped by you, budget reached, usage limit, authentication failed, needs push permission. A usage limit or authentication error stops at once; the next run continues the task from its step. A session longer than `run.sessionTimeoutMinutes` (default 45) is stopped and the task set aside.
+
+**Permissions.** Run sessions may edit and run commands in the project, but cannot read secret files (`.env*`, keys, credentials, plus `run.denyRead`), push, use `gh`, publish or browse the web (unless `run.allowWeb`). A guard hook backs these rules for indirect reads; it matches text, so it raises the bar but is not a sandbox. Every push needs your permission: `run.allowPush` or the dashboard box. Without it, a project with a PR flow is refused before any model runs, and a project with a remote but no PR flow merges locally and lists the merges to push yourself. Other plugins you have enabled are turned off in run sessions except those in `run.keepPlugins` (default `["darkforge"]`), which saves tokens.
+
+**The summary.** `.darkforge/runs/<run-id>-summary.md` (also on the dashboard) gives, per task, the result, how to try it, the evidence (gate marker and tests), fix rounds, models and tokens; then the automatic decisions, the tasks set aside with the condition to continue, and the stop reason.
+
+Settings (`run` in `.darkforge/config.json`): `autonomy` (`"decide-safe"` or `"ask"`), `budgetTokens` (0 = none), `sessionTimeoutMinutes`, `stallWarnMinutes`, `allowPush`, `allowWeb`, `denyRead`, `keepPlugins`, `sessionMaxUsd` (a per-session cap passed to `--max-budget-usd`; 0 = none), `pluginDir` (load darkforge from a directory, for testing a build) and `claudeCommand` (the `claude` executable, if it is not on `PATH` as a program; an npm install that only provides `claude.cmd` needs this on Windows).
+
 ## Dashboard
 
 `node "<plugin dir>/scripts/darkforge.mjs" dashboard --open` (or ask `/darkforge:status` for a visual view) writes one read-only HTML page and opens it: phases and their tasks with status, risk, models, dependencies and blocking questions; task details (acceptance, tests, tokens); the next step; open questions; tokens by task, by model and orchestrator vs subagents; tasks per Claude Code session; recent decisions and the backlog. Each panel names the file it was read from.
@@ -72,7 +96,7 @@ Only model ids of the form `<family>-<version>` (for example `claude-opus-5-5`) 
 - It reads only the project's files (config, `.darkforge/state.json`, `memory-bank/`, `docs/plans/phase-*.md`, `.darkforge/ledger.jsonl`) and writes only the page.
 - The page goes to the OS temp directory (one file per project), so the working tree never changes; `--out <file.html>` writes it elsewhere.
 - The static page makes no network requests (system fonts, data inline) and runs no code from your files: every value is shown as text.
-- `dashboard --watch [--open] [--port <n>]` serves the same page live instead of writing a file: the running step, round, questions waiting on you, and tokens per finished agent update within about a second, without losing the task you selected. The server listens on `127.0.0.1` only (this computer), the URL contains a secret token that is new on every start (`dashboard: http://127.0.0.1:<port>/<token>/`), it only reads your project's files, and it stops on Ctrl+C. `--watch` cannot be combined with `--out`; a busy `--port` is an error.
+- `dashboard --watch [--open] [--port <n>]` serves the same page live instead of writing a file: the running step, round, questions waiting on you, and tokens per finished agent update within about a second, without losing the task you selected. The server listens on `127.0.0.1` only (this computer), the URL contains a secret token that is new on every start (`dashboard: http://127.0.0.1:<port>/<token>/`), and it stops on Ctrl+C. The live page can also start and stop unattended runs, answer questions and approve or reject automatic decisions (see "Running a phase unattended"): it accepts only a fixed list of actions, only from its own page (same token, Host and Origin, JSON body up to 16 KB), and never runs a command built from what it receives. `--watch` cannot be combined with `--out`; a busy `--port` is an error.
 - Without `--watch`, run the command again to refresh the page. "Tasks per session" needs ledger records with a session id, which darkforge records from this version on.
 
 ## Keeping token use down

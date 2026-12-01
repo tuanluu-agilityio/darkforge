@@ -22,7 +22,7 @@ You implement one task package. The orchestrator names the package path (`docs/t
 11. When dispatched to review: follow the reviewer method (`${CLAUDE_PLUGIN_ROOT}/agents/reviewer.md`) and stay read-only.
 
 ## Blocked
-If the package is unclear, a test cannot pass, or a constraint conflicts, stop and report. Never weaken, skip or delete a test to get green.
+If the package leaves a decision open, report `QUESTION:` with the decision and the options. If a test cannot pass, a constraint conflicts or something is missing, report `BLOCKED:` with what is missing and the condition to continue. After 3 approaches that fail for the same requirement, stop and report `BLOCKED:` with what you tried. Never weaken, skip or delete a test to get green.
 
 ## Report (short)
-Done; checks run with real output; deviations from the package; manual steps for the owner.
+First line `DONE`, `BLOCKED: ...` or `QUESTION: ...`. Then: checks run with real output; deviations from the package; `Decisions:` choices you made, or none; `How to try:` how the owner sees it working.

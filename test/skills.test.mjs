@@ -125,3 +125,10 @@ test('prototype skill: spike agent gets its file text; ui runs in this checkout;
 test('plan-phase: a declined spike is never guessed', () => {
   has('plan-phase', ['On no, record a `Q-NN` or raise the dependent tasks\' risk']);
 });
+
+test('next-task: steps 1 and 5 take the next task from df task next', () => {
+  const t = read('next-task');
+  assert.ok((t.match(/df task next/g) ?? []).length >= 2, 'df task next in step 1 and step 5');
+  assert.match(t, /## 1\. Pick[\s\S]*df task next[\s\S]*## 2\./);
+  assert.match(t, /## 5\. Memory bank[\s\S]*df task next[\s\S]*## 6\./);
+});

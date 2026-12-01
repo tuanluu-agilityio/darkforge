@@ -296,7 +296,7 @@ export function mergeTask(root, id, { title } = {}) {
 }
 
 const USAGE =
-  'usage: darkforge task begin <id>\n       darkforge task finish <id> --title "<title>"\n' +
+  'usage: darkforge task next\n       darkforge task begin <id>\n       darkforge task finish <id> --title "<title>"\n' +
   '       darkforge task start <id> <slug>\n       darkforge task merge <id> --title "<title>"\n';
 
 /** CLI handler: darkforge task begin|finish|start|merge ... */
@@ -305,7 +305,10 @@ export async function taskCommand(args, ctx) {
   // flow.mjs imports this module; load it at call time.
   const flow = () => import("./flow.mjs");
   let call;
-  if (sub === "begin" && id && rest.length === 0) {
+  if (sub === "next" && !id) {
+    const { nextTask, formatNext } = await import("./next.mjs");
+    call = (root) => ({ ok: true, message: formatNext(nextTask(root)) });
+  } else if (sub === "begin" && id && rest.length === 0) {
     const { beginTask } = await flow();
     call = (root) => beginTask(root, id);
   } else if (sub === "finish" && id && rest.length === 2 && rest[0] === "--title") {

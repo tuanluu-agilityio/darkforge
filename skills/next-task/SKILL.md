@@ -9,7 +9,7 @@ user-invocable: true
 You orchestrate. You never write task code or tests yourself. `df <args>` means `node "${CLAUDE_PLUGIN_ROOT}/scripts/darkforge.mjs" <args>`. Talk to the owner in `project.ownerLanguage` from `.darkforge/config.json`; files stay in English. When a `df` command exits non-zero, stop and report its output; never work around a refusal. Every model call re-reads this whole session: batch independent tool calls in one message, and read nothing you do not need.
 
 ## 1. Pick
-Read `memory-bank/activeContext.md` and `memory-bank/progress.md` (one message, nothing else). The task is the one under `## Next`. If `## Next` is planning or `phase-review`, tell the owner to run `/darkforge:plan-phase` or `/darkforge:phase-review` and stop. If a `## Waiting on owner` question blocks it in words (`task begin` only catches rows naming its id), stop and ask.
+Run `df task next` and read `memory-bank/activeContext.md` (one message, nothing else). `task NNN` is the task. `plan` or `phase-review P<N>`: tell the owner to run `/darkforge:plan-phase` or `/darkforge:phase-review` and stop. `waiting-merge` or `none`: report what blocks and stop. If a `## Waiting on owner` question blocks it in words (`task begin` only catches rows naming its id), stop and ask.
 If the previous task's row says `auto-merge pending`: `gh pr list --state merged --head task/<id>-<slug> --json number`; if it prints `[]`, tell the owner its PR has not merged and stop; else set that row to `done` in step 5.
 
 ## 2. Begin
@@ -30,7 +30,7 @@ First report line `CHANGES REQUIRED` with a `blocking` defect:
 ## 5. Memory bank
 After `APPROVED`, edit in one message:
 - `progress.md`: row `| NNN | task/NNN-<slug> | <agent> | <model(s)> | done | - |` (`task finish` fills the tokens; `auto-merge pending` instead of `done` only when `git.autoMerge`, `git.prFlow` and `git.remote` are all set).
-- `activeContext.md`: one line under `## Where we are`; under `## Next` the next task from the phase plan whose dependencies are merged, or `phase-review`; drop answered `Q-NN` rows. Under 60 lines.
+- `activeContext.md`: one line under `## Where we are`; under `## Next` what `df task next` prints once the `progress.md` row is written; drop answered `Q-NN` rows. Under 60 lines.
 - `decisions.md`: one line per decision the reports made; `backlog.md`: should-fix items and follow-ups.
 Do not commit; step 6 does.
 

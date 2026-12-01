@@ -50,7 +50,7 @@ const text = (lines) =>
     .join("\n")
     .trim();
 
-function phasePlans(root) {
+export function phasePlans(root) {
   const dir = path.join(root, "docs", "plans");
   let names = [];
   try {

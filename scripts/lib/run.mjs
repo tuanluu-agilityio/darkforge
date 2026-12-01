@@ -34,8 +34,9 @@ export const STOP = {
   limit: "usage limit",
   auth: "authentication failed",
   push: "needs push permission",
+  followUp: "follow-up written",
 };
-const DONE_REASONS = new Set([STOP.phaseDone, STOP.onceDone]);
+const DONE_REASONS = new Set([STOP.phaseDone, STOP.onceDone, STOP.followUp]);
 
 // ---------- run.json ----------
 
@@ -602,6 +603,11 @@ export async function runEngine(root, opts = {}, deps = {}) {
 
   let reason;
   try {
+    if (opts.packageOnly) {
+      checkpoint();
+      await processFollowUps();
+      throw new Halt(STOP.followUp);
+    }
     if (git.prFlow && git.remote && !allowPush) throw new Halt(STOP.push);
     if (carry) {
       const step = ["implement", "review", "finish"].includes(carry.step) ? carry.step : "review";
@@ -642,7 +648,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
 
 // ---------- CLI ----------
 
-const USAGE = "usage: darkforge run [--once] [--budget <tokens>] [--allow-push]\n       darkforge run stop [--now]\n       darkforge run status\n";
+const USAGE = "usage: darkforge run [--once] [--budget <tokens>] [--allow-push]\n       darkforge run --package-only\n       darkforge run stop [--now]\n       darkforge run status\n";
 
 export async function runCommand(args, ctx) {
   const root = findProjectRoot(ctx.cwd);
@@ -678,6 +684,7 @@ export async function runCommand(args, ctx) {
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--once") o.once = true;
     else if (args[i] === "--allow-push") o.allowPush = true;
+    else if (args[i] === "--package-only") o.packageOnly = true;
     else if (args[i] === "--budget" && /^\d+$/.test(args[i + 1] ?? "")) o.budget = Number(args[++i]);
     else {
       ctx.stderr(USAGE);

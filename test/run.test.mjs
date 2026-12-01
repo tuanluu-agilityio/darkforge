@@ -397,3 +397,27 @@ test("reject after merge writes a follow-up package first", async (t) => {
   assert.ok(s.lines().includes("implement 003"), s.lines().join(", "));
   assert.equal(r.reason, "phase done");
 });
+
+test("package-only writes the follow-up and stops", async (t) => {
+  const root = project(t);
+  let impl = 0;
+  await runEngine(root, { once: true }, deps(sessions((o) => {
+    if (o.step === "implement") return { reportText: ++impl === 1 ? "QUESTION: A or B?" : DONE };
+    if (o.step === "decide") return { reportText: "DECIDED: A\nReason: fits" };
+    return {};
+  })));
+  request(root, { action: "decision", id: "D-001", verdict: "reject", note: "use B" });
+  const s = sessions();
+  const r = await runEngine(root, { packageOnly: true }, deps(s));
+  assert.deepEqual(s.lines(), ["package -"]);
+  assert.equal(r.reason, "follow-up written");
+  assert.equal(r.status, "done");
+});
+
+test("cli accepts --package-only", async (t) => {
+  const root = project(t);
+  let err = "";
+  const code = await main(["run", "--package-only", "--bogus"], { cwd: root, stdout: () => {}, stderr: (x) => (err += x) });
+  assert.equal(code, 1);
+  assert.match(err, /--package-only/);
+});

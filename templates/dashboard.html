@@ -118,6 +118,20 @@ h2.warn{color:var(--warn)}
 .empty{font-size:14px;color:var(--dim)}
 pre.txt{margin:0;white-space:pre-wrap;font:13px/1.6 var(--sans);color:var(--mut)}
 footer{border-top:1px solid var(--line);padding:20px 0 32px;color:var(--dim);font-size:13px}
+.runp{margin-bottom:16px}
+.pipe{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.pipe .chip.on{border-color:var(--acc);color:var(--ink)}
+.pipe .chip.ok{color:var(--ok)}
+.act{display:grid;grid-template-columns:auto auto 1fr auto;gap:2px 10px;font:12px var(--mono);color:var(--mut);max-height:260px;overflow:auto;margin-top:8px}
+.act .bad{color:var(--err)}
+.ctl{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:10px}
+.ctl button,.qa button,.dec button{border:1px solid var(--line2);background:var(--s1);color:var(--ink);border-radius:8px;padding:5px 10px;font:13px inherit;cursor:pointer}
+.ctl button:disabled{opacity:.45;cursor:default}
+.ctl input[type=number],.qa input,.dec input{background:var(--bg);color:var(--ink);border:1px solid var(--line2);border-radius:8px;padding:5px 8px;font:13px var(--mono)}
+.ctl input[type=number]{width:120px}
+.qa,.dec{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+.qa input,.dec input{flex:1;min-width:140px}
+#ctlMsg{font-size:12px;color:var(--mut)}
 </style>
 </head>
 <body>
@@ -134,6 +148,7 @@ footer{border-top:1px solid var(--line);padding:20px 0 32px;color:var(--dim);fon
   <div class="warnbox" id="failBanner" role="alert" hidden></div>
   <section class="head"><div><h1 id="headline"></h1><p id="subline"></p></div><div class="now" id="now"></div></section>
   <section class="figs" id="figs" aria-label="Key figures"></section>
+  <section class="panel runp" id="runPanel" hidden><div class="ph"><h2 data-t="runH"></h2><span class="src">.darkforge/run.json · .darkforge/runs/</span></div><div class="pb"><div id="runCtl" hidden></div><div id="runInfo"></div></div></section>
   <div class="grid">
     <div class="col">
       <section class="panel"><div class="ph"><h2 data-t="phases"></h2><span class="src">docs/plans/phase-*.md · progress.md</span></div><div class="pb"><div class="phases" id="phases"></div></div></section>
@@ -179,6 +194,8 @@ const T={
  costFig:["Estimated cost","Chi phí ước tính"],costKind:["Cost by token kind","Chi phí theo loại token"],
  kInput:["input","input"],kOutput:["output","output"],kCacheW:["cache write","cache write"],kCacheR:["cache read","cache read"],
  askedNow:["asked in Claude Code now","đang hỏi trong Claude Code"],mainSession:["main session","phiên chính"],
+ runH:["Unattended run","Lần chạy tự động"],runNext:["Run next task","Chạy task tiếp theo"],runPhase:["Run phase","Chạy cả phase"],runStop:["Stop","Dừng"],budget:["Token budget","Ngân sách token"],allowPush:["allow push for this run","cho phép push trong lần chạy này"],
+ approve:["Approve","Duyệt"],reject:["Reject","Bác"],answer:["Answer","Trả lời"],note:["note for the fix","ghi chú cho việc sửa"],yourAnswer:["your answer","câu trả lời của bạn"],
 };
 let lang=DATA.ownerLanguage||"en";
 const L=key=>T[key]?T[key][lang==="vi"?1:0]:key;
@@ -221,6 +238,7 @@ function render(){
   $("#headline").textContent=!p?V("No phase planned yet.","Chưa có phase nào được lập kế hoạch."):V(`Phase ${p.n}: ${done} of ${n} tasks done${cur?`; task ${cur} in progress`:""}.`,`Phase ${p.n}: xong ${done}/${n} task${cur?`; task ${cur} đang chạy`:""}.`);
   $("#subline").textContent=DATA.where||"";
   renderNow();
+  renderRun();
   const wq=DATA.state.waiting?DATA.state.waiting.questions:[];
   const seg=(c,v)=>n?`<i style="width:${(v/n*100).toFixed(1)}%;background:${c}"></i>`:"";
   const orchShare=led.total?Math.round(led.kinds.orchestrator/led.total*100):0;
@@ -254,7 +272,7 @@ function render(){
   const nx=(DATA.next||"").toLowerCase();
   $("#c2").textContent=nx.includes("phase-review")||nx.includes("phase review")?"/darkforge:phase-review":/\bplan/.test(nx)&&!/\btask\s+\w+/.test(nx)?"/darkforge:plan-phase":"/darkforge:next-task";
   $("#qH").classList.toggle("warn",!!DATA.state.waiting);
-  $("#questions").innerHTML=DATA.questions.length||wq.length?wq.map(q=>`<div class="q now"><b>${L("askedNow")}</b><p>${esc(q)}</p></div>`).join("")+DATA.questions.map(q=>`<div class="q"><b>${esc(q.id)}</b><p>${esc(q.question)}</p>${q.blocks?`<small>${V("Blocks","Chặn")}: ${esc(q.blocks)}</small>`:""}</div>`).join(""):`<p class="empty">${V("No open questions.","Không có câu hỏi mở.")}</p>`;
+  $("#questions").innerHTML=DATA.questions.length||wq.length?wq.map(q=>`<div class="q now"><b>${L("askedNow")}</b><p>${esc(q)}</p></div>`).join("")+DATA.questions.map(q=>`<div class="q"><b>${esc(q.id)}</b><p>${esc(q.question)}</p>${q.blocks?`<small>${V("Blocks","Chặn")}: ${esc(q.blocks)}</small>`:""}${LIVE?`<div class="qa"><input data-qa="${esc(q.id)}" placeholder="${esc(L("yourAnswer"))}" maxlength="2000"><button data-qsend="${esc(q.id)}">${L("answer")}</button></div>`:""}</div>`).join(""):`<p class="empty">${V("No open questions.","Không có câu hỏi mở.")}</p>`;
   $("#legend").innerHTML=PH.map(x=>`<span><i style="background:${COL[x]}"></i>${x}</span>`).join("");
   const entries=Object.entries(led.byTask);
   const mx=Math.max(1,...entries.map(([,v])=>v.total));
@@ -268,6 +286,31 @@ function render(){
   $("#sessMsg").innerHTML=!led.sessions.length?`<p class="empty">${V("No session ids in the ledger yet (recorded from darkforge 0.3.0).","Ledger chưa có session id (được ghi từ darkforge 0.3.0).")}</p>`:multi.length?`<div class="warnbox">${V(`${multi.length} session(s) ran more than one task. Start a fresh session (/clear) before each task.`,`${multi.length} session chạy nhiều hơn một task. Hãy mở session mới (/clear) trước mỗi task.`)}</div>`:`<div class="okbox">${V("Every session ran one task.","Mỗi session chỉ chạy một task.")}</div>`;
   $("#decisions").innerHTML=DATA.decisions.length?DATA.decisions.map(d=>`<li><code>${esc(d.id)}</code><span>${esc(d.text)}${d.date?` <span class="note">· ${esc(d.date)}</span>`:""}</span></li>`).join(""):`<li class="empty">${V("No decisions recorded.","Chưa có quyết định nào.")}</li>`;
   $("#backlog").innerHTML=DATA.backlog.length?DATA.backlog.map(b=>`<li><span style="color:var(--dim)">·</span><span>${esc(b)}</span></li>`).join(""):`<li class="empty">${V("Backlog is empty.","Backlog trống.")}</li>`;
+}
+/* the unattended run: state, pipeline, activity, decisions, skipped, summary; controls only on the live page */
+const STEPS=["begin","implement","decide","review","fix","finish"];
+function renderRun(){
+  const r=DATA.run,panel=$("#runPanel");
+  panel.hidden=!LIVE&&!r;
+  if(panel.hidden)return;
+  const running=!!r&&(r.status==="running"||r.status==="stopping");
+  const ctl=$("#runCtl");ctl.hidden=!LIVE;
+  if(LIVE&&!ctl.dataset.built){
+    ctl.dataset.built="1";
+    ctl.innerHTML=`<div class="ctl"><button data-act="run-next">${L("runNext")}</button><button data-act="run-phase">${L("runPhase")}</button><button data-act="stop">${L("runStop")}</button><label>${L("budget")} <input type="number" id="ctlBudget" min="1" step="1000" placeholder="0 = none"></label><label><input type="checkbox" id="ctlPush"> ${L("allowPush")}</label><span id="ctlMsg" role="status"></span></div>`;
+  }
+  if(LIVE)ctl.querySelectorAll("[data-act]").forEach(b=>b.disabled=b.dataset.act==="stop"?!running:running);
+  if(!r){$("#runInfo").innerHTML=`<p class="empty">${V("No run yet. Start one with the buttons above, or `node <plugin>/scripts/darkforge.mjs run`.","Chưa có lần chạy nào. Bắt đầu bằng các nút ở trên, hoặc `node <plugin>/scripts/darkforge.mjs run`.")}</p>`;return;}
+  const mins=Math.floor((r.elapsedMs||0)/6e4),pct=x=>x==null?"—":Math.round(x*100)+"%";
+  const cur=r.current,step=cur?.step;
+  const head=[`run ${r.id}`,r.status+(r.reason?" · "+r.reason:""),V(`${mins} min`,`${mins} phút`),`${k(r.spent||0)}${r.budget?" / "+k(r.budget):""} tok`,r.quota?V(`quota 5h ${pct(r.quota.fiveHour)} · 7d ${pct(r.quota.sevenDay)}`,`hạn mức 5h ${pct(r.quota.fiveHour)} · 7 ngày ${pct(r.quota.sevenDay)}`):"",r.localMode?V("local mode (no push)","chế độ cục bộ (không push)"):""].filter(Boolean);
+  const pipe=cur?`<div class="pipe">${STEPS.map(s=>`<span class="chip${s===step?" on":STEPS.indexOf(s)<STEPS.indexOf(step)?" ok":""}"><i></i>${esc(s)}</span>`).join("")}${cur.round?`<span class="chip">${V("fix round ","vòng sửa ")}${esc(cur.round)}</span>`:""}${cur.model?`<span class="chip">${esc(cur.model)}</span>`:""}</div>`:"";
+  const act=r.activity.length?`<div class="act">${r.activity.map(e=>{const t=new Date(e.at);const hh=isNaN(t)?"":t.toTimeString().slice(0,8);const what=e.kind==="tool"?esc(e.tool):e.kind==="result"?(e.ok?"ok":"failed"):"end";return `<span>${hh}</span><span>${esc(e.role||"")}</span><span>${e.kind==="tool"?what+" "+esc(e.target||""):e.kind==="status"?esc(e.firstLine||""):""}</span><span class="${e.kind==="result"&&!e.ok?"bad":""}">${e.kind==="tool"?"":what}</span>`}).join("")}</div>`:"";
+  const decs=r.autoDecisions.length?`<h3 style="font-size:13px;margin-top:12px">${V("Automatic decisions","Quyết định tự động")}</h3>${r.autoDecisions.map(d=>`<div class="dec"><code>${esc(d.id)}</code> <span>${esc(d.task)}: ${esc(d.choice)} (${esc(d.state)})</span>${LIVE&&d.state==="pending"?`<input data-dn="${esc(d.id)}" placeholder="${esc(L("note"))}" maxlength="2000"><button data-dv="approve" data-d="${esc(d.id)}">${L("approve")}</button><button data-dv="reject" data-d="${esc(d.id)}">${L("reject")}</button>`:""}</div>`).join("")}`:"";
+  const skipped=r.skipped.length?`<h3 style="font-size:13px;margin-top:12px">${V("Skipped","Bỏ qua")}</h3><ul class="list">${r.skipped.map(x=>`<li><code>${esc(x.task)}</code><span>${esc(x.reason)}${x.q?" · "+esc(x.q):""}</span></li>`).join("")}</ul>`:"";
+  const stall=r.stalled?`<div class="warnbox">${V("No activity for a while: the agent may be stuck or thinking. Stop the run if it does not move.","Một lúc lâu không có hoạt động: agent có thể đang kẹt hoặc đang suy nghĩ. Hãy dừng nếu nó không tiếp tục.")}</div>`:"";
+  const sum=r.summary?`<pre class="txt" style="margin-top:12px;max-height:320px;overflow:auto">${esc(r.summary)}</pre>`:"";
+  $("#runInfo").innerHTML=`<div class="now">${head.map(h=>`<span class="chip"><i></i>${esc(h)}</span>`).join("")}</div>${stall}${pipe}${act}${decs}${skipped}${sum}`;
 }
 /* the "now" chips: task, phase, who is working, since when, fix round */
 function renderNow(){
@@ -310,7 +353,23 @@ $("#tasks").addEventListener("click",e=>{const tr=e.target.closest("tr");if(tr)p
 $("#tasks").addEventListener("keydown",e=>{const tr=e.target.closest("tr");if(!tr)return;if(e.key==="Enter"||e.key===" "){e.preventDefault();pick(tr);}const d={ArrowDown:"nextElementSibling",ArrowUp:"previousElementSibling"}[e.key];if(d&&tr[d]){e.preventDefault();tr[d].focus();}});
 document.addEventListener("click",async e=>{const b=e.target.closest("[data-copy]");if(!b)return;const el=document.getElementById(b.dataset.copy);try{await navigator.clipboard.writeText(el.textContent);b.textContent="Copied";b.classList.add("done");}catch{const r=document.createRange();r.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(r);b.textContent="Selected";}setTimeout(()=>{b.textContent="Copy";b.classList.remove("done");},1600);});
 render();
+async function send(action,body){
+  const m=$("#ctlMsg");
+  try{
+    const r=await fetch("api/"+action,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const j=await r.json().catch(()=>({message:String(r.status)}));
+    if(m)m.textContent=j.message||String(r.status);
+  }catch(e){if(m)m.textContent=String(e);}
+}
 if(LIVE){
+  document.addEventListener("click",e=>{
+    const a=e.target.closest("[data-act]");
+    if(a){const b={};if(a.dataset.act!=="stop"){const n=parseInt($("#ctlBudget").value,10);if(n>0)b.budget=n;if($("#ctlPush").checked)b.allowPush=true;}send(a.dataset.act,b);return;}
+    const q=e.target.closest("[data-qsend]");
+    if(q){const i=document.querySelector(`[data-qa="${q.dataset.qsend}"]`);const text=i?i.value.trim():"";if(text)send("answer",{q:q.dataset.qsend,text});return;}
+    const d=e.target.closest("[data-dv]");
+    if(d){const i=document.querySelector(`[data-dn="${d.dataset.d}"]`);const note=i?i.value.trim():"";send("decision",{id:d.dataset.d,verdict:d.dataset.dv,...(note?{note}:{})});}
+  });
   const es=new EventSource("events");
   const stamp=()=>{lastAt=new Date().toTimeString().slice(0,8);};
   es.addEventListener("open",()=>{conn="ok";dead=false;stamp();paintLive();});

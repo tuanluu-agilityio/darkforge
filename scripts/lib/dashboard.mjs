@@ -194,6 +194,53 @@ function runningStep(state) {
 }
 
 /** Everything the page shows, read from the project's files. Pure data: strings and numbers only. */
+/** The current or last df run (.darkforge/run.json) with its recent activity; null when there is none. */
+function runInfo(root, config, now) {
+  let r;
+  try {
+    r = JSON.parse(read(path.join(root, ".darkforge", "run.json")) ?? "null");
+  } catch {
+    return null;
+  }
+  if (!r || typeof r !== "object" || typeof r.id !== "string" || !/^[A-Za-z0-9-]+$/.test(r.id)) return null;
+  const events = (read(path.join(root, ".darkforge", "runs", `${r.id}.jsonl`)) ?? "")
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((l) => {
+      try {
+        return JSON.parse(l);
+      } catch {
+        return null;
+      }
+    })
+    .filter((e) => e && typeof e === "object");
+  const shown = events.filter((e) => e.kind === "tool" || e.kind === "result" || e.kind === "status");
+  const lastQuota = [...events].reverse().find((e) => e.kind === "quota");
+  const last = events.at(-1);
+  const lastAt = last ? Date.parse(last.at) : Date.parse(r.startedAt ?? "");
+  const running = r.status === "running" || r.status === "stopping";
+  const stallMs = (config.run?.stallWarnMinutes ?? 10) * 60_000;
+  const started = Date.parse(r.startedAt ?? "");
+  return {
+    id: r.id,
+    status: r.status ?? "",
+    reason: r.reason ?? null,
+    mode: r.mode ?? "",
+    current: r.current ? { task: r.current.task ?? null, step: r.current.step ?? null, round: r.current.round ?? 0, model: r.current.model ?? null } : null,
+    elapsedMs: Number.isFinite(started) ? Math.max(0, (running ? now.getTime() : Date.parse(r.endedAt ?? "") || now.getTime()) - started) : 0,
+    spent: r.spent ?? 0,
+    budget: r.budget ?? 0,
+    localMode: !!r.localMode,
+    skipped: Array.isArray(r.skipped) ? r.skipped : [],
+    autoDecisions: Array.isArray(r.autoDecisions) ? r.autoDecisions : [],
+    tasks: Array.isArray(r.tasks) ? r.tasks.map((t) => ({ id: t.id, title: t.title, result: t.result, rounds: t.rounds })) : [],
+    stalled: running && Number.isFinite(lastAt) && now.getTime() - lastAt > stallMs,
+    quota: lastQuota ? { status: lastQuota.status, fiveHour: lastQuota.fiveHour, sevenDay: lastQuota.sevenDay, resetsAt: lastQuota.resetsAt } : r.quota ?? null,
+    activity: shown.slice(-30).map((e) => ({ at: e.at, task: e.task, step: e.step, role: e.role, kind: e.kind, tool: e.tool ?? null, target: e.target ?? null, ok: e.ok ?? null, firstLine: e.firstLine ?? null })),
+    summary: running ? null : (read(path.join(root, ".darkforge", "runs", `${r.id}-summary.md`)) ?? "").slice(0, 8000) || null,
+  };
+}
+
 export function collect(root, now = new Date()) {
   const loaded = loadConfig(root);
   if (!loaded.ok) throw new Error(loaded.error);
@@ -257,6 +304,7 @@ export function collect(root, now = new Date()) {
     cost: costSummary(root, config.prices),
     decisions,
     backlog,
+    run: runInfo(root, config, now),
   };
 }
 

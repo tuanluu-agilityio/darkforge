@@ -291,3 +291,103 @@ test("--open in watch mode opens a private redirect file, never the URL", async 
   assert.equal(await ran, 0);
   assert.equal(fs.existsSync(opened), false, "removed on shutdown");
 });
+
+// ---------- run controls (POST api) ----------
+
+function post(s, action, body, { origin = `http://127.0.0.1:${s.port}`, type = "application/json", host, raw } = {}) {
+  const data = raw ?? JSON.stringify(body ?? {});
+  return new Promise((resolve, reject) => {
+    const headers = { "Content-Type": type, "Content-Length": Buffer.byteLength(data) };
+    if (origin) headers.Origin = origin;
+    if (host) headers.Host = host;
+    const req = http.request({ host: "127.0.0.1", port: s.port, path: tokenPath(s, `api/${action}`), method: "POST", headers, agent: false }, (res) => {
+      let b = "";
+      res.setEncoding("utf8");
+      res.on("data", (c) => (b += c));
+      res.on("end", () => resolve({ status: res.statusCode, body: b }));
+    });
+    req.on("error", reject);
+    req.end(data);
+  });
+}
+
+async function control(t, opts = {}) {
+  const root = project(t);
+  const started = [];
+  const s = await serve(t, root, { startEngine: (args) => started.push(args), ...opts });
+  return { root, s, started };
+}
+
+test("POST without matching Origin is 403", async (t) => {
+  const { s, started } = await control(t);
+  assert.equal((await post(s, "run-phase", {}, { origin: "http://evil.test" })).status, 403);
+  assert.equal((await post(s, "run-phase", {}, { origin: null })).status, 403);
+  assert.equal((await post(s, "run-phase", {}, { origin: `http://127.0.0.1:${s.port + 1}` })).status, 403);
+  assert.deepEqual(started, []);
+});
+
+test("text/plain simple request is refused", async (t) => {
+  const { s, started } = await control(t);
+  assert.equal((await post(s, "run-phase", {}, { type: "text/plain" })).status, 415);
+  assert.deepEqual(started, []);
+});
+
+test("oversized body is 413, bad JSON or extra key is 400, unknown action 404, GET api 405, wrong Host 421", async (t) => {
+  const { s } = await control(t);
+  assert.equal((await post(s, "answer", null, { raw: JSON.stringify({ q: "Q-01", text: "x".repeat(17000) }) })).status, 413);
+  assert.equal((await post(s, "run-phase", null, { raw: "{oops" })).status, 400);
+  assert.equal((await post(s, "run-phase", { budget: 10, evil: 1 })).status, 400);
+  assert.equal((await post(s, "run-phase", { budget: -5 })).status, 400);
+  assert.equal((await post(s, "answer", { q: "Q-01; rm", text: "x" })).status, 400);
+  assert.equal((await post(s, "shell", {})).status, 404);
+  assert.equal((await get(s, tokenPath(s, "api/run-phase"))).status, 405);
+  assert.equal((await post(s, "run-phase", {}, { host: `evil.test:${s.port}` })).status, 421);
+});
+
+test("run-phase starts the engine once", async (t) => {
+  const { root, s, started } = await control(t);
+  const r = await post(s, "run-phase", { budget: 400000, allowPush: true });
+  assert.equal(r.status, 202, r.body);
+  assert.deepEqual(started, [["run", "--budget", "400000", "--allow-push"]]);
+  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ id: "r1", status: "running", pid: process.pid }));
+  assert.equal((await post(s, "run-next", {})).status, 409);
+  assert.equal(started.length, 1);
+});
+
+test("run-next passes --once", async (t) => {
+  const { s, started } = await control(t);
+  assert.equal((await post(s, "run-next", {})).status, 202);
+  assert.deepEqual(started, [["run", "--once"]]);
+});
+
+test("answer with no run edits memory bank", async (t) => {
+  const { root, s } = await control(t);
+  const f = path.join(root, "memory-bank", "activeContext.md");
+  fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace("## Waiting on owner\n", "## Waiting on owner\n\n| ID | Question | Blocks |\n|---|---|---|\n| Q-01 | Format? | 002 |\n"));
+  const r = await post(s, "answer", { q: "Q-01", text: "CSV" });
+  assert.equal(r.status, 200, r.body);
+  assert.doesNotMatch(fs.readFileSync(f, "utf8"), /\| Q-01 \|/);
+  assert.match(fs.readFileSync(path.join(root, "memory-bank", "decisions.md"), "utf8"), /Answer to Q-01: CSV/);
+  assert.equal((await post(s, "answer", { q: "Q-09", text: "x" })).status, 409);
+});
+
+test("stop with a run active writes a request file", async (t) => {
+  const { root, s } = await control(t);
+  assert.equal((await post(s, "stop", {})).status, 409);
+  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ id: "r1", status: "running", pid: process.pid }));
+  assert.equal((await post(s, "stop", {})).status, 200);
+  assert.equal((await post(s, "answer", { q: "Q-01", text: "CSV" })).status, 202);
+  const files = fs.readdirSync(path.join(root, ".darkforge", "run-requests"));
+  assert.deepEqual(files.map((n) => n.replace(/^.*-/, "")).sort(), ["answer.json", "stop.json"]);
+});
+
+test("reject with no run starts a package-only engine", async (t) => {
+  const { root, s, started } = await control(t);
+  fs.appendFileSync(path.join(root, "memory-bank", "decisions.md"), "| D-001 | 2026-12-01 | (auto, pending owner) A. Reason: r | 001 |\n");
+  assert.equal((await post(s, "decision", { id: "D-001", verdict: "reject", note: "use B" })).status, 202);
+  assert.deepEqual(started, [["run", "--package-only"]]);
+  assert.equal(fs.readdirSync(path.join(root, ".darkforge", "run-requests")).length, 1);
+  fs.appendFileSync(path.join(root, "memory-bank", "decisions.md"), "| D-002 | 2026-12-01 | (auto, pending owner) C. Reason: r | 001 |\n");
+  assert.equal((await post(s, "decision", { id: "D-002", verdict: "approve" })).status, 200);
+  assert.match(fs.readFileSync(path.join(root, "memory-bank", "decisions.md"), "utf8"), /\| D-002 \| 2026-12-01 \| \(auto, confirmed\) C/);
+});

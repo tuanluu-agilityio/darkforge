@@ -84,7 +84,7 @@ git commit -m "docs(spike): claude -p behaviour for the run engine"
 - Test: `test/config.test.mjs`, `test/agents.test.mjs`, `test/init.test.mjs`
 
 **Interfaces:**
-- Produces: `config.run = { autonomy: "decide-safe"|"ask", budgetTokens: 0, sessionTimeoutMinutes: 45, stallWarnMinutes: 10, allowPush: false, allowWeb: false, denyRead: [], keepPlugins: ["darkforge", "superpowers"], claudeCommand: "claude" }` (spike: `keepPlugins` added).
+- Produces: `config.run = { autonomy: "decide-safe"|"ask", budgetTokens: 0, sessionTimeoutMinutes: 45, stallWarnMinutes: 10, allowPush: false, allowWeb: false, denyRead: [], keepPlugins: ["darkforge"], sessionMaxUsd: 0, pluginDir: "", claudeCommand: "claude" }` (spike review: `keepPlugins` defaults to darkforge only, since superpowers hooks can redirect a headless session; `sessionMaxUsd` caps one session, 0 = none).
 - Produces: builder-family report contract: first line `DONE`, `BLOCKED: <what is missing; condition to continue>` or `QUESTION: <the decision needed; options>`; lines `Decisions: <one per line or none>` and `How to try: <how the owner sees it working>`.
 
 - [ ] **Step 1: Failing tests**
@@ -188,10 +188,10 @@ Current phase = the lowest-numbered phase plan that has a `P<N>` progress row `d
 **Interfaces:**
 - Produces (exec): `spawnStream(cmd, args, { cwd, env, onLine, timeoutMs }) → Promise<{ code, timedOut }>`; on timeout kills the process tree (Windows `taskkill /pid <pid> /T /F`, else `process.kill(-pid)` with `detached:true`). Spawns `cmd` without a shell, stdin `ignore`; an `ENOENT`/`EINVAL` spawn error rejects with `cannot start <cmd>; set run.claudeCommand in .darkforge/config.json to the claude executable`. Kill on Windows: `taskkill /pid <pid> /T /F` (spike-verified).
 - Produces (session):
-  - `runSettings(config) → object` — `permissions.deny` with `Read(**/.env*)`, `Read(**/*.pem)`, `Read(**/*.key)`, `Read(**/id_rsa*)`, `Read(**/id_ed25519*)`, `Read(**/credentials*)`, `Read(**/*.p12)`, each `config.run.denyRead` glob as `Read(<glob>)`, `Bash(git push:*)`, `Bash(gh:*)`, `Bash(npm publish:*)`, plus `WebFetch` and `WebSearch` unless `config.run.allowWeb`; `permissions.allow`: `Bash`, `PowerShell`, `Read`, `Edit`, `Write`, `Glob`, `Grep`; `enabledPlugins`: every key of the user settings `enabledPlugins` (`~/.claude/settings.json`, passed in as `userPlugins`) whose name part is not in `config.run.keepPlugins` set to `false`. Signature `runSettings(config, { userPlugins = {} } = {})`.
-  - `sessionArgs({ prompt, model, systemFile, settingsFile, resume, readOnly }) → string[]` — `-p <prompt> --model <model> --output-format stream-json --verbose --append-system-prompt-file <systemFile> --settings <settingsFile>`; `--resume <id>` when given; always `--permission-mode acceptEdits --strict-mcp-config`; `readOnly` adds `--disallowedTools Edit Write NotebookEdit MultiEdit`.
+  - `runSettings(config) → object` — `permissions.deny` with `Read(**/.env*)`, `Read(**/*.pem)`, `Read(**/*.key)`, `Read(**/id_rsa*)`, `Read(**/id_ed25519*)`, `Read(**/credentials*)`, `Read(**/*.p12)`, each `config.run.denyRead` glob as `Read(<glob>)`, `Bash(git push:*)`, `Bash(gh:*)`, `Bash(npm publish:*)`, `PowerShell(git push:*)`, `PowerShell(gh:*)`, `PowerShell(npm publish:*)`, plus `WebFetch` and `WebSearch` unless `config.run.allowWeb`; `permissions.allow`: `Bash`, `PowerShell`, `Read`, `Edit`, `Write`, `Glob`, `Grep`; `enabledPlugins`: every key of the merged `enabledPlugins` of `~/.claude/settings.json`, `<root>/.claude/settings.json` and `<root>/.claude/settings.local.json` (read by `readEnabledPlugins(root, home)`, passed in as `userPlugins`) whose name part is not in `config.run.keepPlugins` set to `false`. Signature `runSettings(config, { userPlugins = {} } = {})`.
+  - `sessionArgs({ prompt, model, systemFile, settingsFile, resume, readOnly, maxUsd, pluginDir }) → string[]` — `-p <prompt> --model <model> --output-format stream-json --verbose --append-system-prompt-file <systemFile> --settings <settingsFile>`; `--resume <id>` when given; always `--permission-mode acceptEdits --permission-prompts none --strict-mcp-config`; `--max-budget-usd <n>` when `config.run.sessionMaxUsd > 0` (passed as `maxUsd`); `--plugin-dir <dir>` when `config.run.pluginDir` is set (passed as `pluginDir`, for testing a branch build); `readOnly` adds `--disallowedTools Edit Write NotebookEdit MultiEdit`.
   - `redact(text) → string` — replaces with `[redacted]`: `Bearer \S+`, `(key|token|secret|password)=\S+` (case-insensitive), `sk-[A-Za-z0-9_-]{8,}`, `gh[pousr]_[A-Za-z0-9]{20,}`, `xox[abprs]-\S+`, any `[A-Za-z0-9+/=_-]{40,}`.
-  - `toEvent(line, ctx) → event | null` — `ctx = {task, step, role}`; tool_use → `{at, task, step, role, kind:"tool", tool, target}` where target = `file_path`/`path`/`pattern` for file tools, `redact(command)` cut to 120 chars for Bash/PowerShell; tool_result → `{kind:"result", ok: !is_error}` (no content); `rate_limit_event` → `{kind:"quota", status, fiveHour, sevenDay, resetsAt}` (utilisations 0–1) and `limitHit` when status is not `allowed`; final result → `{kind:"status", sessionId, usage, isError, limitHit, authError}` where `limitHit` = `is_error` and (`api_error_status` 429 or text /usage limit|rate limit|quota/i), `authError` = `is_error` and text /log ?in|authenticat|credential/i; anything else null.
+  - `toEvent(line, ctx) → event | null` — `ctx = {task, step, role}`; tool_use → `{at, task, step, role, kind:"tool", tool, target}` where target = `file_path`/`path`/`pattern` for file tools, `redact(command)` cut to 120 chars for Bash/PowerShell; tool_result → `{kind:"result", ok: !is_error}` (no content); `rate_limit_event` → `{kind:"quota", status, fiveHour, sevenDay, resetsAt}` (utilisations 0–1) and `limitHit` only when status is `rejected` (other non-`allowed` values set `quotaWarning:true`, shown on the dashboard; inferred, never observed); final result → `{kind:"status", sessionId, usage, isError, limitHit, authError}` where `limitHit` = `is_error` and (`api_error_status` 429 or text /usage limit|rate limit|quota/i), `authError` = `is_error` and (`api_error_status` 401 or 403, or, when that is null, text /not logged in|authenticat/i); anything else null.
   - `runSession(root, opts, deps = { spawnStream }) → Promise<{ code, timedOut, sessionId, reportText, usage, limitHit, authError, quota }>` — writes the system file (agent body without frontmatter + `templates/run-policy.md`) and settings file under `.darkforge/runs/<runId>/`, sets env `DARKFORGE_RUN_ID/PHASE/AGENT`, appends each event to `.darkforge/runs/<runId>.jsonl`, returns the final assistant text as `reportText`.
   - `pruneRuns(root, keep = 20)`.
 
@@ -199,10 +199,13 @@ Current phase = the lowest-numbered phase plan that has a `P<N>` progress row `d
   - `sessionArgs builds the documented flags` and `readOnly disallows edit tools`, `resume adds --resume`.
   - `runSettings denies secrets, push, gh, web` and `allowWeb keeps web tools`, `denyRead adds globs`.
   - `redacts bearer, key=, sk-, ghp_, long base64` → each sample becomes `[redacted]`; `npm test -- merge` unchanged.
-  - `never logs tool_result content` → event for a tool_result line has no field containing the fixture's content string.
+  - `never logs tool_result content` → events for the fixture's tool_result lines (one ok with a `tool_use_result` field, one `is_error: true`) contain neither content string.
   - `bash target cut to 120 chars`.
   - `runSession replays approved.jsonl` → fake `spawnStream` feeds the fixture; result has the session id and usage from the fixture; event log has one line per tool call.
-  - `limit error sets limitHit` (synthetic `rate_limit_event` with status `rejected`, and synthetic result `is_error` + 429).
+  - `limit error sets limitHit` (synthetic `rate_limit_event` with status `rejected`, and synthetic result `is_error` + 429); `allowed_warning sets quotaWarning, not limitHit`.
+  - `sessionArgs adds permission-prompts none and max-budget-usd`.
+  - `runSettings denies PowerShell push, gh, publish`.
+  - `readEnabledPlugins merges user, project and local`.
   - `quota event carries utilisation` → fixture `rate_limit_event` → `fiveHour 0.2`, `sevenDay 0.48`.
   - `runSettings disables plugins not kept` → userPlugins `{"a@m":true,"darkforge@d":true}` → `enabledPlugins` `{"a@m":false}`.
   - `spawn EINVAL names run.claudeCommand`.
@@ -217,13 +220,13 @@ Current phase = the lowest-numbered phase plan that has a `P<N>` progress row `d
 
 **Files:**
 - Create: `hooks/run-guard.mjs`, `scripts/lib/runguard.mjs`
-- Modify: `hooks/hooks.json` (PreToolUse matcher `Bash|PowerShell|Read|Edit|Write`)
+- Modify: `hooks/hooks.json` (PreToolUse matcher `Bash|PowerShell|Read|Edit|Write|Grep|Glob`)
 - Test: `test/runguard.test.mjs`
 
 **Interfaces:**
-- Produces: `guardRunTool(input, env, config) → { allow: true } | { allow: false, reason }`. Active only when `env.DARKFORGE_RUN_ID` is set (manual sessions: always allow). Denies: Read/Edit/Write whose `file_path` basename matches the secret patterns of `runSettings` (plus `config.run.denyRead`); Bash/PowerShell whose command text contains a secret file name pattern (`.env`, `.pem`, `.key`, `id_rsa`, `id_ed25519`, `credentials`, `.p12`), `git push`, `gh `, `npm publish`. Hook output: `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":<reason>}}`; silent on allow and on malformed input.
+- Produces: `guardRunTool(input, env, config) → { allow: true } | { allow: false, reason }`. Active only when `env.DARKFORGE_RUN_ID` is set (manual sessions: always allow). Denies: Read/Edit/Write/Grep/Glob whose `file_path`, `path` or `pattern` basename matches the secret patterns of `runSettings` (plus `config.run.denyRead`); Bash/PowerShell whose command text contains a secret file name token with a boundary before it (`(?<![w$]).env`, `.pem`, `(?<![w$.]).key` as a file suffix like `server.key` only when preceded by a name char and followed by a boundary or quote, `id_rsa`, `id_ed25519`, `credentials`, `.p12`) or a command token `(^|[s;&|(])gits+push`, `(^|[s;&|(])ghs`, `(^|[s;&|(])npms+publish`. Hook output: `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":<reason>}}`; silent on allow and on malformed input.
 
-- [ ] **Step 1: Failing tests** — `manual session allows everything`; `run denies node readFileSync .env`; `run denies git push and gh pr`; `run allows npm test`; `run denies Read of id_rsa`; `hook prints deny JSON` (spawn the hook with a sample input).
+- [ ] **Step 1: Failing tests** — `manual session allows everything`; `run denies node readFileSync .env`; `run denies git push and gh pr`; `run allows npm test`; `run allows node -e process.env.X`; `run allows grep "high " src`; `run allows obj.key in node -e`; `run denies cat server.key`; `run denies Grep on .env`; `run denies Read of id_rsa`; `hook prints deny JSON` (spawn the hook with a sample input).
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** `npm test` → PASS.
 - [ ] **Step 5:** Commit `feat(run): guard hook for run sessions`.
 
@@ -367,6 +370,7 @@ Current phase = the lowest-numbered phase plan that has a `P<N>` progress row `d
 **Files:**
 - Create: `docs/superpowers/notes/2026-12-01-run-acceptance.md`
 
+- [ ] **Step 0:** Run sessions use the installed darkforge unless `--plugin-dir` is passed; for this acceptance run set `run.pluginDir` to this repo, so the new ledger and guard hooks are the ones that fire. Also check whether superpowers hooks were excluded (`init.plugins` in the event log) and the session did not stall on brainstorming.
 - [ ] **Step 1:** In a temp git repo: `applyInit` with a Node gate, a phase-1 plan with 001 (add `sum(a,b)`), 002 (depends 001, package leaves one choice open: error message wording), `P1` progress row done, no remote.
 - [ ] **Step 2:** Start `dashboard --watch`, press **Run phase** (or POST the same request with the page origin), budget 400000, models haiku/sonnet to save quota.
 - [ ] **Step 3:** Expected: 001 merged; 002 makes an auto decision (or skips with a Q), merged or skipped with the reason; summary file written; ledger records with `kind:"run"` and the right phases; event log has no file contents; desktop notification shown (or noted as not shown on this OS).

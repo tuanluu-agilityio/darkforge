@@ -9,6 +9,8 @@ Date 2026-12-01, Claude Code 2.1.333, Windows 11, Node 24. Throwaway darkforge p
 - `--plugin-dir <dir>` replaces the installed darkforge for that session (`darkforge@inline` in `init.plugins`).
 - **Every other enabled user plugin also loads** (here 12 plugins, 56 skills, 5 SessionStart hooks). `--settings '{"enabledPlugins":{"<name>@<marketplace>":false}}'` removes them for the session: cache-write tokens for a trivial session fell from 15,609 to 12,545. `--strict-mcp-config` skips MCP servers.
 
+Env inheritance was observed with a `--settings` Stop hook (same hook mechanism as the plugin ledger hook, which failed to load in the first probe only because of a broken debug edit).
+
 Command: `claude -p "reply ok" --model haiku --output-format stream-json --verbose --settings <file>` with `DARKFORGE_RUN_PHASE` exported.
 
 ## 2. `--resume` with `--model`
@@ -37,11 +39,11 @@ With `permissions.deny: ["Read(**/.env*)"]`:
 - Read tool on `.env`: **denied**.
 - Bash `cat .env`: **denied** (read deny rules apply to simple shell reads).
 - Bash `node -e "...readFileSync('.env')..."`: **allowed** (indirect reads pass).
-So deny rules are a good first layer, not a guarantee. **Add a PreToolUse guard for run sessions** (only when `DARKFORGE_RUN_ID` is set) that denies Bash/PowerShell commands whose text names a secret pattern, `git push`, `gh `, `npm publish`, and denies Read/Edit/Write on secret paths. Still bypassable by obfuscation; documented as such.
+PowerShell reads (`Get-Content`, `type`) were not probed: unverified. So deny rules are a good first layer, not a guarantee. **Add a PreToolUse guard for run sessions** (only when `DARKFORGE_RUN_ID` is set) that denies Bash/PowerShell commands whose text names a secret pattern, `git push`, `gh `, `npm publish`, and denies Read/Edit/Write on secret paths. Still bypassable by obfuscation; documented as such.
 
 ## 6. Usage-limit and auth errors
 
-Not triggered (quota was 20% / 48%). Signals available: `rate_limit_event.rate_limit_info.status` (`"allowed"` normally) with `resetsAt`, and `result.is_error`, `result.api_error_status`, `result.terminal_reason`. Engine rule: limit hit when a `rate_limit_event` status is not `allowed`, or `result.is_error` with `api_error_status` 429 or result text matching `/usage limit|rate limit|quota/i`; auth when text matches `/log ?in|authenticat|credential/i`. The reset time comes from `resetsAt` (epoch seconds).
+Not triggered (quota was 20% / 48%). Signals available: `rate_limit_event.rate_limit_info.status` (`"allowed"` normally) with `resetsAt`, and `result.is_error`, `result.api_error_status`, `result.terminal_reason`. Engine rule (inferred, not observed): limit hit when a `rate_limit_event` status is `rejected` (other non-`allowed` values are a warning), or `result.is_error` with `api_error_status` 429 or result text matching `/usage limit|rate limit|quota/i`; auth when text matches `/log ?in|authenticat|credential/i`. The reset time comes from `resetsAt` (epoch seconds).
 
 ## Changes forced in the plan
 

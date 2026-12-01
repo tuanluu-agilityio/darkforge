@@ -7,7 +7,8 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { collect, embedJson, render } from "./dashboard.mjs";
 import { run as exec } from "./exec.mjs";
-import { runLock, writeRequest } from "./run.mjs";
+import { abortRun, runLock, writeRequest } from "./run.mjs";
+import { killPid } from "./exec.mjs";
 import { answerQuestion, setDecisionVerdict } from "./runmemory.mjs";
 import { readState } from "./state.mjs";
 
@@ -89,7 +90,7 @@ const failedFrame = (msg) => `event: failed\ndata: ${msg.replace(/\s+/g, " ")}\n
 
 export function startLiveServer(
   root,
-  { port = 0, pollMs = 2000, debounceMs = 200, keepAliveMs = 25000, maxStreams = 8, onCollect = null, startEngine = null } = {},
+  { port = 0, pollMs = 2000, debounceMs = 200, keepAliveMs = 25000, maxStreams = 8, onCollect = null, startEngine = null, kill = killPid } = {},
 ) {
   const token = crypto.randomBytes(32).toString("base64url");
   const base = `/${token}/`;
@@ -262,6 +263,11 @@ export function startLiveServer(
     }
     if (action === "stop") {
       if (!active) return [409, false, "no run is active"];
+      if (b.now) {
+        kill(lock.pid);
+        abortRun(root, { kill });
+        return [200, true, "run stopped now"];
+      }
       writeRequest(root, "stop");
       return [200, true, "stop requested; the run ends after the current session"];
     }

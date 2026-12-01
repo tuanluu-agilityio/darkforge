@@ -14,7 +14,8 @@ const SECRET_IN_COMMAND = [
 ];
 
 const COMMAND_DENY = [
-  [/(^|[\s;&|(`])git\s+push\b/i, "git push (Node pushes, with push permission)"],
+  // `git push`, also with options before the subcommand (`git -C . push`, `git --no-pager push`)
+  [/(^|[\s;&|(`])git\b[^;&|\n]*?\s(push)\b/i, "git push (Node pushes, with push permission)"],
   [/(^|[\s;&|(`])gh\s/i, "gh (Node opens and merges PRs)"],
   [/(^|[\s;&|(`])npm\s+publish\b/i, "npm publish"],
 ];

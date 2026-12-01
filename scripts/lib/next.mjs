@@ -41,7 +41,7 @@ export function nextTask(root, { skipped } = {}) {
   const skip = new Set(skipped ?? runSkipped(root));
   const progress = progressRows(root);
   const isDone = (id) => progress.get(id) === "done";
-  const reviewed = (n) => [...progress].some(([id, s]) => new RegExp(`^P${n}R\d*$`, "i").test(id) && s === "done");
+  const reviewed = (n) => [...progress].some(([id, s]) => new RegExp(`^P${n}R\\d*$`, "i").test(id) && s === "done");
   const phase = phasePlans(root).find((p) => isDone(`P${p.n}`) && !reviewed(p.n));
   if (!phase || !phase.tasks.length) return { kind: "plan" };
 

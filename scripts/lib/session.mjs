@@ -67,8 +67,17 @@ export function sessionArgs({ prompt, model, systemFile, settingsFile, resume, r
 /** Replace values that look like credentials with [redacted]. */
 export function redact(text) {
   return String(text)
-    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
-    .replace(/\b([A-Za-z0-9_]*(?:key|token|secret|password)[A-Za-z0-9_]*)=("[^"]*"|'[^']*'|\S+)/gi, "$1=[redacted]")
+    .replace(/\b(Bearer|Basic|Token)\s+\S+/gi, "$1 [redacted]")
+    // NAME=value, NAME = "value", "name": "value", Name: value (headers), for key/token/secret/password names
+    .replace(/(["']?\b[A-Za-z0-9_-]*(?:key|token|secret|passw(?:or)?d|pwd)[A-Za-z0-9_-]*["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"',;}]+)/gi, "$1[redacted]")
+    // URL userinfo (https://user:pass@host, postgres://u:pw@h)
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi, "$1[redacted]@")
+    // curl -u user:pass, --password X, --password=X, mysql -pX
+    .replace(/(\s-u\s+[^\s:]+:)\S+/g, "$1[redacted]")
+    .replace(/(--pass(?:word)?[=\s]+)\S+/gi, "$1[redacted]")
+    .replace(/(\s-p)(?=[^\s-])\S+/g, "$1[redacted]")
+    .replace(/\bnpm_[A-Za-z0-9]{6,}/g, "[redacted]")
+    .replace(/\b[rsp]k_(?:live|test)_[A-Za-z0-9]{4,}/g, "[redacted]")
     .replace(/sk-[A-Za-z0-9_-]{8,}/g, "[redacted]")
     .replace(/gh[pousr]_[A-Za-z0-9]{20,}/g, "[redacted]")
     .replace(/xox[abprs]-\S+/g, "[redacted]")

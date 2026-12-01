@@ -122,6 +122,8 @@ export function parkTask(root, id, { reason = "" } = {}) {
     if (dirty) {
       const why = String(reason).replace(/\s+/g, " ").trim().slice(0, 60) || "no reason given";
       step(root, "git", ["add", "-A"]);
+      // Run files are local state, never committed (projects set up before 0.7.0 may not ignore them).
+      step(root, "git", ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", ".darkforge/run.json", ".darkforge/runs", ".darkforge/run-requests"]);
       step(root, "git", ["commit", "-q", "-m", `wip: blocked (${why})`]);
     }
     step(root, "git", ["switch", git.baseBranch]);

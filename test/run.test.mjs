@@ -546,12 +546,15 @@ test("fix I4: stop requests older than the run are ignored; df run stop with no 
 
 test("fix I5: the engine records the session pid for stop --now", async (t) => {
   const root = project(t);
+  let during = null;
   const s = sessions((o) => {
     o.onSpawn?.(4242);
+    during = readRun(root).current.sessionPid;
     return o.step === "review" ? { limitHit: true } : {};
   });
   await runEngine(root, {}, deps(s));
-  assert.equal(readRun(root).current.sessionPid, 4242);
+  assert.equal(during, 4242, "recorded while the session runs");
+  assert.equal(readRun(root).current.sessionPid ?? null, null, "cleared once it ended");
 });
 
 test("fix I6: free-form questions written by skills survive an engine question", async (t) => {
@@ -616,4 +619,91 @@ test("a task set aside updates Next on the base", async (t) => {
     return {};
   })));
   assert.match(onMain(root, "activeContext.md"), /## Next\n\nnone\n/);
+});
+
+// ---------- final review fixes ----------
+import { abortRun } from "../scripts/lib/run.mjs";
+
+test("final #1: abortRun kills the current session tree and marks the run stopped", async (t) => {
+  const root = project(t);
+  writeRun(root, { id: "r1", status: "running", pid: process.pid, current: { task: "001", step: "implement", sessionPid: 4242 } });
+  const killed = [];
+  abortRun(root, { kill: (p) => killed.push(p) });
+  assert.deepEqual(killed, [4242]);
+  assert.equal(readRun(root).status, "stopped");
+  assert.equal(readRun(root).reason, "stopped by owner");
+});
+
+test("final #1: a stale run whose session is still alive is killed before resuming", async (t) => {
+  const root = project(t);
+  await runEngine(root, { once: true }, deps(sessions((o) => (o.step === "review" ? { limitHit: true } : {}))));
+  writeRun(root, { status: "running", pid: 999999, current: { ...readRun(root).current, sessionPid: 5555 } });
+  const killed = [];
+  const s = sessions();
+  await runEngine(root, { once: true }, deps(s, { kill: (p) => killed.push(p), alive: (p) => p === 5555 }));
+  assert.deepEqual(killed, [5555]);
+  assert.equal(s.lines()[0], "review 001");
+});
+
+test("final #2: a project without the run ignore lines still runs, and run files are never committed", async (t) => {
+  const root = project(t);
+  const gi = path.join(root, ".gitignore");
+  fs.writeFileSync(gi, fs.readFileSync(gi, "utf8").split("\n").filter((l) => !/run/.test(l)).join("\n"));
+  git(root, "commit", "-qam", "old init");
+  const r = await runEngine(root, { once: true }, deps(sessions()));
+  assert.equal(r.reason, "task done (once)", JSON.stringify(readRun(root).skipped));
+  assert.equal(git(root, "ls-files", ".darkforge/runs", ".darkforge/run.json"), "");
+});
+
+test("final #3: a live pid with an old heartbeat is stale; sessionPid is cleared after a session", async (t) => {
+  const root = project(t);
+  writeRun(root, { id: "r1", status: "running", pid: process.pid }, new Date(Date.now() - 10 * 60_000));
+  assert.deepEqual(runLock(root), { held: false, pid: process.pid, stale: true });
+  const s = sessions((o) => {
+    o.onSpawn?.(4242);
+    return o.step === "review" ? { limitHit: true } : {};
+  });
+  await runEngine(root, {}, deps(s));
+  assert.equal(readRun(root).current.sessionPid ?? null, null);
+});
+
+test("final #6: waiting-merge checks merged PRs, marks them done and goes on", async (t) => {
+  const root = project(t);
+  fs.appendFileSync(path.join(root, "memory-bank", "progress.md"), "| 001 | task/001-one | builder | sonnet | auto-merge pending | - |\n");
+  git(root, "commit", "-qam", "001 pending");
+  const asked = [];
+  const s = sessions();
+  const r = await runEngine(root, { once: true }, deps(s, { prMerged: (branch) => (asked.push(branch), true) }));
+  assert.deepEqual(asked, ["task/001-one"]);
+  assert.equal(r.reason, "task done (once)");
+  assert.equal(s.lines()[0], "implement 002");
+  assert.match(onMain(root, "progress.md"), /\| 001 \| task\/001-one \| builder \| sonnet \| done \|/);
+});
+
+test("final #7: a gate that keeps failing ends with a question, and the next run does not retry it", async (t) => {
+  const root = project(t);
+  fs.writeFileSync(path.join(root, "check.js"), 'console.log("CHECK FAILED: lint"); process.exit(1)\n');
+  git(root, "commit", "-qam", "gate always fails");
+  const r = await runEngine(root, {}, deps(sessions()));
+  assert.equal(r.reason, "nothing runnable");
+  const run = readRun(root);
+  assert.match(run.skipped[0].q ?? "", /^Q-\d+$/);
+  assert.match(onMain(root, "activeContext.md"), /\| Q-01 \| .* \| 001 \|/);
+  const s2 = sessions();
+  const r2 = await runEngine(root, {}, deps(s2));
+  assert.deepEqual(s2.calls, []);
+  assert.equal(r2.reason, "nothing runnable");
+});
+
+test("final #8: a markdown-wrapped APPROVED counts; a review timeout is retried once", async (t) => {
+  const root = project(t);
+  let reviews = 0;
+  const s = sessions((o) => {
+    if (o.step !== "review") return {};
+    reviews++;
+    return reviews === 1 ? { timedOut: true, reportText: "" } : { reportText: "**APPROVED**\nALL CHECKS PASSED" };
+  });
+  const r = await runEngine(root, { once: true }, deps(s));
+  assert.equal(r.reason, "task done (once)");
+  assert.deepEqual(s.lines(), ["implement 001", "review 001", "review 001"]);
 });

@@ -141,3 +141,8 @@ test('status and next-task mention unattended runs (df run, dashboard)', () => {
     assert.match(t, /scripts\/darkforge\.mjs" run|df run/, `${n} names df run`);
   }
 });
+
+test('final #6: next-task settles waiting-merge rows from merged PRs before stopping', () => {
+  const t = read('next-task');
+  assert.match(t, /`waiting-merge <ids>`: per id, `gh pr list --state merged[^\n]*set its `progress\.md` row to `done`[^\n]*`df task next` again/);
+});

@@ -84,3 +84,8 @@ test("cli prints waiting-merge and phase-review forms", async (t) => {
   assert.equal(await run(project(t, { rows: { "001": "auto-merge pending", "003": "done" } })), "waiting-merge 001\n");
   assert.equal(await run(project(t, { rows: { "001": "done", "002": "done", "003": "done", "004": "done" } })), "phase-review P1\n");
 });
+
+test("final #5: a second phase review (P1R2) counts as reviewed", (t) => {
+  const root = project(t, { rows: { "001": "done", "002": "done", "003": "done", "004": "done", P1R2: "done" } });
+  assert.deepEqual(nextTask(root), { kind: "plan" });
+});

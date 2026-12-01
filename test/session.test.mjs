@@ -244,3 +244,21 @@ test("pruneRuns keeps 20", (t) => {
   assert.ok(!ids.has("20261201-000000-ab"));
   assert.ok(ids.has("20261201-000022-ab"));
 });
+
+test("final #4: redact PowerShell env, Basic auth, URL userinfo, -u, --password, -p, api-key headers, npm_ and live keys", () => {
+  const samples = [
+    ['$env:API_KEY = "a1b2c3d4"', "a1b2c3d4"],
+    ['curl -H "Authorization: Basic dXNlcjpwYXNz" x', "dXNlcjpwYXNz"],
+    ["curl -u admin:hunter2 https://x", "hunter2"],
+    ["git clone https://user:s3cret@host/r.git", "s3cret"],
+    ["psql postgres://u:pw9x@h/db", "pw9x"],
+    ["tool --password Swordfish1", "Swordfish1"],
+    ["mysql -u root -pSwordfish2 db", "Swordfish2"],
+    ['curl -H "X-Api-Key: k3y9" x', "k3y9"],
+    ['echo \'{"apiKey": "zz11"}\'', "zz11"],
+    ["export NPM_TOKEN npm_abcDEF123", "npm_abcDEF123"],
+    ["stripe rk_live_abc123", "rk_live_abc123"],
+  ];
+  for (const [s, secret] of samples) assert.ok(!redact(s).includes(secret), `leaked in: ${redact(s)}`);
+  assert.equal(redact("git push -u origin main"), "git push -u origin main");
+});

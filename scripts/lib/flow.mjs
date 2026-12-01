@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { loadConfig } from "./config.mjs";
 import { run } from "./exec.mjs";
-import { gateFresh, runGate } from "./gate.mjs";
+import { DIRTY_PATHSPEC, gateFresh, runGate } from "./gate.mjs";
 import { decide } from "./guard.mjs";
 import { readRecords } from "./ledger.mjs";
 import { lintMemory } from "./memory.mjs";
@@ -127,6 +127,10 @@ export function beginTask(root, id, { noPush = false } = {}) {
     const list = run("git", ["branch", "--list", `task/${id}-*`], { cwd: root });
     const names = list.code === 0 ? list.stdout.split(/\r?\n/).map((l) => l.replace(/^[*+]?\s+/, "").trim()).filter(Boolean) : [];
     if (names.length === 1 && names[0] === h.branch) {
+      const dirty = run("git", ["status", "--porcelain", "--", ...DIRTY_PATHSPEC], { cwd: root });
+      if (dirty.code !== 0 || dirty.stdout.trim()) {
+        return fail(`refused: working tree has uncommitted changes; commit or stash them before resuming ${h.branch}:\n${dirty.stdout.trimEnd()}`);
+      }
       const sw = run("git", ["switch", h.branch], { cwd: root });
       if (sw.code !== 0) return fail(`refused: cannot switch to ${h.branch}:\n${[sw.stdout, sw.stderr].join("\n").trim()}`);
       writeState(root, { task: id, phase: "implement", lastTask: null, implementer: h.implementer, reviewer: h.reviewer, round: 0 });

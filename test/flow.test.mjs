@@ -342,3 +342,14 @@ test("beginTask still refuses a second branch for the id", (t) => {
   assert.equal(r.ok, false);
   assert.match(r.message, /already exists/);
 });
+
+test("final #11: resuming a parked branch refuses a dirty tree", (t) => {
+  const root = project(t);
+  assert.equal(beginTask(root, "001").ok, true);
+  assert.equal(parkTask(root, "001", { reason: "x" }).ok, true);
+  fs.writeFileSync(path.join(root, "notes.txt"), "uncommitted\n");
+  const r = beginTask(root, "001");
+  assert.equal(r.ok, false);
+  assert.match(r.message, /uncommitted changes/);
+  assert.equal(git(root, "branch", "--show-current"), "main");
+});

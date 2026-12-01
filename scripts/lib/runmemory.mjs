@@ -134,6 +134,20 @@ export function ensureQuestions(root, questions = [], drop = []) {
   if (open.length !== before.length || open.some((q, i) => q.id !== before[i]?.id)) writeQuestions(root, open);
 }
 
+/** Set the Status cell of these tasks' progress rows to `done` (an auto-merge PR that has merged). */
+export function markDone(root, ids) {
+  const pf = file(root, "progress.md");
+  const text = read(pf);
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/).map((l) => {
+    const cells = l.split("|");
+    if (cells.length < 8 || !ids.includes(cells[1].trim())) return l;
+    cells[5] = " done ";
+    return cells.join("|");
+  });
+  fs.writeFileSync(pf, lines.join(eol));
+}
+
 /** `## Next` = what nextTask prints with these tasks skipped. */
 export function setNext(root, skipped = []) {
   const af = file(root, "activeContext.md");

@@ -1,7 +1,13 @@
 // Parse the reports of run sessions: builder family, reviewer, decision session.
 
 const lines = (text) => String(text ?? "").split(/\r?\n/);
-const firstLine = (text) => (lines(text).find((l) => l.trim() !== "") ?? "").trim();
+/** The first non-empty line, without markdown emphasis or heading marks around it (`**APPROVED**`, `# DONE`). */
+const firstLine = (text) =>
+  (lines(text).find((l) => l.trim() !== "") ?? "")
+    .trim()
+    .replace(/^[\s*_#>`]+/, "")
+    .replace(/[*_`]+(?=:|$)/g, "")
+    .trim();
 
 /** `Label: value` on one line, or `Label:` followed by `- item` lines. Returns the items. */
 function listAfter(text, label) {

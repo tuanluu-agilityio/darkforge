@@ -349,7 +349,7 @@ test("run-phase starts the engine once", async (t) => {
   const r = await post(s, "run-phase", { budget: 400000, allowPush: true });
   assert.equal(r.status, 202, r.body);
   assert.deepEqual(started, [["run", "--budget", "400000", "--allow-push"]]);
-  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ id: "r1", status: "running", pid: process.pid }));
+  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ id: "r1", status: "running", pid: process.pid, heartbeat: new Date().toISOString() }));
   assert.equal((await post(s, "run-next", {})).status, 409);
   assert.equal(started.length, 1);
 });
@@ -374,7 +374,7 @@ test("answer with no run edits memory bank", async (t) => {
 test("stop with a run active writes a request file", async (t) => {
   const { root, s } = await control(t);
   assert.equal((await post(s, "stop", {})).status, 409);
-  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ id: "r1", status: "running", pid: process.pid }));
+  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ id: "r1", status: "running", pid: process.pid, heartbeat: new Date().toISOString() }));
   assert.equal((await post(s, "stop", {})).status, 200);
   assert.equal((await post(s, "answer", { q: "Q-01", text: "CSV" })).status, 202);
   const files = fs.readdirSync(path.join(root, ".darkforge", "run-requests"));
@@ -390,4 +390,13 @@ test("reject with no run starts a package-only engine", async (t) => {
   fs.appendFileSync(path.join(root, "memory-bank", "decisions.md"), "| D-002 | 2026-12-01 | (auto, pending owner) C. Reason: r | 001 |\n");
   assert.equal((await post(s, "decision", { id: "D-002", verdict: "approve" })).status, 200);
   assert.match(fs.readFileSync(path.join(root, "memory-bank", "decisions.md"), "utf8"), /\| D-002 \| 2026-12-01 \| \(auto, confirmed\) C/);
+});
+
+test("final #12: stop with now kills the run and marks it stopped", async (t) => {
+  const killed = [];
+  const { root, s } = await control(t, { kill: (p) => killed.push(p) });
+  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ id: "r1", status: "running", pid: process.pid, heartbeat: new Date().toISOString(), current: { task: "001", sessionPid: 77 } }));
+  assert.equal((await post(s, "stop", { now: true })).status, 200);
+  assert.deepEqual(killed, [process.pid, 77]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, ".darkforge", "run.json"), "utf8")).status, "stopped");
 });

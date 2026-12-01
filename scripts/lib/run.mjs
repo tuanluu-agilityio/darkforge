@@ -13,7 +13,7 @@ import { readRecords } from "./ledger.mjs";
 import { nextTask } from "./next.mjs";
 import { parseBuilderReport, parseDecision, parseReviewReport } from "./report.mjs";
 import {
-  addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, ensureQuestions, openQuestions, recordTaskDone, setDecisionVerdict, setNext,
+  addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, ensureQuestions, openQuestions, markDone, recordTaskDone, setDecisionVerdict, setNext,
 } from "./runmemory.mjs";
 import { pruneRuns, runSession as realRunSession } from "./session.mjs";
 import { readState } from "./state.mjs";
@@ -69,13 +69,50 @@ export function pidAlive(pid) {
   }
 }
 
-/** held: a live engine owns the run; stale: run.json says running but its engine is gone. */
-export function runLock(root) {
+/** The engine refreshes run.json at least this often while it runs (a timer, also during long sessions). */
+export const HEARTBEAT_MS = 60_000;
+const HEARTBEAT_STALE_MS = 5 * HEARTBEAT_MS;
+
+/**
+ * held: a live engine owns the run (its pid exists and its heartbeat is fresh, so a reused pid after a crash
+ * or reboot is not mistaken for it); stale: run.json says running but its engine is gone.
+ */
+export function runLock(root, now = Date.now()) {
   const r = readRun(root);
   const active = !!r && (r.status === "running" || r.status === "stopping");
   if (!active) return { held: false, pid: null, stale: false };
-  const alive = pidAlive(r.pid);
+  const beat = Date.parse(r.heartbeat ?? "");
+  const alive = pidAlive(r.pid) && Number.isFinite(beat) && now - beat < HEARTBEAT_STALE_MS;
   return { held: alive, pid: r.pid ?? null, stale: !alive };
+}
+
+/**
+ * Stop a run from outside or from a signal: kill the current claude session's process tree, then mark the
+ * run stopped. deps.kill(pid) defaults to killPid.
+ */
+export function abortRun(root, deps = {}) {
+  const kill = deps.kill ?? killPid;
+  const r = readRun(root);
+  const sp = r?.current?.sessionPid;
+  if (Number.isInteger(sp)) kill(sp);
+  writeRun(root, { status: "stopped", reason: STOP.owner, endedAt: new Date().toISOString() });
+}
+
+/** Keep run files out of git even in projects initialised before 0.7.0 (local .git/info/exclude, never committed). */
+function ensureIgnored(root) {
+  const p = exec("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: root });
+  if (p.code !== 0) return;
+  const file = path.resolve(root, p.stdout.trim());
+  let text = "";
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    text = "";
+  }
+  const want = [".darkforge/run.json", ".darkforge/runs/", ".darkforge/run-requests/"].filter((l) => !text.split(/\r?\n/).includes(l));
+  if (!want.length) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, `${text && !text.endsWith("\n") ? "\n" : ""}${want.join("\n")}\n`);
 }
 
 // ---------- requests (dashboard, df run stop) ----------
@@ -212,6 +249,12 @@ export async function runEngine(root, opts = {}, deps = {}) {
   const note = deps.notify ?? notify;
   const now = deps.now ?? (() => new Date());
   const pid = deps.pid ?? process.pid;
+  const kill = deps.kill ?? killPid;
+  const alive = deps.alive ?? pidAlive;
+  const prMerged = deps.prMerged ?? ((branch) => {
+    const r = exec("gh", ["pr", "list", "--state", "merged", "--head", branch, "--json", "number", "--jq", "length"], { cwd: root });
+    return r.code === 0 && Number(r.stdout.trim()) > 0;
+  });
   const loaded = loadConfig(root);
   if (!loaded.ok) throw new Error(loaded.error);
   const config = loaded.config;
@@ -223,6 +266,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
   // Continue the task a stopped or crashed run left open, when the checkout still has it active.
   const carry = prev?.current?.task && state.task === prev.current.task ? prev.current : null;
   const sameRun = lock.stale && prev;
+  // A crashed engine's claude session may still be running and writing: stop it before anything else.
+  if (lock.stale && Number.isInteger(prev?.current?.sessionPid) && alive(prev.current.sessionPid)) kill(prev.current.sessionPid);
+  ensureIgnored(root);
 
   const allowPush = opts.allowPush === true || config.run.allowPush === true;
   const git = config.git;
@@ -264,6 +310,14 @@ export async function runEngine(root, opts = {}, deps = {}) {
     now(),
   );
   const save = (patch) => (run = writeRun(root, patch, now()));
+  const beat = setInterval(() => {
+    try {
+      writeRun(root, {});
+    } catch {
+      // next beat
+    }
+  }, HEARTBEAT_MS);
+  beat.unref?.();
   // Request files are named with the wall clock (Date.now()), so compare with the wall clock too.
   const startedMs = sameRun ? Date.parse(prev.startedAt) || Date.now() : Date.now();
   const spent = () => ledgerTotal(root) - spentStart;
@@ -356,6 +410,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
 
   const session = async (o) => {
     const r = await runSession(root, { runId: run.id, ...o, onSpawn: (p) => save({ current: { ...(run.current ?? {}), sessionPid: p } }) });
+    if (run.current?.sessionPid !== undefined) save({ current: { ...run.current, sessionPid: null } });
     if (r.quota) save({ quota: { ...r.quota, at: now().toISOString() } });
     if (r.limitHit) throw new Halt(STOP.limit);
     if (r.authError) throw new Halt(STOP.auth);
@@ -457,9 +512,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     // A parked branch: bring in what the base gained meanwhile (answers, merged tasks); base wins memory-bank conflicts.
     if (!wasActive && /resumed/.test(b.message)) {
       if (!updateFromBase()) {
-        const p = parkTask(root, id, { reason: "merge from base failed" });
-        if (!p.ok) throw new Error(p.message);
-        skipPlain(id, `could not update the parked branch from ${base}: a conflict outside memory-bank/`);
+        skipWithQuestion(id, `could not update the parked branch from ${base}: a conflict outside memory-bank/`, `the owner merges ${base} into ${branch} by hand`);
         return;
       }
     }
@@ -537,6 +590,16 @@ export async function runEngine(root, opts = {}, deps = {}) {
         prompt: prompt ?? `Review branch ${branch} against ${pkg.rel}. Base ref: ${base}.`,
       });
       cur({ reviewerSession: r.sessionId ?? run.current?.reviewerSession });
+      if (r.timedOut && !resume) {
+        checkpoint();
+        const again = await session({
+          task: id, step: "review", phase: "review", role: rev.agent, agent: rev.agent, model: rev.model, readOnly: true,
+          prompt: prompt ?? `Review branch ${branch} against ${pkg.rel}. Base ref: ${base}.`,
+        });
+        cur({ reviewerSession: again.sessionId ?? run.current?.reviewerSession });
+        if (again.timedOut) return { approved: false, blocking: [], shouldFix: [], gateLine: "", timedOut: true };
+        return parseReviewReport(again.reportText);
+      }
       return parseReviewReport(r.reportText);
     }
 
@@ -574,6 +637,10 @@ export async function runEngine(root, opts = {}, deps = {}) {
     async function reviewLoop(first) {
       let rv = first;
       for (;;) {
+        if (rv.timedOut) {
+          skipWithQuestion(id, "the review timed out twice", "the owner checks why the reviewer cannot finish");
+          return null;
+        }
         checkpoint();
         const notes = run.rejectNotes[id] ?? [];
         if (rv.approved && !notes.length) return rv;
@@ -629,7 +696,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
     cur({ recorded: true });
     }
     let f = finishTask(root, id, { title: pkg.title, noPush: localMode });
-    if (!f.ok && /next: fix round/.test(f.message)) {
+    // A failing gate gets fix rounds until it passes or the fix-round limit sets the task aside with a question.
+    while (!f.ok && /next: fix round/.test(f.message)) {
       const gateLines = f.message.split(/\r?\n/).filter((l) => l.trim() && !/^next: fix round/.test(l) && !/^(tokens|memory|gate: already)/.test(l));
       const again = await fixRound(gateLines.slice(-20));
       if (!again) return;
@@ -638,9 +706,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
       f = finishTask(root, id, { title: pkg.title, noPush: localMode });
     }
     if (!f.ok) {
-      const p = parkTask(root, id, { reason: "finish refused" });
-      if (!p.ok) throw new Error(`finish refused and the task could not be parked: ${p.message}`);
-      skipPlain(id, `finish refused: ${f.message.split("\n").at(-1)}`);
+      const last = f.message.split("\n").filter(Boolean).at(-1) ?? "finish refused";
+      if (readState(root).task !== id) throw new Error(`finish refused after the merge started; fix by hand: ${last}`);
+      skipWithQuestion(id, `finish refused: ${last}`, "the owner resolves what task finish names");
       return;
     }
     const marker = config.gate.successMarker;
@@ -684,7 +752,17 @@ export async function runEngine(root, opts = {}, deps = {}) {
       await processFollowUps();
       const n = nextTask(root, { skipped: run.skipped.map((s) => s.task) });
       if (n.kind === "plan" || n.kind === "phase-review") throw new Halt(STOP.phaseDone);
-      if (n.kind === "waiting-merge") throw new Halt(STOP.waitingMerge);
+      if (n.kind === "waiting-merge") {
+        const merged = n.ids.filter((tid) => {
+          const p = findPackage(root, tid);
+          return !p.error && prMerged(`task/${tid}-${p.slug}`);
+        });
+        if (!merged.length || !onBase()) throw new Halt(STOP.waitingMerge);
+        if (git.remote && !localMode) git1(["pull", "--ff-only", git.remote, git.baseBranch]);
+        markDone(root, merged);
+        commitOnBase(["memory-bank"], `docs: ${merged.join(", ")} merged`);
+        continue;
+      }
       if (n.kind === "none") throw new Halt(STOP.nothing);
       const before = run.tasks.length;
       await doTask(n.id);
@@ -692,12 +770,14 @@ export async function runEngine(root, opts = {}, deps = {}) {
     }
   } catch (e) {
     if (!(e instanceof Halt)) {
+      clearInterval(beat);
       save({ status: "stopped", reason: `error: ${e.message}`, endedAt: now().toISOString() });
       throw e;
     }
     reason = e.reason;
   }
 
+  clearInterval(beat);
   // Questions the run raised live on parked branches: put the open ones on the base too.
   if (onBase() && run.questions.length) {
     ensureQuestions(root, run.questions, run.answered);
@@ -742,9 +822,7 @@ export async function runCommand(args, ctx) {
     }
     if (rest[0] === "--now") {
       killPid(lock.pid);
-      const sp = readRun(root)?.current?.sessionPid;
-      if (Number.isInteger(sp)) killPid(sp);
-      writeRun(root, { status: "stopped", reason: STOP.owner, endedAt: new Date().toISOString() });
+      abortRun(root);
       ctx.stdout("run stopped\n");
       return 0;
     }
@@ -763,7 +841,23 @@ export async function runCommand(args, ctx) {
       return 1;
     }
   }
-  const r = await runEngine(root, o);
+  // Ctrl+C, a closed terminal or a kill: on macOS/Linux the claude session is in its own process group and
+  // would not get the signal, so stop it here before exiting.
+  const onSignal = (sig) => {
+    try {
+      if (runLock(root).pid === process.pid) abortRun(root);
+    } finally {
+      process.exit(sig === "SIGINT" ? 130 : 143);
+    }
+  };
+  const sigs = ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const sig of sigs) process.on(sig, onSignal);
+  let r;
+  try {
+    r = await runEngine(root, o);
+  } finally {
+    for (const sig of sigs) process.off(sig, onSignal);
+  }
   ctx.stdout(`run ${r.status}: ${r.reason}\nsummary: ${r.summaryFile}\n`);
   return DONE_REASONS.has(r.reason) ? 0 : 2;
 }

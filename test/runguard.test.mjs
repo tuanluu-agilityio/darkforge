@@ -76,3 +76,9 @@ test("hooks.json registers run-guard for shell, file and search tools", () => {
   assert.ok(entry, "run-guard registered");
   assert.equal(entry.matcher, "Bash|PowerShell|Read|Edit|Write|Grep|Glob");
 });
+
+test("final #10: git push with options before push is denied", () => {
+  deny(bash("git -C . push"));
+  deny(bash("git --no-pager push origin main"));
+  allow(bash("git status && echo push it later"));
+});

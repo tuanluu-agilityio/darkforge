@@ -75,3 +75,10 @@ test('prototyper: spike report names its working directory', () => {
   assert.ok(t.includes('the worktree or temporary directory path'));
   assert.ok(t.includes("the dispatch contains the spike file's full text"));
 });
+
+for (const n of ['builder', 'specialist', 'scaffolder']) {
+  test(`${n}: builder family reports DONE/BLOCKED/QUESTION, Decisions, How to try`, () => {
+    const t = readFileSync(join(dir, `${n}.md`), 'utf8');
+    for (const s of ['`DONE`', 'BLOCKED:', 'QUESTION:', 'Decisions:', 'How to try:', '3 approaches']) assert.ok(t.includes(s), `${n} lacks ${s}`);
+  });
+}

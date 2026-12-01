@@ -117,3 +117,24 @@ test("high risk defaults to a Sonnet implementer and an Opus reviewer", () => {
   const root = tmpProject({ schemaVersion: 1, routing: { high: { implementer: { model: "opus" } } } });
   assert.equal(loadConfig(root).config.routing.high.implementer.model, "opus");
 });
+
+test("config: run defaults", () => {
+  const r = loadConfig(tmpProject({ schemaVersion: 1 }));
+  assert.ok(r.ok);
+  assert.deepEqual(r.config.run, {
+    autonomy: "decide-safe", budgetTokens: 0, sessionTimeoutMinutes: 45, stallWarnMinutes: 10, allowPush: false, allowWeb: false,
+    denyRead: [], keepPlugins: ["darkforge"], sessionMaxUsd: 0, pluginDir: "", claudeCommand: "claude",
+  });
+});
+
+test("config: run.autonomy enum", () => {
+  const r = loadConfig(tmpProject({ schemaVersion: 1, run: { autonomy: "yolo" } }));
+  assert.equal(r.ok, false);
+  assert.match(r.error, /run\.autonomy must be one of "decide-safe", "ask"/);
+});
+
+test("config: run.denyRead must be string array", () => {
+  const r = loadConfig(tmpProject({ schemaVersion: 1, run: { denyRead: [1] } }));
+  assert.equal(r.ok, false);
+  assert.match(r.error, /run\.denyRead/);
+});

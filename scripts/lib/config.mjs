@@ -21,15 +21,29 @@ export const DEFAULT_CONFIG = {
   escalation: { raiseAfterFixRounds: 2, askOwnerAfterFixRounds: 3 },
   git: { baseBranch: "main", remote: "origin", prFlow: true, requiredChecks: [], mergeMethod: "merge", autoMerge: false },
   superpowers: "auto",
+  run: {
+    autonomy: "decide-safe",
+    budgetTokens: 0,
+    sessionTimeoutMinutes: 45,
+    stallWarnMinutes: 10,
+    allowPush: false,
+    allowWeb: false,
+    denyRead: [],
+    keepPlugins: ["darkforge"],
+    sessionMaxUsd: 0,
+    pluginDir: "",
+    claudeCommand: "claude",
+  },
 };
 
 const ENUMS = {
   "models.requireExplicit": ["darkforge", "all", "off"],
   "git.mergeMethod": ["merge", "squash", "rebase"],
   superpowers: ["auto", "off"],
+  "run.autonomy": ["decide-safe", "ask"],
 };
 const NULLABLE = new Set(["git.remote"]);
-const STRING_ARRAYS = ["models.tiers", "models.banned", "riskAreas", "git.requiredChecks"];
+const STRING_ARRAYS = ["models.tiers", "models.banned", "riskAreas", "git.requiredChecks", "run.denyRead", "run.keepPlugins"];
 const STRING_MAPS = ["models.floors"];
 // JSON.parse makes "__proto__" an own key; copying it with plain assignment would set the prototype.
 const SKIP_KEYS = new Set(["__proto__"]);

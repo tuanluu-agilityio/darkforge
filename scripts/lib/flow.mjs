@@ -25,7 +25,7 @@ const read = (file) => {
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** The one docs/tasks/<id>-<slug>.md file, or an error message. */
-function findPackage(root, id) {
+export function findPackage(root, id) {
   const dir = path.join(root, "docs", "tasks");
   let names;
   try {

@@ -3,7 +3,7 @@ import readline from "node:readline";
 
 const real = {
   run(cmd, args = [], opts = {}) {
-    return normalize(spawnSync(cmd, args, { cwd: opts.cwd, input: opts.input, encoding: "utf8", windowsHide: true }));
+    return normalize(spawnSync(cmd, args, { cwd: opts.cwd, input: opts.input, env: opts.env, encoding: "utf8", windowsHide: true }));
   },
   runShell(command, opts = {}) {
     return normalize(spawnSync(command, { cwd: opts.cwd, input: opts.input, encoding: "utf8", shell: true, windowsHide: true }));
@@ -97,4 +97,21 @@ export function resetStreamRunner() {
 /** Run a command, calling onLine for each stdout line; kills the whole tree after timeoutMs. */
 export function spawnStream(cmd, args = [], opts = {}) {
   return streamRunner ? streamRunner(cmd, args, opts) : realStream(cmd, args, opts);
+}
+
+/** Kill a process tree by pid (df run stop --now). */
+export function killPid(pid) {
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true });
+    return;
+  }
+  try {
+    process.kill(-pid, "SIGTERM");
+  } catch {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      // already gone
+    }
+  }
 }

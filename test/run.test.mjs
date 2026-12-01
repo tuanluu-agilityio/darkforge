@@ -585,3 +585,35 @@ test("fix: a resumed fix round keeps the raised model", async (t) => {
   await runEngine(root, {}, deps(s));
   assert.ok(s.calls.filter((c) => c.step === "fix").every((c) => c.model === "opus"), JSON.stringify(s.calls.map((c) => [c.step, c.model])));
 });
+
+// ---------- acceptance-run findings ----------
+
+test("a run stopped before the decision resumes at the decision, not the implementation", async (t) => {
+  const root = project(t);
+  const s1 = sessions((o) => {
+    if (o.step === "implement") {
+      appendRecord(root, { at: "x", task: "001", phase: "implement", kind: "run", agent: "builder", model: "m", tokens: 500 });
+      return { reportText: "QUESTION: error text? A or B" };
+    }
+    return {};
+  });
+  const r1 = await runEngine(root, { budget: 100 }, deps(s1));
+  assert.equal(r1.reason, "budget reached");
+  assert.equal(readRun(root).current.step, "decide");
+  const s2 = sessions((o) => (o.step === "decide" ? { reportText: "DECIDED: A\nReason: fits" } : {}));
+  const r2 = await runEngine(root, { once: true }, deps(s2));
+  assert.equal(r2.reason, "task done (once)");
+  assert.deepEqual(s2.lines(), ["decide 001", "implement 001", "review 001"]);
+  assert.match(s2.calls[0].prompt, /error text\? A or B/);
+  assert.equal(s2.calls[1].resume, "s-implement-001-1");
+});
+
+test("a task set aside updates Next on the base", async (t) => {
+  const root = project(t);
+  await runEngine(root, {}, deps(sessions((o) => {
+    if (o.step === "implement") return { reportText: "QUESTION: which provider?" };
+    if (o.step === "decide") return { reportText: "NEEDS OWNER: business call" };
+    return {};
+  })));
+  assert.match(onMain(root, "activeContext.md"), /## Next\n\nnone\n/);
+});

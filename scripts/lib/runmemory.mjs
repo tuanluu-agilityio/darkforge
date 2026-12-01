@@ -134,6 +134,12 @@ export function ensureQuestions(root, questions = [], drop = []) {
   if (open.length !== before.length || open.some((q, i) => q.id !== before[i]?.id)) writeQuestions(root, open);
 }
 
+/** `## Next` = what nextTask prints with these tasks skipped. */
+export function setNext(root, skipped = []) {
+  const af = file(root, "activeContext.md");
+  fs.writeFileSync(af, setSection(read(af), "## Next", [formatNext(nextTask(root, { skipped }))]));
+}
+
 export function recordTaskDone(root, { id, branch, agent, models, status, where, skipped = [], questions = [], drop = [] }) {
   const pf = file(root, "progress.md");
   const row = `| ${id} | ${cell(branch)} | ${cell(agent)} | ${cell(models)} | ${cell(status)} | - |`;

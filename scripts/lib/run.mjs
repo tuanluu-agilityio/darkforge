@@ -13,7 +13,7 @@ import { readRecords } from "./ledger.mjs";
 import { nextTask } from "./next.mjs";
 import { parseBuilderReport, parseDecision, parseReviewReport } from "./report.mjs";
 import {
-  addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, ensureQuestions, openQuestions, recordTaskDone, setDecisionVerdict,
+  addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, ensureQuestions, openQuestions, recordTaskDone, setDecisionVerdict, setNext,
 } from "./runmemory.mjs";
 import { pruneRuns, runSession as realRunSession } from "./session.mjs";
 import { readState } from "./state.mjs";
@@ -372,6 +372,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     const parked = parkTask(root, id, { reason: "waiting on owner" });
     if (!parked.ok) throw new Error(parked.message);
     const q = addQuestion(root, { text: oneLine(reason), blocks: id, condition: oneLine(condition) }, now());
+    setNext(root, [...run.skipped.map((x) => x.task), id]);
     commitOnBase(["memory-bank"], `docs: ${q} waiting on owner (task ${id})`);
     const text = `${oneLine(reason)}; continue when: ${oneLine(condition)}`;
     save({
@@ -477,8 +478,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
       if (r.timedOut) b2 = { ...b2, status: "blocked", detail: "timeout" };
       for (let decisions = 0; b2.status !== "done"; decisions++) {
         if (b2.status === "question" && config.run.autonomy === "decide-safe" && decisions < 2) {
+          cur({ step: "decide", question: b2.detail });
           checkpoint();
-          cur({ step: "decide" });
           const d = await session({
             task: id,
             step: "decide",
@@ -595,6 +596,11 @@ export async function runEngine(root, opts = {}, deps = {}) {
       builder = await settle(r);
       if (!builder) return;
       cur({ builder });
+    } else if (from === "decide" && run.current?.question) {
+      // Stopped between the implementer's question and the decision: decide now, no new implementation.
+      builder = await settle({ reportText: `QUESTION: ${run.current.question}`, sessionId: run.current.implementerSession, timedOut: false });
+      if (!builder) return;
+      cur({ builder });
     }
 
     let rv = null;
@@ -668,7 +674,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     }
     if (git.prFlow && git.remote && !allowPush) throw new Halt(STOP.push);
     if (carry) {
-      const step = ["implement", "review", "finish"].includes(carry.step) ? carry.step : "review";
+      const step = ["implement", "review", "finish"].includes(carry.step) || (carry.step === "decide" && carry.question) ? carry.step : "review";
       const before = run.tasks.length;
       await doTask(carry.task, step);
       if (opts.once && run.tasks.length > before) throw new Halt(STOP.onceDone);

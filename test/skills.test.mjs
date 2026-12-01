@@ -132,3 +132,12 @@ test('next-task: steps 1 and 5 take the next task from df task next', () => {
   assert.match(t, /## 1\. Pick[\s\S]*df task next[\s\S]*## 2\./);
   assert.match(t, /## 5\. Memory bank[\s\S]*df task next[\s\S]*## 6\./);
 });
+
+test('status and next-task mention unattended runs (df run, dashboard)', () => {
+  for (const n of ['status', 'next-task']) {
+    const t = read(n);
+    assert.ok(t.includes('run'), n);
+    assert.match(t, /dashboard --watch/, `${n} names the dashboard`);
+    assert.match(t, /scripts\/darkforge\.mjs" run|df run/, `${n} names df run`);
+  }
+});

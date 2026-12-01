@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-01
+
+### Added
+
+- Unattended runs: `darkforge run [--once] [--budget <tokens>] [--allow-push]`, `run stop [--now]`, `run status`. Node orchestrates each task (branch, gate, merge, memory bank, ledger); models run in fresh `claude -p` sessions per role: the builder works directly, the reviewer is a separate read-only session, plus fix and decision sessions. State in `.darkforge/run.json`; one run at a time; a stopped or crashed run continues the open task from its step.
+- Blocked tasks: builders report `DONE`, `BLOCKED:` or `QUESTION:` and stop after 3 failed approaches. With `run.autonomy` `"decide-safe"` a read-only decision session settles reversible, in-scope questions the repo backs, recorded as `D-NNN (auto, pending owner)`; anything else sets the task aside (work committed as `wip` on its branch, `Q-NN` committed on the base) and the run continues with independent tasks.
+- Stop conditions: budget, usage limit, authentication error, session timeout, owner stop, nothing runnable, waiting for a PR merge. Desktop notification when a run stops; a summary per run in `.darkforge/runs/`.
+- Live dashboard controls: Run next task, Run phase, Stop, budget, allow push, answer questions, approve or reject automatic decisions (a rejection becomes a fix round, or a follow-up task written by a package-writer session). A live view of the run: step, fix round, model, the last actions of the active session (tool and target only, secrets redacted), tokens and plan quota use, stall warning.
+- `darkforge task next`: the single "next task" rule, used by `next-task` and by runs.
+- Run policy (`templates/run-policy.md`) appended to every run session; `run` settings in `.darkforge/config.json`.
+- Run sessions cannot read secret files, push, use `gh`, publish or browse (settings deny rules plus a guard hook); other plugins are turned off in them except `run.keepPlugins`.
+
+### Changed
+
+- The token ledger records a run session under its phase and agent (`kind: "run"`).
+- `task begin` resumes a task whose branch exists while no task is active (a task set aside by a run).
+- The dashboard's live server accepts an allow-listed set of POST actions from its own page; the static page stays read-only.
+
 ## [0.6.0] - 2026-11-30
 
 ### Added

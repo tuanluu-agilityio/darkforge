@@ -113,7 +113,15 @@ export function appendBacklog(root, items) {
  * After a task's review passed: its progress row, `## Where we are`, `## Next` (from nextTask) and the
  * run's open questions (so they travel with every merged branch).
  */
-export function recordTaskDone(root, { id, branch, agent, models, status, where, skipped = [], questions = [] }) {
+/** Make `## Waiting on owner` hold `questions` (added when missing) and none of the ids in `drop`. */
+export function ensureQuestions(root, questions = [], drop = []) {
+  const before = openQuestions(root);
+  const open = before.filter((q) => !drop.includes(q.id));
+  for (const q of questions) if (!drop.includes(q.id) && !open.some((x) => x.id === q.id)) open.push(q);
+  if (open.length !== before.length || open.some((q, i) => q.id !== before[i]?.id)) writeQuestions(root, open);
+}
+
+export function recordTaskDone(root, { id, branch, agent, models, status, where, skipped = [], questions = [], drop = [] }) {
   const pf = file(root, "progress.md");
   const row = `| ${id} | ${cell(branch)} | ${cell(agent)} | ${cell(models)} | ${cell(status)} | - |`;
   const pl = read(pf).replace(/\n*$/, "").split("\n");
@@ -122,9 +130,7 @@ export function recordTaskDone(root, { id, branch, agent, models, status, where,
   else pl.push(row);
   fs.writeFileSync(pf, pl.join("\n") + "\n");
 
-  const open = openQuestions(root);
-  for (const q of questions) if (!open.some((x) => x.id === q.id)) open.push(q);
-  if (questions.length) writeQuestions(root, open);
+  ensureQuestions(root, questions, drop);
 
   const af = file(root, "activeContext.md");
   let text = setSection(read(af), "## Where we are", [cell(where)]);

@@ -7,10 +7,14 @@ import path from "node:path";
 import { findProjectRoot, loadConfig } from "./config.mjs";
 import { killPid, run as exec } from "./exec.mjs";
 import { beginTask, findPackage, finishTask, taskTokens } from "./flow.mjs";
+import { raiseTier } from "./models.mjs";
+import { parkTask } from "./task.mjs";
 import { readRecords } from "./ledger.mjs";
 import { nextTask } from "./next.mjs";
-import { parseBuilderReport, parseReviewReport } from "./report.mjs";
-import { appendBacklog, appendDecisions, openQuestions, recordTaskDone } from "./runmemory.mjs";
+import { parseBuilderReport, parseDecision, parseReviewReport } from "./report.mjs";
+import {
+  addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, ensureQuestions, openQuestions, recordTaskDone, setDecisionVerdict,
+} from "./runmemory.mjs";
 import { pruneRuns, runSession as realRunSession } from "./session.mjs";
 import { readState } from "./state.mjs";
 import { phasePlans } from "./dashboard.mjs";
@@ -183,6 +187,19 @@ class Halt extends Error {
   }
 }
 
+const DECIDER = `You make one decision for an unattended darkforge run, on the owner's behalf, under the run policy below.
+Read only what you need (the package, the files it names, memory-bank/decisions.md). Never edit files.
+Answer in exactly one of two forms, first line first:
+DECIDED: <the choice>
+Reason: <the repo evidence: spec, plan, code or earlier decision>
+Alternatives: <the options you did not take>
+Assumptions: <what you assumed>
+or
+NEEDS OWNER: <what is missing, or which permission is needed>
+Decide only when ALL hold: the choice can be undone by changing code; it stays inside the phase goal; it needs no permission the run does not have (no push, publish, deploy, spending, secrets, deleting data); and the repo backs it. Otherwise answer NEEDS OWNER.`;
+
+const PACKAGE_WRITER = `You write one follow-up darkforge task package for an unattended run. Load the darkforge:task-package-writing skill and follow it. Write only the two files you are told to write; never commit, branch or push.`;
+
 /**
  * Run tasks until a stop condition. opts: { once, budget, allowPush }. deps: { runSession, notify, now, pid }.
  * Returns { status, reason, summaryFile }.
@@ -207,8 +224,10 @@ export async function runEngine(root, opts = {}, deps = {}) {
   const allowPush = opts.allowPush === true || config.run.allowPush === true;
   const git = config.git;
   const localMode = !!git.remote && !git.prFlow && !allowPush;
+  const base = git.remote && !localMode ? `${git.remote}/${git.baseBranch}` : git.baseBranch;
   const budget = Number.isFinite(opts.budget) && opts.budget > 0 ? opts.budget : config.run.budgetTokens;
   const spentStart = sameRun && Number.isFinite(prev.spentStart) ? prev.spentStart : ledgerTotal(root);
+  const keep = (k, empty) => (sameRun && prev[k] !== undefined ? prev[k] : empty);
 
   let run = writeRun(
     root,
@@ -227,20 +246,91 @@ export async function runEngine(root, opts = {}, deps = {}) {
       remote: git.remote,
       baseBranch: git.baseBranch,
       current: carry,
-      skipped: sameRun ? prev.skipped ?? [] : [],
-      autoDecisions: sameRun ? prev.autoDecisions ?? [] : [],
-      tasks: sameRun ? prev.tasks ?? [] : [],
-      questions: sameRun ? prev.questions ?? [] : [],
+      skipped: keep("skipped", []),
+      autoDecisions: keep("autoDecisions", []),
+      tasks: keep("tasks", []),
+      questions: keep("questions", []),
+      answered: keep("answered", []),
+      answers: keep("answers", {}),
+      rejectNotes: keep("rejectNotes", {}),
+      followUps: keep("followUps", []),
     },
     now(),
   );
   const save = (patch) => (run = writeRun(root, patch, now()));
   const spent = () => ledgerTotal(root) - spentStart;
+  const onBase = () => readState(root).task === null;
+  const git1 = (args) => exec("git", args, { cwd: root });
+
+  /** Commit `paths` on the base branch (between tasks only); no-op when nothing changed. */
+  const commitOnBase = (paths, message) => {
+    if (!onBase()) return;
+    const st = git1(["status", "--porcelain", "--", ...paths]);
+    if (st.code !== 0 || !st.stdout.trim()) return;
+    git1(["add", "-A", "--", ...paths]);
+    git1(["commit", "-q", "-m", message, "--", ...paths]);
+  };
+
+  function applyAnswer({ q, text }) {
+    if (typeof q !== "string" || typeof text !== "string" || !text.trim()) return;
+    const known = [...openQuestions(root), ...run.questions].find((x) => x.id === q);
+    try {
+      answerQuestion(root, q, text.trim(), now());
+    } catch {
+      appendDecisions(root, "owner", [`Answer to ${q}: ${text.trim()}`], now());
+    }
+    const tasks = new Set([...(known?.blocks ?? "").split(/[,\s]+/).filter(Boolean), ...run.skipped.filter((s) => s.q === q).map((s) => s.task)]);
+    const answers = { ...run.answers };
+    for (const t of tasks) answers[t] = `${q}: ${text.trim()}`;
+    save({
+      questions: run.questions.filter((x) => x.id !== q),
+      answered: [...new Set([...run.answered, q])],
+      skipped: run.skipped.filter((s) => s.q !== q),
+      answers,
+    });
+    commitOnBase(["memory-bank"], `docs: owner answer to ${q}`);
+  }
+
+  function decisionSource(id) {
+    const row = fs
+      .readFileSync(path.join(root, "memory-bank", "decisions.md"), "utf8")
+      .split(/\r?\n/)
+      .find((l) => l.startsWith(`| ${id} |`));
+    if (!row) return null;
+    const cells = row.split("|").map((c) => c.trim());
+    return { text: cells[3] ?? "", task: cells[4] ?? "" };
+  }
+
+  function applyDecision({ id, verdict, note: why = "" }) {
+    if (typeof id !== "string" || !["approve", "reject"].includes(verdict)) return;
+    const src = decisionSource(id);
+    const entry = run.autoDecisions.find((d) => d.id === id);
+    const task = entry?.task ?? src?.task ?? null;
+    try {
+      setDecisionVerdict(root, id, verdict, why);
+    } catch {
+      // the row is not in this checkout (it stays pending there); run.json keeps the verdict
+    }
+    const autoDecisions = run.autoDecisions.map((d) => (d.id === id ? { ...d, state: verdict === "approve" ? "confirmed" : "rejected" } : d));
+    const patch = { autoDecisions };
+    if (verdict === "reject" && task) {
+      const text = `Owner rejected ${id}: ${why || "(no note)"}`;
+      if (run.current?.task === task) {
+        patch.rejectNotes = { ...run.rejectNotes, [task]: [...(run.rejectNotes[task] ?? []), text] };
+      } else {
+        patch.followUps = [...run.followUps, { id, task, note: why, text: src?.text ?? entry?.choice ?? "" }];
+      }
+    }
+    save(patch);
+    commitOnBase(["memory-bank"], `docs: owner verdict on ${id}`);
+  }
 
   /** Between sessions: requests, then budget. Throws Halt to stop. */
   const checkpoint = () => {
     for (const r of takeRequests(root)) {
       if (r.action === "stop") save({ status: "stopping" });
+      else if (r.action === "answer") applyAnswer(r);
+      else if (r.action === "decision") applyDecision(r);
     }
     save({ spent: spent() });
     if (run.status === "stopping") throw new Halt(STOP.owner);
@@ -255,53 +345,206 @@ export async function runEngine(root, opts = {}, deps = {}) {
     return r;
   };
 
-  const skip = (task, reason, q = null) => {
-    save({ skipped: [...run.skipped, { task, reason, q }], current: null });
-  };
+  const oneLine = (s, n = 200) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+
+  /** Record Q-NN on the task branch, park the branch, skip the task (its dependents follow). */
+  function skipWithQuestion(id, reason, condition) {
+    const q = addQuestion(root, { text: oneLine(reason), blocks: id, condition: oneLine(condition) }, now());
+    const text = `${oneLine(reason)}; continue when: ${oneLine(condition)}`;
+    const parked = parkTask(root, id, { reason: q });
+    save({
+      questions: [...run.questions, { id: q, text, blocks: id }],
+      skipped: [...run.skipped, { task: id, reason: oneLine(reason), q }],
+      current: null,
+    });
+    if (!parked.ok) throw new Error(parked.message);
+  }
+
+  const skipPlain = (task, reason) => save({ skipped: [...run.skipped, { task, reason: oneLine(reason), q: null }], current: null });
+
+  async function processFollowUps() {
+    while (run.followUps.length && onBase()) {
+      checkpoint();
+      const [f, ...rest] = run.followUps;
+      const plan = phasePlans(root).find((p) => p.tasks.some((t) => t.id === f.task)) ?? phasePlans(root).at(-1);
+      let names = [];
+      try {
+        names = fs.readdirSync(path.join(root, "docs", "tasks"));
+      } catch {
+        names = [];
+      }
+      const max = Math.max(0, ...names.map((n) => Number((n.match(/^(\d+)-/) ?? [])[1] ?? 0)));
+      const nextId = String(max + 1).padStart(3, "0");
+      await session({
+        task: null,
+        step: "package",
+        phase: "orchestrator",
+        role: "package-writer",
+        systemText: PACKAGE_WRITER,
+        model: config.routing.medium.implementer.model,
+        prompt:
+          `Write docs/tasks/${nextId}-<short-slug>.md: a follow-up task that changes decision ${f.id} ("${oneLine(f.text)}") of task ${f.task} as the owner asked: ${oneLine(f.note) || "(no note)"}. ` +
+          `Add a row for task ${nextId} to the tasks table of ${plan?.file ?? "the current phase plan"} with Depends ${f.task}. Write only those two files; do not commit.`,
+      });
+      save({ followUps: rest });
+      commitOnBase(["docs/tasks", "docs/plans"], `docs: follow-up package for ${f.id}`);
+    }
+  }
 
   async function doTask(id, from = null) {
     const pkg = pkgRel(root, id);
+    const wasActive = readState(root).task === id;
     const b = beginTask(root, id, { noPush: localMode });
     if (!b.ok) {
-      skip(id, b.message.split("\n")[0]);
+      skipPlain(id, b.message.split("\n")[0]);
       return;
     }
-    const st = readState(root);
-    const impl = st.implementer;
-    const rev = st.reviewer;
     const branch = `task/${id}-${pkg.slug}`;
-    const base = git.remote && !localMode ? `${git.remote}/${git.baseBranch}` : git.baseBranch;
+    // A parked branch: bring in what the base gained meanwhile (answers, merged tasks); base wins memory-bank conflicts.
+    if (!wasActive && /resumed/.test(b.message)) {
+      const m = git1(["merge", "--no-edit", "-X", "theirs", base]);
+      if (m.code !== 0) {
+        git1(["merge", "--abort"]);
+        parkTask(root, id, { reason: "merge from base failed" });
+        skipPlain(id, `could not update the parked branch from ${base}`);
+        return;
+      }
+    }
+    const st = readState(root);
+    const rev = st.reviewer;
+    let impl = { ...st.implementer };
     const models = new Set([impl.model]);
     const cur = (patch) => save({ current: { ...(run.current ?? {}), task: id, ...patch } });
     cur({ step: from ?? "implement", round: run.current?.round ?? 0, model: impl.model });
+    const cRound = () => run.current?.round ?? 0;
 
-    let builder = { status: "done", decisions: [], howToTry: "" };
-    if (!from || from === "implement") {
-      checkpoint();
-      cur({ step: "implement" });
-      const r = await session({ task: id, step: "implement", phase: "implement", role: impl.agent, agent: impl.agent, model: impl.model, prompt: `Implement ${pkg.rel} on branch ${branch}.` });
-      cur({ implementerSession: r.sessionId });
-      builder = parseBuilderReport(r.reportText);
-      if (r.timedOut) builder = { ...builder, status: "blocked", detail: "timeout" };
-      if (builder.status !== "done") {
-        skip(id, `${builder.status}: ${builder.detail}`);
-        return;
+    /** Turn a builder report into DONE, deciding questions when allowed; null when the task was skipped. */
+    async function settle(r) {
+      let b2 = parseBuilderReport(r.reportText);
+      if (r.timedOut) b2 = { ...b2, status: "blocked", detail: "timeout" };
+      for (let decisions = 0; b2.status !== "done"; decisions++) {
+        if (b2.status === "question" && config.run.autonomy === "decide-safe" && decisions < 2) {
+          checkpoint();
+          cur({ step: "decide" });
+          const d = await session({
+            task: id,
+            step: "decide",
+            phase: "orchestrator",
+            role: "decider",
+            systemText: DECIDER,
+            model: rev.model,
+            readOnly: true,
+            prompt: `Task ${id}, package ${pkg.rel}, branch ${branch}. The implementer asks: ${b2.detail}\nAnswer with DECIDED: ... (with Reason:, Alternatives:, Assumptions:) or NEEDS OWNER: ...`,
+          });
+          const dec = parseDecision(d.reportText);
+          if (dec.kind !== "decided") {
+            skipWithQuestion(id, `${b2.detail} (${dec.what})`, "the owner answers this question");
+            return null;
+          }
+          const dId = addAutoDecision(root, { task: id, ...dec }, now());
+          save({ autoDecisions: [...run.autoDecisions, { id: dId, task: id, choice: dec.choice, state: "pending" }] });
+          checkpoint();
+          cur({ step: "implement" });
+          const again = await session({
+            task: id,
+            step: "implement",
+            phase: "implement",
+            role: impl.agent,
+            agent: impl.agent,
+            model: impl.model,
+            resume: run.current?.implementerSession ?? undefined,
+            prompt: `Owner policy decision ${dId}: ${dec.choice}. Continue.`,
+          });
+          cur({ implementerSession: again.sessionId ?? run.current?.implementerSession });
+          b2 = parseBuilderReport(again.reportText);
+          if (again.timedOut) b2 = { ...b2, status: "blocked", detail: "timeout" };
+          continue;
+        }
+        const what = b2.status === "unknown" ? "the implementer report was unreadable" : `${b2.status}: ${b2.detail}`;
+        skipWithQuestion(id, what, b2.status === "question" ? "the owner answers this question" : "what is missing is provided");
+        return null;
       }
-      save({ current: { ...run.current, builder } });
-    } else if (run.current?.builder) builder = run.current.builder;
+      return b2;
+    }
 
-    let review = null;
-    if (from !== "finish") {
+    async function review(resume = null, prompt = null) {
       checkpoint();
       cur({ step: "review" });
       models.add(rev.model);
-      const r = await session({ task: id, step: "review", phase: "review", role: rev.agent, agent: rev.agent, model: rev.model, readOnly: true, prompt: `Review branch ${branch} against ${pkg.rel}. Base ref: ${base}.` });
-      cur({ reviewerSession: r.sessionId });
-      review = parseReviewReport(r.reportText);
-      if (!review.approved) {
-        skip(id, `changes required: ${review.blocking[0]}`);
-        return;
+      const r = await session({
+        task: id,
+        step: "review",
+        phase: "review",
+        role: rev.agent,
+        agent: rev.agent,
+        model: rev.model,
+        readOnly: true,
+        resume: resume ?? undefined,
+        prompt: prompt ?? `Review branch ${branch} against ${pkg.rel}. Base ref: ${base}.`,
+      });
+      cur({ reviewerSession: r.sessionId ?? run.current?.reviewerSession });
+      return parseReviewReport(r.reportText);
+    }
+
+    /** One fix round with these lines, then a re-review. Returns the review, or null when the task was skipped. */
+    async function fixRound(lines) {
+      const round = cRound() + 1;
+      if (round > config.escalation.askOwnerAfterFixRounds) {
+        skipWithQuestion(id, `fix rounds exhausted: ${lines[0]}`, `the owner decides how to fix: ${lines[0]}`);
+        return null;
       }
+      checkpoint();
+      cur({ step: "fix", round });
+      const prevHead = git1(["rev-parse", "HEAD"]).stdout.trim();
+      const raise = config.escalation.raiseAfterFixRounds;
+      let resume = run.current?.implementerSession ?? null;
+      if (round === raise + 1) {
+        impl = { ...impl, model: raiseTier(impl.model, config) };
+        resume = null;
+      } else if (round === raise + 2 && impl.agent !== "specialist") {
+        impl = { agent: "specialist", model: impl.model };
+        resume = null;
+      }
+      models.add(impl.model);
+      const prompt = `Fix these blocking defects:\n${lines.join("\n")}${resume ? "" : `\nPackage: ${pkg.rel} on branch ${branch}.`}`;
+      const r = await session({ task: id, step: "fix", phase: "fix", role: impl.agent, agent: impl.agent, model: impl.model, resume: resume ?? undefined, prompt });
+      cur({ implementerSession: r.sessionId ?? run.current?.implementerSession, model: impl.model });
+      if (!(await settle(r))) return null;
+      return review(run.current?.reviewerSession ?? null, `Re-check only these defects and the commits after ${prevHead}; run the gate once.\n${lines.join("\n")}`);
+    }
+
+    /** Review until approved (and no owner rejection pending). False when the task was skipped. */
+    async function reviewLoop(first) {
+      let rv = first;
+      for (;;) {
+        checkpoint();
+        const notes = run.rejectNotes[id] ?? [];
+        if (rv.approved && !notes.length) return rv;
+        if (notes.length) save({ rejectNotes: { ...run.rejectNotes, [id]: [] } });
+        rv = await fixRound([...(rv.approved ? [] : rv.blocking), ...notes]);
+        if (!rv) return null;
+      }
+    }
+
+    let builder = run.current?.builder ?? { status: "done", decisions: [], howToTry: "" };
+    if (!from || from === "implement") {
+      checkpoint();
+      cur({ step: "implement" });
+      const answer = run.answers[id];
+      const prompt = answer
+        ? `Owner answer to ${answer}. The branch already has your earlier commits; continue from them. Package: ${pkg.rel} on branch ${branch}.`
+        : `Implement ${pkg.rel} on branch ${branch}.`;
+      const r = await session({ task: id, step: "implement", phase: "implement", role: impl.agent, agent: impl.agent, model: impl.model, prompt });
+      cur({ implementerSession: r.sessionId });
+      builder = await settle(r);
+      if (!builder) return;
+      cur({ builder });
+    }
+
+    let rv = null;
+    if (from !== "finish") {
+      rv = await reviewLoop(await review());
+      if (!rv) return;
     }
 
     checkpoint();
@@ -316,12 +559,23 @@ export async function runEngine(root, opts = {}, deps = {}) {
       where: `Task ${id} (${pkg.title}) done by the run ${run.id}.`,
       skipped: run.skipped.map((s) => s.task),
       questions: run.questions,
+      drop: run.answered,
     });
     appendDecisions(root, id, builder.decisions, now());
-    if (review) appendBacklog(root, review.shouldFix.map((l) => `${l} (task ${id})`));
-    const f = finishTask(root, id, { title: pkg.title, noPush: localMode });
+    if (rv) appendBacklog(root, rv.shouldFix.map((l) => `${l} (task ${id})`));
+    let f = finishTask(root, id, { title: pkg.title, noPush: localMode });
+    if (!f.ok && /next: fix round/.test(f.message)) {
+      const gateLines = f.message.split(/\r?\n/).filter((l) => l.trim() && !/^next: fix round/.test(l) && !/^(tokens|memory|gate: already)/.test(l));
+      const again = await fixRound(gateLines.slice(-20));
+      if (!again) return;
+      const ok = await reviewLoop(again);
+      if (!ok) return;
+      f = finishTask(root, id, { title: pkg.title, noPush: localMode });
+    }
     if (!f.ok) {
-      skip(id, `finish refused: ${f.message.split("\n").at(-1)}`);
+      const p = parkTask(root, id, { reason: "finish refused" });
+      void p;
+      skipPlain(id, `finish refused: ${f.message.split("\n").at(-1)}`);
       return;
     }
     const marker = config.gate.successMarker;
@@ -334,7 +588,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
           id,
           title: pkg.title,
           result,
-          rounds: run.current?.round ?? 0,
+          rounds: cRound(),
           models: [...models],
           tokens: taskTokens(root, id).total,
           howToTry: builder.howToTry,
@@ -351,11 +605,13 @@ export async function runEngine(root, opts = {}, deps = {}) {
     if (git.prFlow && git.remote && !allowPush) throw new Halt(STOP.push);
     if (carry) {
       const step = ["implement", "review", "finish"].includes(carry.step) ? carry.step : "review";
+      const before = run.tasks.length;
       await doTask(carry.task, step);
-      if (opts.once) throw new Halt(STOP.onceDone);
+      if (opts.once && run.tasks.length > before) throw new Halt(STOP.onceDone);
     }
     for (;;) {
       checkpoint();
+      await processFollowUps();
       const n = nextTask(root, { skipped: run.skipped.map((s) => s.task) });
       if (n.kind === "plan" || n.kind === "phase-review") throw new Halt(STOP.phaseDone);
       if (n.kind === "waiting-merge") throw new Halt(STOP.waitingMerge);
@@ -372,11 +628,15 @@ export async function runEngine(root, opts = {}, deps = {}) {
     reason = e.reason;
   }
 
-  save({ status: DONE_REASONS.has(reason) ? "done" : "stopped", reason, endedAt: now().toISOString(), spent: spent(), questions: openQuestions(root) });
+  // Questions the run raised live on parked branches: put the open ones on the base too.
+  if (onBase() && run.questions.length) {
+    ensureQuestions(root, run.questions, run.answered);
+    commitOnBase(["memory-bank"], `docs: open questions from run ${run.id}`);
+  }
+  save({ status: DONE_REASONS.has(reason) ? "done" : "stopped", reason, endedAt: now().toISOString(), spent: spent() });
   const summaryFile = writeSummary(root, run);
   pruneRuns(root, 20);
-  const done = run.tasks.filter((t) => t.result !== "skipped").length;
-  note(`darkforge run ${run.status}`, `${reason}; tasks merged: ${done}; skipped: ${run.skipped.length}`);
+  note(`darkforge run ${run.status}`, `${reason}; tasks merged: ${run.tasks.length}; skipped: ${run.skipped.length}`);
   return { status: run.status, reason, summaryFile };
 }
 

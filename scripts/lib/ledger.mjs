@@ -82,12 +82,14 @@ export function sumUsage(jsonlText, fromLine = 0, skipId = null) {
 }
 
 /** Append one record as one JSON line. Never rewrites the file (concurrent subagents append). */
-export function appendRecord(root, { at, task, phase, kind, agent, model, tokens, usage, session }) {
+export function appendRecord(root, { at, task, phase, kind, agent, model, tokens, usage, session, run }) {
   fs.mkdirSync(path.join(root, ".darkforge"), { recursive: true });
   const rec = { at, task: task ?? null, phase: phase ?? null, kind, agent: agent ?? null, model: model ?? null, tokens };
   if (isObj(usage)) rec.usage = usage;
   // The Claude Code session the tokens came from, so a report can tell tasks run in one session apart.
   if (typeof session === "string" && session !== "") rec.session = session;
+  // The df run that started the session (run engine sessions only).
+  if (typeof run === "string" && run !== "") rec.run = run;
   fs.appendFileSync(ledgerFile(root), JSON.stringify(rec) + "\n");
 }
 
@@ -199,10 +201,17 @@ export function recordSubagentStop(root, input, now = new Date()) {
  * Stop: record the main transcript lines added since the last Stop. With no active task, the first
  * recorded Stop after a merge goes to the merged task (`lastTask`), which is then cleared.
  */
-export function recordStop(root, input, now = new Date()) {
+export function recordStop(root, input, now = new Date(), env = process.env) {
   const r = countNew(root, input.transcript_path);
   if (!r || r.tokens === 0) return null;
   const state = readState(root);
+  // A df run session (claude -p started by the run engine) is charged to its role, not to the orchestrator.
+  const runPhase = env.DARKFORGE_RUN_PHASE;
+  const runAgent = env.DARKFORGE_RUN_AGENT;
+  if (PHASES.includes(runPhase) && typeof runAgent === "string" && /^[a-z][a-z0-9-]*$/.test(runAgent)) {
+    const run = typeof env.DARKFORGE_RUN_ID === "string" && env.DARKFORGE_RUN_ID !== "" ? env.DARKFORGE_RUN_ID : null;
+    return record(root, now, { task: state.task, phase: runPhase, kind: "run", agent: runAgent, run }, r, input);
+  }
   const task = state.task ?? state.lastTask ?? null;
   const rec = record(root, now, { task, phase: "orchestrator", kind: "orchestrator", agent: null }, r, input);
   if (state.lastTask) writeState(root, { lastTask: null });

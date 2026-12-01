@@ -9,6 +9,7 @@ import { resetRunner } from "../scripts/lib/exec.mjs";
 import { applyInit } from "../scripts/lib/init.mjs";
 import { readState } from "../scripts/lib/state.mjs";
 import { beginTask, blockingQuestions, fillTokens, finishTask, parseHeader, taskTokens } from "../scripts/lib/flow.mjs";
+import { parkTask } from "../scripts/lib/task.mjs";
 
 const TEMPLATE = fs.readFileSync(fileURLToPath(new URL("../templates/task-package.md", import.meta.url)), "utf8");
 const HEADER = "Agent: builder · Model: sonnet · Branch: task/001-demo · Reviewer: reviewer/opus · Risk: medium";
@@ -286,4 +287,58 @@ test("task begin allows a high-risk package routed specialist/sonnet under the d
   const root = project(t, { header: "Agent: specialist · Model: sonnet · Branch: task/001-demo · Reviewer: security-reviewer/opus · Risk: high" });
   const r = beginTask(root, "001");
   assert.equal(r.ok, true, r.message);
+});
+
+// ---------- park and resume (df run) ----------
+
+test("parkTask commits wip and returns to base", (t) => {
+  const root = project(t);
+  assert.equal(beginTask(root, "001").ok, true);
+  fs.mkdirSync(path.join(root, "src"), { recursive: true });
+  fs.writeFileSync(path.join(root, "src", "a.txt"), "half done\n");
+  const r = parkTask(root, "001", { reason: "needs Q-03" });
+  assert.equal(r.ok, true, r.message);
+  assert.equal(git(root, "branch", "--show-current"), "main");
+  assert.equal(git(root, "log", "-1", "--format=%s", "task/001-demo"), "wip: blocked (needs Q-03)");
+  assert.equal(git(root, "status", "--porcelain"), "");
+  const st = readState(root);
+  assert.equal(st.task, null);
+  assert.equal(st.phase, null);
+});
+
+test("parkTask clean tree makes no commit", (t) => {
+  const root = project(t);
+  assert.equal(beginTask(root, "001").ok, true);
+  const before = git(root, "rev-parse", "task/001-demo");
+  assert.equal(parkTask(root, "001", { reason: "x" }).ok, true);
+  assert.equal(git(root, "rev-parse", "task/001-demo"), before);
+  assert.equal(git(root, "branch", "--show-current"), "main");
+});
+
+test("parkTask refuses off the task branch", (t) => {
+  const root = project(t);
+  const r = parkTask(root, "001", { reason: "x" });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /not on a task\/001-\* branch/);
+});
+
+test("beginTask resumes an existing branch with no active task", (t) => {
+  const root = project(t);
+  assert.equal(beginTask(root, "001").ok, true);
+  assert.equal(parkTask(root, "001", { reason: "x" }).ok, true);
+  const r = beginTask(root, "001");
+  assert.equal(r.ok, true, r.message);
+  assert.match(r.message, /^task 001 resumed on task\/001-demo/);
+  assert.equal(git(root, "branch", "--show-current"), "task/001-demo");
+  assert.equal(readState(root).task, "001");
+  assert.equal(readState(root).phase, "implement");
+});
+
+test("beginTask still refuses a second branch for the id", (t) => {
+  const root = project(t);
+  git(root, "branch", "task/001-demo");
+  git(root, "branch", "task/001-other");
+  const r = beginTask(root, "001");
+  assert.equal(r.ok, false);
+  assert.match(r.message, /already exists/);
 });

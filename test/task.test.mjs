@@ -766,3 +766,30 @@ test("real git: local merge with a remote pushes, then deletes the task branch t
   assert.equal(git(remote, "log", "-1", "--format=%s", "main"), "Merge task/4-remote-demo");
   fs.rmSync(remote, { recursive: true, force: true });
 });
+
+// ---------- local mode (df run without push permission) ----------
+
+test("noPush start branches from local base without fetch", () => {
+  const root = project({ prFlow: false }, { task: null });
+  const f = fake();
+  assert.equal(startTask(root, "7", "add-thing", { noPush: true }).ok, true);
+  assert.deepEqual(f.lines(), [STATUS, "git branch --list task/7-*", "git switch -c task/7-add-thing main"]);
+});
+
+test("noPush merge does not pull or push", () => {
+  const root = project({ prFlow: false });
+  const f = fake({ "git diff --name-only --no-renames main...HEAD": { stdout: MB_DIFF } });
+  const r = mergeTask(root, "7", { title: "T", noPush: true });
+  assert.equal(r.ok, true, r.message);
+  assert.ok(f.lines().every((l) => !l.startsWith("git pull") && !l.startsWith("git push") && !l.startsWith("gh ")), f.lines().join("\n"));
+  assert.ok(f.lines().includes("git diff --name-only --no-renames main...HEAD"));
+  assert.match(r.message, /local mode, not pushed/);
+});
+
+test("noPush is refused with the PR flow", () => {
+  const root = project({ prFlow: true });
+  fake();
+  const r = mergeTask(root, "7", { title: "T", noPush: true });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /noPush cannot be used with git\.prFlow/);
+});

@@ -397,3 +397,37 @@ test("static render has no controls", (t) => {
   const live = render(collect(root), { live: true });
   assert.match(live, /const LIVE=true;/);
 });
+
+import { scenario } from "./helpers/dashboard-scenarios.mjs";
+function fresh(t) { const root = fs.mkdtempSync(path.join(os.tmpdir(), "df flow ")); t.after(() => fs.rmSync(root, { recursive: true, force: true })); applyInit(root, {}); return root; }
+
+test("collect: current-task steps count stretches and keep the latest start, past the 30-event window", (t) => {
+  const root = fresh(t); scenario(root, "run-review2");
+  const c = collect(root).run.current;
+  assert.equal(c.steps.implement.count, 1);
+  assert.equal(c.steps.review.count, 3);
+  assert.equal(c.steps.fix.count, 2);
+  assert.equal(c.steps.decide, undefined);
+  assert.equal(c.events.length, 40);
+  assert.equal(c.eventsCut, true);
+  assert.deepEqual(c.last, c.events.at(-1));
+  assert.ok(c.steps.review.at > c.steps.fix.at, "review start is the latest stretch");
+});
+test("collect: endedAt, followUp, lastStep", (t) => {
+  const a = fresh(t); scenario(a, "run-ended"); assert.equal(typeof collect(a).run.endedAt, "string");
+  const b = fresh(t); scenario(b, "run-package");
+  assert.equal(collect(b).run.followUp, "D-007"); assert.equal(collect(b).run.lastStep, "package");
+});
+test("collect: ledger timeline per task, last 20, file order, invalid times kept as text", (t) => {
+  const root = project(t);
+  const line = (i) => JSON.stringify({ at: i === 0 ? "x" : `2026-12-02T00:00:${String(i).padStart(2,"0")}Z`, task: "009", phase: "implement", model: "m", kind: "subagent", tokens: i });
+  fs.appendFileSync(path.join(root, ".darkforge", "ledger.jsonl"), Array.from({ length: 25 }, (_, i) => line(i)).join("\n") + "\n");
+  const tl = collect(root).ledger.timeline["009"];
+  assert.equal(tl.length, 20);
+  assert.deepEqual(tl.map((r) => r.total), Array.from({ length: 20 }, (_, i) => i + 5));
+  assert.deepEqual(Object.keys(tl[0]).sort(), ["at", "model", "phase", "total"]);
+});
+test("collect: nextTask is what the engine would run", (t) => {
+  const root = fresh(t); scenario(root, "next");
+  assert.deepEqual(collect(root).nextTask, { kind: "task", id: "T32" });
+});

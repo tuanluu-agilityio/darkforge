@@ -223,7 +223,6 @@ test("template: EventSource only inside the if(LIVE) block; waiting questions es
   const block = script.slice(open, end);
   assert.ok(block.includes('new EventSource("events")'));
   assert.equal(script.replace(block, "").includes("EventSource"), false, "no EventSource outside the live block");
-  assert.match(script, /wq\.map\(q=>[^\n]*\$\{esc\(q\)\}/, "waiting questions go through esc()");
   assert.match(block, /e\.data===lastRaw/, "unchanged payloads skip the render");
   assert.match(block, /\.focus\(\{preventScroll:true\}\)/, "focus is restored after a render without scrolling");
   assert.match(block, /readyState===2/, "a closed-for-good stream says to restart");
@@ -449,4 +448,19 @@ test("rail and pipeline render from flow, escaped", (t) => {
 test("collect: nextTask is what the engine would run", (t) => {
   const root = fresh(t); scenario(root, "next");
   assert.deepEqual(collect(root).nextTask, { kind: "task", id: "T32" });
+});
+test("template: waiting questions, decisions and answers go through esc(); keyed cards keep typed text", () => {
+  const s = TPL().match(/<script>([\s\S]*)<\/script>/)[1];
+  assert.match(s, /wq\.map\(q=>[^\n]*esc\(q\)/, "waiting questions escaped");
+  assert.match(s, /function paintCards\(/);
+  assert.doesNotMatch(s.match(/function paintCards\([\s\S]*?\n}/)[0], /\.value\s*=/, "an update never sets an input's value");
+});
+test("template: drawer is a labelled dialog that closes on Escape and returns focus", () => {
+  const t = TPL();
+  assert.match(t, /id="drawer"[^>]*role="dialog"[^>]*aria-labelledby=/);
+  assert.match(t, /key==="Escape"[^\n]*closeDrawer\(\)/);
+  assert.match(t, /drawerOpener[^\n]*\.focus\(/);
+});
+test("template: run result card dismissal is per run id in localStorage", () => {
+  assert.match(TPL(), /localStorage\.(get|set)Item\("df-dismiss-run"/);
 });

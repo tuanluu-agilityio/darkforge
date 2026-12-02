@@ -126,6 +126,26 @@ body.anim .conn.flow{animation-name:dashv}
 .conn .loop{bottom:auto;top:50%;left:14px;transform:translateY(-50%)}
 .pop{right:auto;left:0}
 }
+/* cards under the pipeline: Waiting on you, Next step, last run result */
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px;margin:0 0 18px;align-items:start}
+.card{display:grid;gap:12px;align-content:start;border:1px solid var(--line);border-radius:12px;background:var(--s1);padding:16px 18px}
+.card h2.warn{color:var(--warn)}
+.sub{font-size:12px;font-weight:500;color:var(--dim);text-transform:uppercase;letter-spacing:.05em;margin-bottom:4px}
+#cRun.ok{border-color:color-mix(in srgb,var(--ok) 40%,var(--line))}#cRun.bad{border-color:color-mix(in srgb,var(--warn) 45%,var(--line))}
+.rres{font-size:15px;font-weight:500}
+.cbtn{display:flex;flex-wrap:wrap;gap:8px}
+.cbtn button,.dx{min-height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--line2);background:transparent;color:var(--ink);font:500 13px var(--sans);cursor:pointer}
+/* the detail drawer: one at a time, over the page from the right */
+.dback{position:fixed;inset:0;z-index:35;background:rgba(0,0,0,.45)}
+.drawer{position:fixed;top:0;right:0;bottom:0;z-index:36;display:flex;flex-direction:column;width:max(40vw,min(440px,100vw));max-width:100vw;background:var(--s1);border-left:1px solid var(--line2);box-shadow:-20px 0 50px rgba(0,0,0,.5)}
+.dhd{display:flex;align-items:center;gap:10px;padding:16px 18px;border-bottom:1px solid var(--line)}
+.dhd h2{flex:1;overflow-wrap:anywhere}
+#drawerH:focus{outline:none}
+.dbody{flex:1;overflow:auto;display:grid;gap:16px;align-content:start;padding:16px 18px}
+.dbody .stack{height:14px}
+.evs{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px;font:12px var(--mono);color:var(--mut)}
+.evs span{overflow-wrap:anywhere}.evs .bad{color:var(--err)}
+@media(max-width:760px){.cards{grid-template-columns:1fr}.drawer{width:100vw}}
 .grid{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(0,1fr);gap:18px;margin:18px 0 36px}
 .col{display:grid;gap:18px;align-content:start}
 .panel{border:1px solid var(--line);border-radius:12px;background:var(--s1);overflow:hidden}
@@ -219,6 +239,11 @@ footer{border-top:1px solid var(--line);padding:20px 0 32px;color:var(--dim);fon
   <div class="warnbox" id="failBanner" role="alert" hidden></div>
   <section class="railsec" aria-label="Phase"><div class="rail" id="rail"></div><p class="quiet" id="quiet"></p></section>
   <section class="task" aria-label="Task"><div class="ptitle" id="ptitle"><span class="up" id="pUp"></span><b id="pTask"></b><span id="pTitle"></span><small id="pMeta"></small></div><div id="pipe"></div><p class="activity" id="activity" hidden></p></section>
+  <section class="cards" aria-label="Cards">
+    <section class="card" id="cWait" aria-labelledby="cWaitH"><h2 id="cWaitH"></h2><div class="qs" id="wList"></div><p class="empty" id="wEmpty" hidden></p></section>
+    <section class="card" id="cNext" aria-labelledby="cNextH"><h2 id="cNextH" data-t="next"></h2><div id="whereBox"><h3 class="sub" data-t="where"></h3><pre class="txt" id="whereTxt"></pre></div><pre class="txt" id="nextTxt"></pre><div class="cmd"><code id="c1">/clear</code><button class="copy" data-copy="c1">Copy</button></div><div class="cmd"><code id="c2"></code><button class="copy" data-copy="c2">Copy</button></div></section>
+    <section class="card" id="cRun" aria-labelledby="cRunH" hidden><h2 id="cRunH" data-t="runRes"></h2><p class="rres" id="cRunS"></p><p class="note" id="cRunM"></p><div class="cbtn"><button id="cRunD" data-t="details"></button><button id="cRunX" data-t="dismiss"></button></div></section>
+  </section>
   <div class="tip" id="tip" role="tooltip" hidden></div>
   <div class="grid">
     <div class="col">
@@ -227,11 +252,8 @@ footer{border-top:1px solid var(--line);padding:20px 0 32px;color:var(--dim);fon
         <div style="overflow-x:auto"><table class="cards" aria-label="Tasks"><thead><tr><th data-t="thTask"></th><th data-t="thTitle"></th><th data-t="thStatus"></th><th data-t="thRisk"></th><th data-t="thModels"></th><th data-t="thDeps"></th><th class="num" data-t="thTokens"></th></tr></thead><tbody id="tasks"></tbody></table></div>
         <p class="pb empty" id="tasksEmpty" hidden></p>
       </section>
-      <section class="panel detail" aria-live="polite"><div class="ph"><h2 data-t="detail"></h2><span class="src" id="detailSrc"></span></div><div class="pb" id="detail"></div></section>
     </div>
     <div class="col">
-      <section class="panel"><div class="ph"><h2 data-t="next"></h2><span class="src">activeContext.md</span></div><div class="pb" style="display:grid;gap:10px"><pre class="txt" id="nextTxt"></pre><div class="cmd"><code id="c1">/clear</code><button class="copy" data-copy="c1">Copy</button></div><div class="cmd"><code id="c2"></code><button class="copy" data-copy="c2">Copy</button></div></div></section>
-      <section class="panel"><div class="ph"><h2 id="qH" data-t="questions"></h2><span class="src">activeContext.md</span></div><div class="pb qs" id="questions"></div></section>
       <section class="panel"><div class="ph"><h2 data-t="ledgerH"></h2><span class="src">.darkforge/ledger.jsonl</span></div><div class="pb"><div class="legend" id="legend"></div><div class="bars" id="bars"></div><div class="split2"><div><h3 style="font-size:13px;color:var(--dim);font-weight:500;margin-bottom:8px" data-t="byModel"></h3><div class="kv" id="byModel"></div></div><div><h3 style="font-size:13px;color:var(--dim);font-weight:500;margin-bottom:8px" data-t="byKind"></h3><div class="kv" id="byKind"></div></div></div><p class="note" style="margin-top:14px" id="ledgerNote"></p></div></section>
       <section class="panel" id="costBox" hidden><div class="ph"><h2 data-t="costKind"></h2><span class="src">.darkforge/ledger.jsonl</span></div><div class="pb"><div class="kv" id="costKinds"></div></div></section>
       <section class="panel"><div class="ph"><h2 data-t="sessH"></h2></div><div class="pb"><p class="note" data-t="sessP"></p><div class="sess" id="sess"></div><div id="sessMsg"></div></div></section>
@@ -241,6 +263,8 @@ footer{border-top:1px solid var(--line);padding:20px 0 32px;color:var(--dim);fon
   </div>
 </main>
 <footer><div class="wrap"><span id="foot"></span> <span id="gen"></span></div></footer>
+<div class="dback" id="dback" hidden></div>
+<aside class="drawer" id="drawer" role="dialog" aria-labelledby="drawerH" aria-modal="true" hidden><div class="dhd"><h2 id="drawerH" tabindex="-1"></h2><button class="dx" id="drawerX">✕</button></div><div class="dbody detail" id="drawerB"></div></aside>
 <script>
 {
 const LIVE=/*DARKFORGE_LIVE*/false;
@@ -251,7 +275,7 @@ const k=n=>n>=1e6?(n/1e6).toFixed(2)+"M":n>=1e3?(n/1e3).toFixed(1)+"k":String(n)
 const fmtUsd=n=>!(n>0)?"$0.00":n<0.005?"<$0.01":Math.round(n*100)>=100000?"$"+(n/1e3).toFixed(1)+"k":"$"+n.toFixed(2);
 const T={
  thTask:["Task","Task"],thTitle:["Title","Tên"],thStatus:["Status","Trạng thái"],thRisk:["Risk","Rủi ro"],thModels:["Implementer → reviewer","Implementer → reviewer"],thDeps:["Depends","Phụ thuộc"],thTokens:["Tokens","Token"],
- detail:["Task detail","Chi tiết task"],next:["Next step","Bước tiếp theo"],questions:["Waiting on you","Đang chờ bạn"],ledgerH:["Tokens by task","Token theo task"],byModel:["By model","Theo model"],byKind:["Who spent them","Ai sử dụng"],
+ where:["Where we are","Hiện tại"],runRes:["Last run","Lần chạy gần nhất"],details:["Details","Chi tiết"],dismiss:["Dismiss","Ẩn"],close:["Close","Đóng"],next:["Next step","Bước tiếp theo"],questions:["Waiting on you","Đang chờ bạn"],ledgerH:["Tokens by task","Token theo task"],byModel:["By model","Theo model"],byKind:["Who spent them","Ai sử dụng"],
  ledgerNote:["Best effort, not a bill. Totals include cache reads, which are billed far cheaper.","Số liệu ước tính, không phải hóa đơn. Tổng có gồm cache read, vốn tính phí rẻ hơn nhiều."],
  sessH:["Tasks per session","Task theo session"],sessP:["Main-session tokens grow when one session runs several tasks: every later call re-reads the earlier ones.","Token của phiên chính tăng khi một session chạy nhiều task: mỗi lần gọi sau phải đọc lại các task trước."],
  decisions:["Recent decisions","Quyết định gần đây"],backlog:["Backlog","Backlog"],
@@ -282,8 +306,6 @@ const mins=at=>{const t=Date.parse(at);return isNaN(t)?null:Math.max(0,Math.floo
 const minTxt=m=>m==null?"":V(`${m} min`,`${m} phút`);
 const titleOf=id=>{for(const p of DATA.phases){const t=p.tasks.find(x=>x.id===id);if(t)return t.title;}return "";};
 document.body.classList.toggle("anim",LIVE);
-/* Task 4 fills in the drawer; until then a click on the rail or the pipeline does nothing */
-function openDrawer(kind,key){}
 const tok=id=>led.byTask[id]||null;
 /* the task worth looking at first: the active one, else the first not done, else the last */
 const firstPick=()=>{const t=phase()?.tasks||[];return DATA.state.task||(t.find(x=>x.status!=="done")||t.at(-1))?.id||null;};
@@ -291,14 +313,14 @@ sel=firstPick();
 
 /* the cost data may be missing (older data); every cost figure below hides then */
 const own=(o,key)=>o&&Object.hasOwn(o,key)?o[key]:null;
+/* one price per row; "+?" marks tokens that carry no price (unknown model or no usage) */
+const usd=v=>cost&&v?fmtUsd(v.usd)+(v.unpricedTokens>0?` <span title="${V(k(v.unpricedTokens)+" tokens not priced",k(v.unpricedTokens)+" token chưa có giá")}">+?</span>`:""):"";
 function render(){
   cost=DATA.cost;
   document.documentElement.lang=lang;
   document.querySelectorAll("[data-t]").forEach(el=>el.innerHTML=L(el.dataset.t));
   $("#foot").innerHTML=L(LIVE?"footLive":"foot");
   const unp=cost?cost.unpriced:null;
-  /* one price per row; "+?" marks tokens that carry no price (unknown model or no usage) */
-  const usd=v=>cost&&v?fmtUsd(v.usd)+(v.unpricedTokens>0?` <span title="${V(k(v.unpricedTokens)+" tokens not priced",k(v.unpricedTokens)+" token chưa có giá")}">+?</span>`:""):"";
   $("#ledgerNote").textContent=[L("ledgerNote"),LIVE?L("ledgerLive"):"",...(cost?[
    V(`Estimated at API list prices as of ${cost.asOf}; subscription plans and discounts are not reflected.`,`Ước tính theo giá API niêm yết ngày ${cost.asOf}; không phản ánh gói thuê bao hay chiết khấu.`),
    unp.records?V(`${unp.records} ${unp.records===1?"record":"records"} unpriced (unknown model or no usage breakdown: ${unp.models.join(", ")}).`,`${unp.records} bản ghi chưa có giá (model chưa có giá hoặc không có chi tiết usage: ${unp.models.join(", ")}).`):"",
@@ -318,7 +340,6 @@ function render(){
   $("#quiet").innerHTML=p?[`${done}/${n} ${V("tasks","task")}`,`${k(led.total)} ${V("tokens","token")}`,...(cost&&led.total?[`≈${led.total?fmtUsd(cost.total)+(unp.tokens>0?` <span title="${V(k(unp.tokens)+" tokens not priced",k(unp.tokens)+" token chưa có giá")}">+?</span>`:""):"—"}`]:[])].join(" · "):"";
   paintRail();
   paintPipe();
-  const wq=DATA.state.waiting?DATA.state.waiting.questions:[];
   const multi=led.sessions.filter(s=>s.tasks.length>1);
   $("#boardH").textContent=p?V(`Phase ${p.n} tasks`,`Task của phase ${p.n}`):V("Tasks","Task");
   $("#boardSrc").textContent=p?p.file:"";
@@ -334,15 +355,7 @@ function render(){
     <td class="num c-tok">${tok(t.id)?k(tok(t.id).total)+(cost?"<br><small>"+usd(own(cost.byTask,t.id))+"</small>":""):"—"}</td></tr>`).join("");
   $("#tasksEmpty").hidden=rows.length>0;
   $("#tasksEmpty").textContent=p?V("No tasks match this filter.","Không có task nào khớp bộ lọc."):V("Plan a phase to see its tasks here.","Lập kế hoạch một phase để thấy các task ở đây.");
-  renderDetail();
-  $("#nextTxt").textContent=DATA.next||V("(empty)","(trống)");
-  const nx=(DATA.next||"").toLowerCase();
-  $("#c2").textContent=nx.includes("phase-review")||nx.includes("phase review")?"/darkforge:phase-review":/\bplan/.test(nx)&&!/\btask\s+\w+/.test(nx)?"/darkforge:plan-phase":"/darkforge:next-task";
-  $("#qH").classList.toggle("warn",!!DATA.state.waiting);
-  /* pending automatic decisions of the run (moved here from the old run panel until the cards land) */
-  const pend=(DATA.run?.autoDecisions||[]).filter(d=>d.state==="pending");
-  const decHtml=pend.map(d=>`<div class="q"><b>${esc(d.id)}</b><p>${esc(d.task)}: ${esc(d.choice)}</p>${LIVE?`<div class="dec"><input data-dn="${esc(d.id)}" placeholder="${esc(L("note"))}" maxlength="2000"><button data-dv="approve" data-d="${esc(d.id)}">${L("approve")}</button><button data-dv="reject" data-d="${esc(d.id)}">${L("reject")}</button></div>`:""}</div>`).join("");
-  $("#questions").innerHTML=DATA.questions.length||wq.length||pend.length?wq.map(q=>`<div class="q now"><b>${L("askedNow")}</b><p>${esc(q)}</p></div>`).join("")+decHtml+DATA.questions.map(q=>`<div class="q"><b>${esc(q.id)}</b><p>${esc(q.question)}</p>${q.blocks?`<small>${V("Blocks","Chặn")}: ${esc(q.blocks)}</small>`:""}${LIVE?`<div class="qa"><input data-qa="${esc(q.id)}" placeholder="${esc(L("yourAnswer"))}" maxlength="2000"><button data-qsend="${esc(q.id)}">${L("answer")}</button></div>`:""}</div>`).join(""):`<p class="empty">${V("No open questions.","Không có câu hỏi mở.")}</p>`;
+  paintCards();
   $("#legend").innerHTML=PH.map(x=>`<span><i style="background:${COL[x]}"></i>${x}</span>`).join("");
   const entries=Object.entries(led.byTask);
   const mx=Math.max(1,...entries.map(([,v])=>v.total));
@@ -356,6 +369,7 @@ function render(){
   $("#sessMsg").innerHTML=!led.sessions.length?`<p class="empty">${V("No session ids in the ledger yet (recorded from darkforge 0.3.0).","Ledger chưa có session id (được ghi từ darkforge 0.3.0).")}</p>`:multi.length?`<div class="warnbox">${V(`${multi.length} session(s) ran more than one task. Start a fresh session (/clear) before each task.`,`${multi.length} session chạy nhiều hơn một task. Hãy mở session mới (/clear) trước mỗi task.`)}</div>`:`<div class="okbox">${V("Every session ran one task.","Mỗi session chỉ chạy một task.")}</div>`;
   $("#decisions").innerHTML=DATA.decisions.length?DATA.decisions.map(d=>`<li><code>${esc(d.id)}</code><span>${esc(d.text)}${d.date?` <span class="note">· ${esc(d.date)}</span>`:""}</span></li>`).join(""):`<li class="empty">${V("No decisions recorded.","Chưa có quyết định nào.")}</li>`;
   $("#backlog").innerHTML=DATA.backlog.length?DATA.backlog.map(b=>`<li><span style="color:var(--dim)">·</span><span>${esc(b)}</span></li>`).join(""):`<li class="empty">${V("Backlog is empty.","Backlog trống.")}</li>`;
+  paintDrawer();
 }
 /* header: phase switcher, snapshot label, run controls (live only) */
 const running=()=>{const r=DATA.run;return !!r&&(r.status==="running"||r.status==="stopping");};
@@ -521,19 +535,138 @@ function paintLive(){
   if($("#liveS").textContent!==st)$("#liveS").textContent=st;
   $("#liveT").textContent=conn==="ok"&&lastAt?" "+lastAt:"";
 }
-function renderDetail(){
-  const p=phase();const t=p&&p.tasks.find(x=>x.id===sel);
-  if(!t){$("#detailSrc").textContent="";$("#detail").innerHTML=`<p class="empty">${V("Select a task.","Chọn một task.")}</p>`;return;}
-  $("#detailSrc").textContent=p.file;
-  const b=tok(t.id);
-  $("#detail").innerHTML=`<h3><span class="tid">${esc(t.id)}</span> ${esc(t.title)} <span class="st ${esc(t.status)}"><i></i>${L(t.status)}</span></h3>
-  <dl><dt>${V("Route","Route")}</dt><dd><span class="risk ${esc(t.risk)}">${esc(t.risk||"-")}</span> <span class="mdl">${esc(t.implementer)} → ${esc(t.reviewer)}</span></dd>
-  <dt>${V("Acceptance","Tiêu chí")}</dt><dd>${esc(t.acceptance||"—")}</dd>
-  <dt>${V("Tests","Test")}</dt><dd><code>${esc(t.tests||"—")}</code></dd>
-  <dt>${V("Depends on","Phụ thuộc")}</dt><dd>${t.deps.length?esc(t.deps.join(", ")):"—"}</dd>
-  ${t.blockedBy.length?`<dt>${V("Blocked by","Bị chặn bởi")}</dt><dd style="color:var(--err)">${esc(t.blockedBy.join(", "))}</dd>`:""}
-  <dt>${V("Tokens","Token")}</dt><dd>${b?PH.map(x=>`${x} ${k(b[x])}`).join(" · ")+` · total ${k(b.total)}`:V("not started","chưa bắt đầu")}</dd></dl>`;
+
+/* the cards: Waiting on you, Next step, last run result.
+   Waiting rows are keyed ("w:"+i, "d:"+id, "q:"+id): new rows are added, gone rows removed, kept rows only get their
+   text part repainted, so an input the owner is typing in (and its focus) is never replaced and its value never touched. */
+let dismissMem=null;
+const dismissedRun=()=>{let v=null;try{v=localStorage.getItem("df-dismiss-run");}catch{}return v;};
+function paintCards(){
+  const wq=DATA.state.waiting?DATA.state.waiting.questions:[];
+  const pend=(DATA.run?.autoDecisions||[]).filter(d=>d&&d.state==="pending");
+  const rows=[
+    ...wq.map(q=>`<b>${esc(L("askedNow"))}</b><p>${esc(q)}</p>`).map((h,i)=>({key:"w:"+i,cls:"q now",h,c:""})),
+    ...pend.map(d=>({key:"d:"+d.id,cls:"q",h:`<b>${esc(d.id)}</b><p>${esc(d.task)}: ${esc(d.choice)}</p>`,c:LIVE?`<div class="dec"><input data-dn="${esc(d.id)}" maxlength="2000"><button data-dv="approve" data-d="${esc(d.id)}"></button><button data-dv="reject" data-d="${esc(d.id)}"></button></div>`:""})),
+    ...DATA.questions.map(q=>({key:"q:"+q.id,cls:"q",h:`<b>${esc(q.id)}</b><p>${esc(q.question)}</p>${q.blocks?`<small>${V("Blocks","Chặn")}: ${esc(q.blocks)}</small>`:""}`,c:LIVE?`<div class="qa"><input data-qa="${esc(q.id)}" maxlength="2000"><button data-qsend="${esc(q.id)}"></button></div>`:""})),
+  ];
+  /* a repeated id gets a suffix so every row keeps a key of its own */
+  const seen={};rows.forEach(r=>{const n=seen[r.key]=(seen[r.key]||0)+1;if(n>1)r.key+="#"+n;});
+  const list=$("#wList"),have=new Map([...list.children].map(n=>[n.dataset.k,n]));
+  rows.forEach((r,i)=>{
+    let n=have.get(r.key);have.delete(r.key);
+    if(!n){n=document.createElement("div");n.dataset.k=r.key;n.innerHTML=`<div class="qt"></div>${r.c}`;}
+    n.className=r.cls;
+    if(n.firstChild.dataset.h!==r.h){n.firstChild.innerHTML=r.h;n.firstChild.dataset.h=r.h;}
+    if(list.children[i]!==n)list.insertBefore(n,list.children[i]||null);
+  });
+  have.forEach(n=>n.remove());
+  list.querySelectorAll("[data-dn]").forEach(x=>x.placeholder=L("note"));
+  list.querySelectorAll("[data-qa]").forEach(x=>x.placeholder=L("yourAnswer"));
+  list.querySelectorAll("[data-dv]").forEach(x=>x.textContent=L(x.dataset.dv));
+  list.querySelectorAll("[data-qsend]").forEach(x=>x.textContent=L("answer"));
+  const h=$("#cWaitH");h.textContent=`${L("questions")} · ${rows.length}`;h.classList.toggle("warn",rows.length>0);
+  $("#wEmpty").hidden=rows.length>0;$("#wEmpty").textContent=V("Nothing is waiting on you.","Không có gì đang chờ bạn.");
+  /* Next step: where we are, the ## Next text and the commands to copy */
+  $("#whereBox").hidden=!DATA.where;$("#whereTxt").textContent=DATA.where||"";
+  $("#nextTxt").textContent=DATA.next||V("(empty)","(trống)");
+  const nx=(DATA.next||"").toLowerCase();
+  $("#c2").textContent=nx.includes("phase-review")||nx.includes("phase review")?"/darkforge:phase-review":/\bplan/.test(nx)&&!/\btask\s+\w+/.test(nx)?"/darkforge:plan-phase":"/darkforge:next-task";
+  /* the last run's result, until the next run starts or the owner dismisses it (remembered per run id in this browser) */
+  const r=DATA.run,show=!!r&&!running()&&dismissMem!==r.id&&dismissedRun()!==r.id;
+  $("#cRun").hidden=!show;
+  if(show){
+    $("#cRun").className="card "+(r.status==="done"?"ok":"bad");
+    $("#cRunS").textContent=[r.status||"?",r.reason].filter(Boolean).join(" · ");
+    $("#cRunM").textContent=[`run ${r.id}`,`${V("ended","kết thúc")} ${fmtTime(r.endedAt)}`,`${k(r.spent||0)} ${V("tokens","token")}`].join(" · ");
+  }
 }
+$("#cRunD").addEventListener("click",()=>openDrawer("run"));
+$("#cRunX").addEventListener("click",()=>{const r=DATA.run;if(!r)return;dismissMem=r.id;try{localStorage.setItem("df-dismiss-run",r.id);}catch{}paintCards();$("#cNextH").setAttribute("tabindex","-1");$("#cNextH").focus();});
+
+/* the detail drawer: one at a time; it re-renders its body on every update and closes when its subject is gone */
+let drawer=null,drawerOpener=null,drawerBack=null;
+const FKEYS=["data-id","data-node","data-item","data-p","data-f"];
+const keyOf=el=>{if(!el||!el.closest)return null;for(const n of FKEYS){const c=el.closest("["+n+"]");if(c)return [n,c.getAttribute(n)];}return el.id?["id",el.id]:null;};
+const findKey=fk=>fk?[...document.querySelectorAll("["+fk[0]+"]")].find(x=>x.getAttribute(fk[0])===fk[1])||null:null;
+const fmtSec=iso=>{const d=new Date(iso);return iso&&!isNaN(d)?d.toTimeString().slice(0,8):"—";};
+const dl=rows=>`<dl>${rows.filter(Boolean).map(([a,b])=>`<dt>${a}</dt><dd>${b}</dd>`).join("")}</dl>`;
+const sub=t=>`<h3 class="sub">${t}</h3>`;
+function drawerView(d){
+  const p=phase(),f=DATA.flow||{},r=DATA.run;
+  if(d.kind==="task"){
+    const t=p&&p.tasks.find(x=>x.id===d.key);if(!t)return null;
+    const b=tok(t.id),tl=[].concat(own(led.timeline,t.id)||[]).filter(x=>x&&typeof x==="object"),st=nodeStatus(t.id);
+    const bar=b?`<div class="stack" title="${PH.map(x=>x+" "+k(b[x]||0)).join(", ")}">${PH.map(x=>b[x]&&b.total?`<i style="width:${(b[x]/b.total*100).toFixed(1)}%;background:${COL[x]}"></i>`:"").join("")}</div><div class="legend">${PH.map(x=>`<span><i style="background:${COL[x]}"></i>${x} ${k(b[x]||0)}</span>`).join("")}</div><p class="note">${V("total","tổng")} ${k(b.total)}${cost?" · "+usd(own(cost.byTask,t.id)):""}</p>`:`<p class="empty">${V("No tokens yet.","Chưa có token.")}</p>`;
+    return {h:`${t.id} · ${t.title}`,b:dl([
+      [V("Status","Trạng thái"),`<span class="st ${esc(st)}"><i></i>${L(st)}</span>`],
+      [V("Route","Route"),`<span class="risk ${esc(t.risk)}">${esc(t.risk||"-")}</span> <span class="mdl">${esc(t.implementer)} → ${esc(t.reviewer)}</span>`],
+      [V("Acceptance","Tiêu chí"),esc(t.acceptance||"—")],
+      [V("Tests","Test"),`<code>${esc(t.tests||"—")}</code>`],
+      [V("Depends on","Phụ thuộc"),t.deps.length?esc(t.deps.join(", ")):"—"],
+      t.blockedBy.length&&[V("Blocked by","Bị chặn bởi"),`<span style="color:var(--err)">${esc(t.blockedBy.join(", "))}</span>`],
+    ])+`<div>${sub(V("Tokens by step","Token theo bước"))}${bar}</div><div>${sub(V("Ledger records","Bản ghi ledger"))}${tl.length?`<ul class="list">${tl.map(x=>`<li><span class="mono">${esc(fmtTime(x.at))}</span><span>${esc(x.phase)} · ${esc(x.model)} · ${k(x.total||0)}</span></li>`).join("")}</ul>`:`<p class="empty">${V("No ledger records yet.","Chưa có bản ghi ledger.")}</p>`}</div>`};
+  }
+  if(d.kind==="item"){
+    if(d.key==="package"?f.mode!=="package":!f.task||f.task!==d.task||f.mode==="idle"||f.mode==="package")return null;
+    const rc=r?.current,name=d.key==="package"?V("Follow-up package","Package follow-up"):STEP_NAME[d.key]||d.key;
+    const h=d.key==="package"?name:`${name} · ${f.task}`;
+    if(!rc||(d.key!=="package"&&rc.task!==f.task))return {h,b:`<p class="note">${V("Activity is recorded only during df run.","Hoạt động chỉ được ghi khi chạy df run.")}</p>`};
+    const ev=(rc.events||[]).filter(e=>e&&e.step===d.key).reverse();
+    const what=e=>e.kind==="tool"?[e.tool,e.target].filter(Boolean).join(" "):e.firstLine||"";
+    const res=e=>e.kind==="result"?(e.ok===false?`<span class="bad">${V("failed","lỗi")}</span>`:"ok"):"";
+    return {h,b:(ev.length?`<div class="evs">${ev.map(e=>`<span>${esc(fmtSec(e.at))}</span><span>${esc(what(e))}</span><span>${res(e)}</span>`).join("")}</div>`:`<p class="empty">${V("No activity for this step in the recent events.","Không có hoạt động của bước này trong các sự kiện gần đây.")}</p>`)+(rc.eventsCut?`<p class="note">${V("Older events are not shown.","Các sự kiện cũ hơn không được hiển thị.")}</p>`:"")};
+  }
+  if(d.kind==="plan"){
+    if(!p)return null;
+    return {h:`${V("Plan","Kế hoạch")} · ${V("Phase","Phase")} ${p.n}`,b:dl([[V("Phase","Phase"),esc(p.title)],[V("Plan file","File kế hoạch"),`<code>${esc(p.file)}</code>`],[V("Tasks","Task"),String(p.tasks.length)]])};
+  }
+  if(d.kind==="review"){
+    if(!p)return null;
+    return {h:`${V("Phase review","Review phase")} · ${V("Phase","Phase")} ${p.n}`,b:`<p>${p.reviewed?V("This phase has been reviewed.","Phase này đã được review."):V("Not reviewed yet. Once every task is merged, run:","Chưa review. Khi mọi task đã merge, chạy:")}</p>${p.reviewed?"":`<div class="cmd"><code id="dCmd">/darkforge:phase-review</code><button class="copy" data-copy="dCmd">Copy</button></div>`}`};
+  }
+  if(d.kind==="run"){
+    if(!r||r.id!==d.key)return null;
+    const pct=x=>typeof x==="number"?Math.round(x*100)+"%":"—",q=r.quota;
+    return {h:`${V("Run","Lần chạy")} ${r.id}`,b:dl([
+      [V("Status","Trạng thái"),esc([r.status,r.reason].filter(Boolean).join(" · ")||"—")],
+      [V("Elapsed","Thời gian"),esc(minTxt(Math.floor((r.elapsedMs||0)/6e4)))+(r.endedAt?` · ${V("ended","kết thúc")} ${esc(fmtTime(r.endedAt))}`:"")],
+      [V("Spent / budget","Đã dùng / ngân sách"),esc(`${k(r.spent||0)}${r.budget?" / "+k(r.budget):""} ${V("tokens","token")}`)],
+      [V("Quota","Hạn mức"),q?esc(`5h ${pct(q.fiveHour)} · 7d ${pct(q.sevenDay)}${q.status?" · "+q.status:""}`):"—"],
+      [V("Local mode","Chế độ cục bộ"),r.localMode?V("yes (no push)","có (không push)"):V("no","không")],
+    ])+`<div>${sub(V("Skipped","Bỏ qua"))}${(r.skipped||[]).length?`<ul class="list">${r.skipped.map(x=>`<li><code>${esc(x.task)}</code><span>${esc(x.reason)}${x.q?" · "+esc(x.q):""}</span></li>`).join("")}</ul>`:`<p class="empty">—</p>`}</div>`
+      +`<div>${sub(V("Automatic decisions","Quyết định tự động"))}${(r.autoDecisions||[]).length?`<ul class="list">${r.autoDecisions.map(x=>`<li><code>${esc(x.id)}</code><span>${esc(x.task)}: ${esc(x.choice)} (${esc(x.state)})</span></li>`).join("")}</ul>`:`<p class="empty">—</p>`}</div>`
+      +(r.summary?`<div>${sub(V("Summary","Tóm tắt"))}<pre class="txt">${esc(r.summary)}</pre></div>`:"")};
+  }
+  return null;
+}
+function paintDrawer(){
+  if(!drawer)return false;
+  const v=drawerView(drawer);
+  if(!v){closeDrawer();return false;}
+  $("#drawerH").textContent=v.h;
+  const b=$("#drawerB");if(b.dataset.h!==v.b){const st=b.scrollTop,inb=b.contains(document.activeElement);b.innerHTML=v.b;b.dataset.h=v.b;b.scrollTop=st;if(inb)$("#drawerH").focus({preventScroll:true});}
+  $("#drawerX").setAttribute("aria-label",L("close"));$("#drawerX").title=L("close");
+  return true;
+}
+function openDrawer(kind,key){
+  if(!drawer){drawerOpener=document.activeElement;drawerBack=keyOf(drawerOpener);}
+  drawer={kind,key:kind==="run"?DATA.run?.id:key??null,task:(DATA.flow||{}).task??null};
+  if(!paintDrawer())return;
+  $("#drawer").hidden=false;$("#dback").hidden=false;
+  $("#drawerH").focus();
+}
+function closeDrawer(){
+  if(!drawer)return;
+  drawer=null;$("#drawer").hidden=true;$("#dback").hidden=true;$("#drawerB").innerHTML="";delete $("#drawerB").dataset.h;
+  /* back to what opened it; a rebuilt opener (a table row) is found again by its key */
+  (drawerOpener&&drawerOpener.isConnected&&drawerOpener!==document.body?drawerOpener:findKey(drawerBack))?.focus();drawerOpener=null;
+}
+$("#drawerX").addEventListener("click",()=>closeDrawer());
+$("#dback").addEventListener("click",()=>closeDrawer());
+/* Esc closes the drawer unless an open phase list or settings popover takes it first */
+document.addEventListener("keydown",e=>{if(e.key==="Escape"&&drawer&&!e.defaultPrevented&&$("#phList").hidden&&!($("#ctlSet")&&!$("#ctlSet").hidden))closeDrawer();});
+/* keep keyboard focus inside the open drawer */
+document.addEventListener("focusin",e=>{if(drawer&&!$("#drawer").contains(e.target))$("#drawerH").focus();});
 document.querySelectorAll("[data-lang]").forEach(b=>b.onclick=()=>{lang=b.dataset.lang;render();});
 $("#phBtn").addEventListener("click",()=>phOpen($("#phList").hidden));
 $("#phList").addEventListener("click",e=>{const b=e.target.closest("[data-p]");if(!b)return;phaseN=+b.dataset.p;phasePicked=true;filter="all";sel=firstPick();phOpen(false);$("#phBtn").focus();render();});
@@ -544,7 +677,8 @@ document.addEventListener("click",e=>{if(!$("#phList").hidden&&!e.target.closest
 $("#rail").addEventListener("click",e=>{const b=e.target.closest("[data-node]");if(!b)return;const x=b.dataset.node;if(x==="plan"||x==="review")openDrawer(x);else openDrawer("task",x);});
 $("#pipe").addEventListener("click",e=>{const b=e.target.closest("[data-item]");if(b)openDrawer("item",b.dataset.item);});
 $("#filters").addEventListener("click",e=>{const b=e.target.closest("[data-f]");if(b){filter=b.dataset.f;render();}});
-const pick=tr=>{sel=tr.dataset.id;render();const r=[...document.querySelectorAll("#tasks tr")].find(x=>x.dataset.id===sel);r&&r.focus();};
+/* a row opens its task drawer; render() rebuilds the row, so on close the drawer finds it again by data-id */
+const pick=tr=>{sel=tr.dataset.id;openDrawer("task",sel);render();};
 $("#tasks").addEventListener("click",e=>{const tr=e.target.closest("tr");if(tr)pick(tr);});
 $("#tasks").addEventListener("keydown",e=>{const tr=e.target.closest("tr");if(!tr)return;if(e.key==="Enter"||e.key===" "){e.preventDefault();pick(tr);}const d={ArrowDown:"nextElementSibling",ArrowUp:"previousElementSibling"}[e.key];if(d&&tr[d]){e.preventDefault();tr[d].focus();}});
 document.addEventListener("click",async e=>{const b=e.target.closest("[data-copy]");if(!b)return;const el=document.getElementById(b.dataset.copy);try{await navigator.clipboard.writeText(el.textContent);b.textContent="Copied";b.classList.add("done");}catch{const r=document.createRange();r.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(r);b.textContent="Selected";}setTimeout(()=>{b.textContent="Copy";b.classList.remove("done");},1600);});

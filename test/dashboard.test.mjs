@@ -332,7 +332,7 @@ test("template: cost figures carry the unpriced marker; empty ledger shows a das
 });
 test("template: sections are closed by default and keep their state across updates", () => {
   const t = TPL();
-  for (const id of ["sTok", "sTasks", "sSess", "sDec", "sBack"]) assert.match(t, new RegExp(`<details id="${id}"(?![^>]*\bopen\b)`));
+  for (const id of ["sTok", "sTasks", "sSess", "sDec", "sBack"]) assert.match(t, new RegExp(`<details id="${id}"(?![^>]*\\bopen\\b)`));
   assert.doesNotMatch(t, /\.open\s*=\s*(false|true)/, "an update never toggles a section");
 });
 

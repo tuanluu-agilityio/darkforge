@@ -146,13 +146,24 @@ body.anim .conn.flow{animation-name:dashv}
 .evs{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px;font:12px var(--mono);color:var(--mut)}
 .evs span{overflow-wrap:anywhere}.evs .bad{color:var(--err)}
 @media(max-width:760px){.cards{grid-template-columns:1fr}.drawer{width:100vw}}
-.grid{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(0,1fr);gap:18px;margin:18px 0 36px}
-.col{display:grid;gap:18px;align-content:start}
-.panel{border:1px solid var(--line);border-radius:12px;background:var(--s1);overflow:hidden}
-.ph{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px;padding:14px 16px;border-bottom:1px solid var(--line)}
-.ph .src{margin-left:auto}
-.pb{padding:14px 16px}
-@media(max-width:1020px){.grid{grid-template-columns:1fr}}
+/* collapsed sections under the cards: closed by default; an update never opens or closes one */
+.secs{display:grid;gap:10px;margin:8px 0 36px}
+.sec{border:1px solid var(--line);border-radius:12px;background:var(--s1)}
+.sec>summary{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;padding:13px 16px;cursor:pointer;list-style:none;font-weight:600;border-radius:12px}
+.sec>summary::-webkit-details-marker{display:none}
+.sec>summary::before{content:"▸";color:var(--dim);width:1em}
+.sec[open]>summary::before{content:"▾"}
+.sec[open]>summary{border-bottom:1px solid var(--line);border-radius:12px 12px 0 0}
+.sfig{font:400 13px var(--mono);color:var(--dim)}
+.sbody{padding:14px 16px 16px}
+.tokgrid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:18px 28px}
+.tokside{display:grid;gap:18px;align-content:start}
+.tnote{grid-column:1/-1}
+.shd{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px;margin-bottom:6px}
+.shd .src{margin-left:auto}
+.smeta{margin-top:12px}
+.nxcmd{max-width:440px;margin:12px 0 0}
+@media(max-width:1020px){.tokgrid{grid-template-columns:1fr}}
 .filters{display:flex;flex-wrap:wrap;gap:6px}
 .filters button{min-height:32px;padding:0 11px;border-radius:7px;border:1px solid var(--line2);background:transparent;color:var(--mut);font:500 13px var(--sans);cursor:pointer}
 .filters button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
@@ -172,10 +183,9 @@ tbody tr:hover,tbody tr[aria-selected=true]{background:var(--s2)}
 .risk.high{border-color:color-mix(in srgb,var(--err) 55%,transparent);color:#FCA5A5}
 .risk.medium{border-color:color-mix(in srgb,var(--warn) 45%,transparent);color:#FDE68A}
 .mdl{font:12px var(--mono);color:var(--mut)}
-@media(max-width:760px){table.cards thead{display:none}table.cards tr{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 10px;padding:12px;border-bottom:1px solid var(--line)}table.cards td{border:0;padding:0}table.cards td.c-title,table.cards td.c-status,table.cards td.c-risk,table.cards td.c-models,table.cards td.c-dep{grid-column:2/4}table.cards td.c-tok{grid-column:3;grid-row:1}}
+@media(max-width:760px){table.ttab thead{display:none}table.ttab tr{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 10px;padding:12px;border-bottom:1px solid var(--line)}table.ttab td{border:0;padding:0}table.ttab td.c-title,table.ttab td.c-status,table.ttab td.c-risk,table.ttab td.c-models,table.ttab td.c-dep{grid-column:2/4}table.ttab td.c-tok{grid-column:3;grid-row:1}}
 .detail dl{display:grid;grid-template-columns:8.5em minmax(0,1fr);gap:8px 14px;margin:0;font-size:14px}
 .detail dt{color:var(--dim)}.detail dd{margin:0;color:var(--mut);overflow-wrap:anywhere}
-.detail h3{font-size:16px;display:flex;flex-wrap:wrap;gap:8px;align-items:baseline;margin-bottom:12px}
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--mut)}
 .legend span{display:inline-flex;align-items:center;gap:6px}
 .legend i{width:10px;height:10px;border-radius:2px}
@@ -186,13 +196,11 @@ tbody tr:hover,tbody tr[aria-selected=true]{background:var(--s2)}
 .stack i{display:block;height:100%}
 .brow em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .brow.sel .lab{color:var(--acc)}
-.split2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
 .kv{display:grid;gap:6px;font-size:13px}
 .kv div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
 .kv span{color:var(--mut);overflow-wrap:anywhere}.kv b{font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap}
 .hbar{height:6px;border-radius:3px;background:var(--line);grid-column:1/-1;overflow:hidden}
 .hbar i{display:block;height:100%;background:var(--blue)}
-@media(max-width:520px){.split2{grid-template-columns:1fr}}
 .sess{display:grid;gap:8px;margin-top:10px}
 .sess div{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px}
 .sess code{color:var(--dim)}
@@ -203,7 +211,6 @@ tbody tr:hover,tbody tr[aria-selected=true]{background:var(--s2)}
 .q{border:1px solid color-mix(in srgb,var(--warn) 35%,var(--line));border-radius:10px;padding:10px 12px;background:var(--bg)}
 .q b{font:500 13px var(--mono);color:var(--warn)}
 .q.now{border-color:var(--warn)}
-h2.warn{color:var(--warn)}
 .q p{font-size:14px;margin-top:3px}
 .q small{display:block;font-size:12px;color:var(--dim);margin-top:4px}
 .list{margin:0;padding:0;list-style:none;display:grid;gap:8px;font-size:14px;color:var(--mut)}
@@ -238,28 +245,27 @@ footer{border-top:1px solid var(--line);padding:20px 0 32px;color:var(--dim);fon
 <main class="wrap">
   <div class="warnbox" id="failBanner" role="alert" hidden></div>
   <section class="railsec" aria-label="Phase"><div class="rail" id="rail"></div><p class="quiet" id="quiet"></p></section>
-  <section class="task" aria-label="Task"><div class="ptitle" id="ptitle"><span class="up" id="pUp"></span><b id="pTask"></b><span id="pTitle"></span><small id="pMeta"></small></div><div id="pipe"></div><p class="activity" id="activity" hidden></p></section>
+  <section class="task" aria-label="Task"><div class="ptitle" id="ptitle"><span class="up" id="pUp"></span><b id="pTask"></b><span id="pTitle"></span><small id="pMeta"></small></div><div id="pipe"></div><p class="activity" id="activity" hidden></p><div class="cmd nxcmd" id="nextCmd" hidden><code id="c3">/darkforge:next-task</code><button class="copy" data-copy="c3">Copy</button></div></section>
   <section class="cards" aria-label="Cards">
     <section class="card" id="cWait" aria-labelledby="cWaitH"><h2 id="cWaitH"></h2><div class="qs" id="wList"></div><p class="empty" id="wEmpty" hidden></p></section>
     <section class="card" id="cNext" aria-labelledby="cNextH"><h2 id="cNextH" data-t="next"></h2><div id="whereBox"><h3 class="sub" data-t="where"></h3><pre class="txt" id="whereTxt"></pre></div><pre class="txt" id="nextTxt"></pre><div class="cmd"><code id="c1">/clear</code><button class="copy" data-copy="c1">Copy</button></div><div class="cmd"><code id="c2"></code><button class="copy" data-copy="c2">Copy</button></div></section>
     <section class="card" id="cRun" aria-labelledby="cRunH" hidden><h2 id="cRunH" data-t="runRes"></h2><p class="rres" id="cRunS"></p><p class="note" id="cRunM"></p><div class="cbtn"><button id="cRunD" data-t="details"></button><button id="cRunX" data-t="dismiss"></button></div></section>
   </section>
   <div class="tip" id="tip" role="tooltip" hidden></div>
-  <div class="grid">
-    <div class="col">
-      <section class="panel">
-        <div class="ph"><h2 id="boardH"></h2><div class="filters" id="filters" role="group" aria-label="Filter"></div><span class="src" id="boardSrc"></span></div>
-        <div style="overflow-x:auto"><table class="cards" aria-label="Tasks"><thead><tr><th data-t="thTask"></th><th data-t="thTitle"></th><th data-t="thStatus"></th><th data-t="thRisk"></th><th data-t="thModels"></th><th data-t="thDeps"></th><th class="num" data-t="thTokens"></th></tr></thead><tbody id="tasks"></tbody></table></div>
-        <p class="pb empty" id="tasksEmpty" hidden></p>
-      </section>
-    </div>
-    <div class="col">
-      <section class="panel"><div class="ph"><h2 data-t="ledgerH"></h2><span class="src">.darkforge/ledger.jsonl</span></div><div class="pb"><div class="legend" id="legend"></div><div class="bars" id="bars"></div><div class="split2"><div><h3 style="font-size:13px;color:var(--dim);font-weight:500;margin-bottom:8px" data-t="byModel"></h3><div class="kv" id="byModel"></div></div><div><h3 style="font-size:13px;color:var(--dim);font-weight:500;margin-bottom:8px" data-t="byKind"></h3><div class="kv" id="byKind"></div></div></div><p class="note" style="margin-top:14px" id="ledgerNote"></p></div></section>
-      <section class="panel" id="costBox" hidden><div class="ph"><h2 data-t="costKind"></h2><span class="src">.darkforge/ledger.jsonl</span></div><div class="pb"><div class="kv" id="costKinds"></div></div></section>
-      <section class="panel"><div class="ph"><h2 data-t="sessH"></h2></div><div class="pb"><p class="note" data-t="sessP"></p><div class="sess" id="sess"></div><div id="sessMsg"></div></div></section>
-      <section class="panel"><div class="ph"><h2 data-t="decisions"></h2><span class="src">decisions.md</span></div><div class="pb"><ul class="list" id="decisions"></ul></div></section>
-      <section class="panel"><div class="ph"><h2 data-t="backlog"></h2><span class="src">backlog.md</span></div><div class="pb"><ul class="list" id="backlog"></ul></div></section>
-    </div>
+  <div class="secs">
+    <details id="sTok" class="sec"><summary><span data-t="sTok"></span><span class="sfig" id="sTokF"></span></summary><div class="sbody tokgrid">
+      <div><h3 class="sub" data-t="ledgerH"></h3><div class="legend" id="legend"></div><div class="bars" id="bars"></div></div>
+      <div class="tokside"><div><h3 class="sub" data-t="byModel"></h3><div class="kv" id="byModel"></div></div><div><h3 class="sub" data-t="byKind"></h3><div class="kv" id="byKind"></div></div><div id="costBox" hidden><h3 class="sub" data-t="costKind"></h3><div class="kv" id="costKinds"></div></div></div>
+      <p class="note tnote"><span id="ledgerNote"></span> <span class="src">.darkforge/ledger.jsonl</span></p>
+    </div></details>
+    <details id="sTasks" class="sec"><summary><span data-t="allTasks"></span><span class="sfig" id="sTasksF"></span></summary><div class="sbody">
+      <div class="shd"><div class="filters" id="filters" role="group" aria-label="Filter"></div><span class="src" id="boardSrc"></span></div>
+      <div style="overflow-x:auto"><table class="ttab" aria-label="Tasks"><thead><tr><th data-t="thTask"></th><th data-t="thTitle"></th><th data-t="thStatus"></th><th data-t="thRisk"></th><th data-t="thModels"></th><th data-t="thDeps"></th><th class="num" data-t="thTokens"></th></tr></thead><tbody id="tasks"></tbody></table></div>
+      <p class="empty" id="tasksEmpty" hidden></p>
+    </div></details>
+    <details id="sSess" class="sec"><summary><span data-t="sessH"></span><span class="sfig" id="sSessF"></span></summary><div class="sbody"><p class="note" data-t="sessP"></p><div class="sess" id="sess"></div><div id="sessMsg"></div></div></details>
+    <details id="sDec" class="sec"><summary><span data-t="decisions"></span><span class="sfig" id="sDecF"></span></summary><div class="sbody"><ul class="list" id="decisions"></ul><p class="src smeta">decisions.md</p></div></details>
+    <details id="sBack" class="sec"><summary><span data-t="backlog"></span><span class="sfig" id="sBackF"></span></summary><div class="sbody"><ul class="list" id="backlog"></ul><p class="src smeta">backlog.md</p></div></details>
   </div>
 </main>
 <footer><div class="wrap"><span id="foot"></span> <span id="gen"></span></div></footer>
@@ -275,17 +281,17 @@ const k=n=>n>=1e6?(n/1e6).toFixed(2)+"M":n>=1e3?(n/1e3).toFixed(1)+"k":String(n)
 const fmtUsd=n=>!(n>0)?"$0.00":n<0.005?"<$0.01":Math.round(n*100)>=100000?"$"+(n/1e3).toFixed(1)+"k":"$"+n.toFixed(2);
 const T={
  thTask:["Task","Task"],thTitle:["Title","Tên"],thStatus:["Status","Trạng thái"],thRisk:["Risk","Rủi ro"],thModels:["Implementer → reviewer","Implementer → reviewer"],thDeps:["Depends","Phụ thuộc"],thTokens:["Tokens","Token"],
- where:["Where we are","Hiện tại"],runRes:["Last run","Lần chạy gần nhất"],details:["Details","Chi tiết"],dismiss:["Dismiss","Ẩn"],close:["Close","Đóng"],next:["Next step","Bước tiếp theo"],questions:["Waiting on you","Đang chờ bạn"],ledgerH:["Tokens by task","Token theo task"],byModel:["By model","Theo model"],byKind:["Who spent them","Ai sử dụng"],
+ where:["Where we are","Hiện tại"],runRes:["Last run","Lần chạy gần nhất"],details:["Details","Chi tiết"],dismiss:["Dismiss","Ẩn"],close:["Close","Đóng"],next:["Next step","Bước tiếp theo"],questions:["Waiting on you","Đang chờ bạn"],sTok:["Tokens & cost","Token & chi phí"],allTasks:["All tasks","Tất cả task"],ledgerH:["By task","Theo task"],byModel:["By model","Theo model"],byKind:["Who spent them","Ai sử dụng"],
  ledgerNote:["Best effort, not a bill. Totals include cache reads, which are billed far cheaper.","Số liệu ước tính, không phải hóa đơn. Tổng có gồm cache read, vốn tính phí rẻ hơn nhiều."],
- sessH:["Tasks per session","Task theo session"],sessP:["Main-session tokens grow when one session runs several tasks: every later call re-reads the earlier ones.","Token của phiên chính tăng khi một session chạy nhiều task: mỗi lần gọi sau phải đọc lại các task trước."],
- decisions:["Recent decisions","Quyết định gần đây"],backlog:["Backlog","Backlog"],
+ sessH:["Sessions","Session"],sessP:["Main-session tokens grow when one session runs several tasks: every later call re-reads the earlier ones.","Token của phiên chính tăng khi một session chạy nhiều task: mỗi lần gọi sau phải đọc lại các task trước."],
+ decisions:["Decisions","Quyết định"],backlog:["Backlog","Backlog"],
  foot:["Read-only page generated by <code>darkforge dashboard</code> from the repository's files. Each panel names its source. Run the command again to refresh.","Trang chỉ đọc do <code>darkforge dashboard</code> tạo từ các file trong repository. Mỗi khung ghi rõ nguồn. Chạy lại lệnh để cập nhật."],
  all:["All","Tất cả"],done:["Done","Xong"],run:["In progress","Đang chạy"],todo:["To do","Chưa làm"],blocked:["Blocked","Bị chặn"],pending:["Merge pending","Chờ merge"],
  gen:["Generated","Tạo lúc"],
  footLive:["Live page served by <code>darkforge dashboard --watch</code> on this computer only. Stop it with Ctrl+C.","Trang trực tiếp do <code>darkforge dashboard --watch</code> phục vụ, chỉ trên máy này. Dừng bằng Ctrl+C."],
  ledgerLive:["Tokens are added when each agent finishes, not while it runs.","Token được cộng khi mỗi agent xong, không phải trong lúc nó đang chạy."],
  liveOn:["Live · updated","Trực tiếp · cập nhật"],liveOff:["Disconnected, retrying","Mất kết nối, đang thử lại"],liveDead:["Disconnected; restart `darkforge dashboard --watch` and open its new URL","Mất kết nối; chạy lại `darkforge dashboard --watch` và mở URL mới"],
- costFig:["Estimated cost","Chi phí ước tính"],costKind:["Cost by token kind","Chi phí theo loại token"],
+ costKind:["Cost by token kind","Chi phí theo loại token"],
  kInput:["input","input"],kOutput:["output","output"],kCacheW:["cache write","cache write"],kCacheR:["cache read","cache read"],
  askedNow:["asked in Claude Code now","đang hỏi trong Claude Code"],mainSession:["main session","phiên chính"],
  runNext:["Next task","Task tiếp theo"],runPhase:["Whole phase","Cả phase"],runStop:["Stop","Dừng"],runSet:["Run settings","Cài đặt lần chạy"],budget:["Token budget","Ngân sách token"],allowPush:["allow push for this run","cho phép push trong lần chạy này"],
@@ -337,39 +343,61 @@ function render(){
   const done=cnt("done"),n=tasks.length;
   paintHead();
   /* one quiet line under the rail: what the old figures row said that still matters */
-  $("#quiet").innerHTML=p?[`${done}/${n} ${V("tasks","task")}`,`${k(led.total)} ${V("tokens","token")}`,...(cost&&led.total?[`≈${led.total?fmtUsd(cost.total)+(unp.tokens>0?` <span title="${V(k(unp.tokens)+" tokens not priced",k(unp.tokens)+" token chưa có giá")}">+?</span>`:""):"—"}`]:[])].join(" · "):"";
+  $("#quiet").innerHTML=p?[`${done}/${n} ${V("tasks","task")}`,`${k(led.total)} ${V("tokens","token")}`,...(cost&&led.total?["≈"+fmtUsd(cost.total)+unpMark(unp.tokens)]:[])].join(" · "):"";
   paintRail();
   paintPipe();
+  paintCards();
+  paintSecs(p,tasks,cnt,unp);
+  paintDrawer();
+  refreshTip();
+}
+/* the marker after a total: tokens that carry no price */
+const unpMark=n=>n>0?` <span title="${V(k(n)+" tokens not priced",k(n)+" token chưa có giá")}">+?</span>`:"";
+/* lists inside the sections re-render only when their HTML changed; focus inside one is found again by its key */
+const listH=new WeakMap();
+function setList(el,h){
+  if(listH.get(el)===h)return;
+  const fk=el.contains(document.activeElement)?keyOf(document.activeElement):null;
+  el.innerHTML=h;listH.set(el,h);
+  if(fk){const x=findKey(fk);x&&x.focus({preventScroll:true});}
+}
+/* the collapsed sections: an update changes their one-line figures and the lists inside, never whether one is open */
+function paintSecs(p,tasks,cnt,unp){
   const multi=led.sessions.filter(s=>s.tasks.length>1);
-  $("#boardH").textContent=p?V(`Phase ${p.n} tasks`,`Task của phase ${p.n}`):V("Tasks","Task");
+  setList($("#sTokF"),led.total?`${k(led.total)} ${V("tokens","token")}${cost?" · "+fmtUsd(cost.total)+unpMark(unp.tokens):""}`:"—");
+  $("#sTasksF").textContent=p?`${cnt("done")}/${tasks.length}`:"—";
+  $("#sSessF").textContent=!led.sessions.length?"—":multi.length?V(`${multi.length} shared`,`${multi.length} dùng chung`):V("one task each","mỗi session một task");
+  $("#sDecF").textContent=String(DATA.decisions.length);
+  $("#sBackF").textContent=String(DATA.backlog.length);
+  /* Tokens & cost */
+  setList($("#legend"),PH.map(x=>`<span><i style="background:${COL[x]}"></i>${x}</span>`).join(""));
+  const entries=Object.entries(led.byTask);
+  const mx=Math.max(1,...entries.map(([,v])=>v.total));
+  setList($("#bars"),entries.length?entries.map(([t,v])=>`<div class="brow${t===sel?" sel":""}"><span class="lab" title="${esc(t)}">${esc(t)}</span><div class="stack" style="width:${(v.total/mx*100).toFixed(1)}%" title="${PH.map(x=>x+" "+k(v[x])).join(", ")}">${PH.map(x=>v[x]?`<i style="width:${(v[x]/v.total*100).toFixed(1)}%;background:${COL[x]}"></i>`:"").join("")}</div><em>${k(v.total)}${cost?"<br>"+usd(own(cost.byTask,t)):""}</em></div>`).join(""):`<p class="empty">${V("No ledger records yet.","Chưa có bản ghi ledger.")}</p>`);
+  const models=Object.entries(led.byModel).sort((a,b)=>b[1]-a[1]),mm=Math.max(1,...models.map(x=>x[1]));
+  setList($("#byModel"),models.map(([m,v])=>`<div><span class="mono">${esc(m)}</span><b>${k(v)}${cost?" · "+usd(own(cost.byModel,m)):""}</b><div class="hbar"><i style="width:${(v/mm*100).toFixed(1)}%"></i></div></div>`).join("")||`<p class="empty">—</p>`);
+  setList($("#byKind"),`<div><span>orchestrator</span><b>${k(led.kinds.orchestrator)}${cost?" · "+usd(cost.byKind.orchestrator):""}</b></div><div><span>subagents</span><b>${k(led.kinds.subagent)}${cost?" · "+usd(cost.byKind.subagent):""}</b></div><div><span>cache read</span><b>${k(led.cacheRead)}</b></div><div style="border-top:1px solid var(--line);padding-top:6px"><span style="color:var(--ink)">total</span><b>${k(led.total)}${cost?" · "+fmtUsd(cost.total)+unpMark(unp.tokens):""}</b></div>`);
+  $("#costBox").hidden=!cost;
+  if(cost){const tk=cost.byTokenKind;setList($("#costKinds"),[["kInput","input"],["kOutput","output"],["kCacheW","cacheWrite"],["kCacheR","cacheRead"]].map(([l,f])=>`<div><span>${L(l)}</span><b>${fmtUsd(tk[f])} · ${cost.total>0?Math.round(tk[f]/cost.total*100):0}%</b></div>`).join(""));}
+  /* All tasks: the filters and the table of the selected phase; a row opens its task drawer */
   $("#boardSrc").textContent=p?p.file:"";
-  $("#filters").innerHTML=["all","done","run","pending","todo","blocked"].filter(f=>f==="all"||cnt(f)).map(f=>`<button data-f="${f}" aria-pressed="${f===filter}">${L(f)}${f==="all"?"":" "+cnt(f)}</button>`).join("");
+  setList($("#filters"),["all","done","run","pending","todo","blocked"].filter(f=>f==="all"||cnt(f)).map(f=>`<button data-f="${f}" aria-pressed="${f===filter}">${L(f)}${f==="all"?"":" "+cnt(f)}</button>`).join(""));
   const rows=tasks.filter(t=>filter==="all"||t.status===filter);
-  $("#tasks").innerHTML=rows.map(t=>`<tr data-id="${esc(t.id)}" tabindex="0" aria-selected="${t.id===sel}">
+  setList($("#tasks"),rows.map(t=>`<tr data-id="${esc(t.id)}" tabindex="0" aria-selected="${t.id===sel}">
     <td class="c-id"><span class="tid">${esc(t.id)}</span></td>
     <td class="c-title"><span class="tt">${esc(t.title)}</span></td>
     <td class="c-status"><span class="st ${esc(t.status)}"><i></i>${L(t.status)}${t.blockedBy.length?" · "+esc(t.blockedBy.join(", ")):""}</span></td>
     <td class="c-risk"><span class="risk ${esc(t.risk)}">${esc(t.risk||"-")}</span></td>
     <td class="c-models"><span class="mdl">${esc(t.implementer)}<br>→ ${esc(t.reviewer)}</span></td>
     <td class="c-dep"><span class="mdl">${t.deps.length?esc(t.deps.join(", ")):"—"}</span></td>
-    <td class="num c-tok">${tok(t.id)?k(tok(t.id).total)+(cost?"<br><small>"+usd(own(cost.byTask,t.id))+"</small>":""):"—"}</td></tr>`).join("");
+    <td class="num c-tok">${tok(t.id)?k(tok(t.id).total)+(cost?"<br><small>"+usd(own(cost.byTask,t.id))+"</small>":""):"—"}</td></tr>`).join(""));
   $("#tasksEmpty").hidden=rows.length>0;
   $("#tasksEmpty").textContent=p?V("No tasks match this filter.","Không có task nào khớp bộ lọc."):V("Plan a phase to see its tasks here.","Lập kế hoạch một phase để thấy các task ở đây.");
-  paintCards();
-  $("#legend").innerHTML=PH.map(x=>`<span><i style="background:${COL[x]}"></i>${x}</span>`).join("");
-  const entries=Object.entries(led.byTask);
-  const mx=Math.max(1,...entries.map(([,v])=>v.total));
-  $("#bars").innerHTML=entries.length?entries.map(([t,v])=>`<div class="brow${t===sel?" sel":""}"><span class="lab" title="${esc(t)}">${esc(t)}</span><div class="stack" style="width:${(v.total/mx*100).toFixed(1)}%" title="${PH.map(x=>x+" "+k(v[x])).join(", ")}">${PH.map(x=>v[x]?`<i style="width:${(v[x]/v.total*100).toFixed(1)}%;background:${COL[x]}"></i>`:"").join("")}</div><em>${k(v.total)}${cost?"<br>"+usd(own(cost.byTask,t)):""}</em></div>`).join(""):`<p class="empty">${V("No ledger records yet.","Chưa có bản ghi ledger.")}</p>`;
-  const models=Object.entries(led.byModel).sort((a,b)=>b[1]-a[1]),mm=Math.max(1,...models.map(x=>x[1]));
-  $("#byModel").innerHTML=models.map(([m,v])=>`<div><span class="mono">${esc(m)}</span><b>${k(v)}${cost?" · "+usd(own(cost.byModel,m)):""}</b><div class="hbar"><i style="width:${(v/mm*100).toFixed(1)}%"></i></div></div>`).join("")||`<p class="empty">—</p>`;
-  $("#byKind").innerHTML=`<div><span>orchestrator</span><b>${k(led.kinds.orchestrator)}${cost?" · "+usd(cost.byKind.orchestrator):""}</b></div><div><span>subagents</span><b>${k(led.kinds.subagent)}${cost?" · "+usd(cost.byKind.subagent):""}</b></div><div><span>cache read</span><b>${k(led.cacheRead)}</b></div><div style="border-top:1px solid var(--line);padding-top:6px"><span style="color:var(--ink)">total</span><b>${k(led.total)}${cost?" · "+fmtUsd(cost.total)+(unp.tokens>0?` <span title="${V(k(unp.tokens)+" tokens not priced",k(unp.tokens)+" token chưa có giá")}">+?</span>`:""):""}</b></div>`;
-  $("#costBox").hidden=!cost;
-  if(cost){const tk=cost.byTokenKind;$("#costKinds").innerHTML=[["kInput","input"],["kOutput","output"],["kCacheW","cacheWrite"],["kCacheR","cacheRead"]].map(([l,f])=>`<div><span>${L(l)}</span><b>${fmtUsd(tk[f])} · ${cost.total>0?Math.round(tk[f]/cost.total*100):0}%</b></div>`).join("");}
-  $("#sess").innerHTML=led.sessions.slice(-6).map(s=>`<div><code>${esc(s.id)}</code>${s.tasks.map(t=>`<span class="t">${esc(t)}</span>`).join("")}</div>`).join("");
-  $("#sessMsg").innerHTML=!led.sessions.length?`<p class="empty">${V("No session ids in the ledger yet (recorded from darkforge 0.3.0).","Ledger chưa có session id (được ghi từ darkforge 0.3.0).")}</p>`:multi.length?`<div class="warnbox">${V(`${multi.length} session(s) ran more than one task. Start a fresh session (/clear) before each task.`,`${multi.length} session chạy nhiều hơn một task. Hãy mở session mới (/clear) trước mỗi task.`)}</div>`:`<div class="okbox">${V("Every session ran one task.","Mỗi session chỉ chạy một task.")}</div>`;
-  $("#decisions").innerHTML=DATA.decisions.length?DATA.decisions.map(d=>`<li><code>${esc(d.id)}</code><span>${esc(d.text)}${d.date?` <span class="note">· ${esc(d.date)}</span>`:""}</span></li>`).join(""):`<li class="empty">${V("No decisions recorded.","Chưa có quyết định nào.")}</li>`;
-  $("#backlog").innerHTML=DATA.backlog.length?DATA.backlog.map(b=>`<li><span style="color:var(--dim)">·</span><span>${esc(b)}</span></li>`).join(""):`<li class="empty">${V("Backlog is empty.","Backlog trống.")}</li>`;
-  paintDrawer();
+  /* Sessions, Decisions, Backlog */
+  setList($("#sess"),led.sessions.slice(-6).map(s=>`<div><code>${esc(s.id)}</code>${s.tasks.map(t=>`<span class="t">${esc(t)}</span>`).join("")}</div>`).join(""));
+  setList($("#sessMsg"),!led.sessions.length?`<p class="empty">${V("No session ids in the ledger yet (recorded from darkforge 0.3.0).","Ledger chưa có session id (được ghi từ darkforge 0.3.0).")}</p>`:multi.length?`<div class="warnbox">${V(`${multi.length} session(s) ran more than one task. Start a fresh session (/clear) before each task.`,`${multi.length} session chạy nhiều hơn một task. Hãy mở session mới (/clear) trước mỗi task.`)}</div>`:`<div class="okbox">${V("Every session ran one task.","Mỗi session chỉ chạy một task.")}</div>`);
+  setList($("#decisions"),DATA.decisions.length?DATA.decisions.map(d=>`<li><code>${esc(d.id)}</code><span>${esc(d.text)}${d.date?` <span class="note">· ${esc(d.date)}</span>`:""}</span></li>`).join(""):`<li class="empty">${V("No decisions recorded.","Chưa có quyết định nào.")}</li>`);
+  setList($("#backlog"),DATA.backlog.length?DATA.backlog.map(b=>`<li><span style="color:var(--dim)">·</span><span>${esc(b)}</span></li>`).join(""):`<li class="empty">${V("Backlog is empty.","Backlog trống.")}</li>`);
 }
 /* header: phase switcher, snapshot label, run controls (live only) */
 const running=()=>{const r=DATA.run;return !!r&&(r.status==="running"||r.status==="stopping");};
@@ -383,7 +411,8 @@ function paintHead(){
   const ctl=$("#runCtl");if(!LIVE||!ctl.firstChild)return;
   const on=running();
   ctl.querySelectorAll("[data-act]").forEach(b=>b.disabled=b.dataset.act==="stop"?!on:on);
-  ctl.querySelector('[data-act="run-next"]').classList.toggle("pri",["next","idle"].includes((DATA.flow||{}).mode));
+  /* both start buttons are the primary call whenever no run is going */
+  ctl.querySelectorAll('[data-act^="run-"]').forEach(b=>b.classList.toggle("pri",!on));
   $("#ctlGear").setAttribute("aria-label",L("runSet"));$("#ctlGear").title=L("runSet");$("#ctlSet").setAttribute("aria-label",L("runSet"));
 }
 let phHtml="";
@@ -405,34 +434,34 @@ $("#runCtl").hidden=!LIVE;
 let railKey="",railRun;
 const RS={done:"✓",run:"●",pending:"…",blocked:"!",todo:""};
 const railRunning=()=>{const f=DATA.flow||{};return f.mode==="run"||f.mode==="manual"?f.task:null;};
+/* a task node; the Plan and Phase review nodes are kinds of their own, so a task named "plan" or "review" stays a task */
 function nodeStatus(x){
-  const p=phase(),tasks=p?p.tasks:[];
-  if(x==="plan")return tasks.length?"done":"todo";
-  if(x==="review")return p&&p.reviewed?"done":"todo";
   if(x===railRunning())return "run";
-  const t=tasks.find(y=>y.id===x);return t?t.status:"todo";
+  const t=(phase()?.tasks||[]).find(y=>y.id===x);return t?t.status:"todo";
 }
+const kindStatus=kd=>{const p=phase();return kd==="plan"?(p&&p.tasks.length?"done":"todo"):p&&p.reviewed?"done":"todo";};
 function paintRail(){
   const rail=$("#rail"),p=phase(),f=DATA.flow||{};
   if(!p){railKey="";railRun=undefined;rail.innerHTML=`<p class="empty">${V("No phase planned yet. Run /darkforge:plan-phase.","Chưa có phase nào được lập kế hoạch. Chạy /darkforge:plan-phase.")}</p>`;return;}
-  const tasks=p.tasks,keys=["plan",...tasks.map(t=>t.id),"review"],key=phaseN+"|"+keys.join("\u0001");
+  const tasks=p.tasks,keys=[{kd:"plan"},...tasks.map(t=>({id:t.id})),{kd:"review"}],key=phaseN+"|"+tasks.map(t=>t.id).join("\u0001");
   if(key!==railKey){
     railKey=key;railRun=undefined;
-    rail.innerHTML=keys.map((x,i)=>(i?`<i class="seg"></i>`:"")+`<button class="node" data-node="${esc(x)}"><i class="dot" aria-hidden="true"></i><span class="id"></span><span class="tl"></span></button>`).join("");
+    rail.innerHTML=keys.map((x,i)=>(i?`<i class="seg"></i>`:"")+`<button class="node" ${x.kd?`data-kind="${x.kd}"`:`data-node="${esc(x.id)}"`}><i class="dot" aria-hidden="true"></i><span class="id"></span><span class="tl"></span></button>`).join("");
   }
   const nodes=rail.querySelectorAll(".node"),segs=rail.querySelectorAll(".seg");
   const run=railRunning(),target=run||(f.mode==="next"?f.task:null),still=f.mode==="next";
-  keys.forEach((x,i)=>{
-    const b=nodes[i],s=nodeStatus(x),t=tasks.find(y=>y.id===x);
-    b.className="node "+s+(still&&x===target?" next":"");
-    const dot=b.children[0];dot.className="dot"+(s==="run"&&x===run?(f.stalled?" stall":" glow"):"");dot.textContent=RS[s]??"";
-    const name=x==="plan"?V("Plan","Kế hoạch"):x==="review"?V("Phase review","Review phase"):x;
+  const stOf=x=>x.kd?kindStatus(x.kd):nodeStatus(x.id);
+  keys.forEach((n,i)=>{
+    const x=n.id,b=nodes[i],s=stOf(n),t=x!=null&&tasks.find(y=>y.id===x);
+    b.className="node "+s+(still&&x!=null&&x===target?" next":"");
+    const dot=b.children[0];dot.className="dot"+(s==="run"&&x!=null&&x===run?(f.stalled?" stall":" glow"):"");dot.textContent=RS[s]??"";
+    const name=n.kd==="plan"?V("Plan","Kế hoạch"):n.kd==="review"?V("Phase review","Review phase"):x;
     b.children[1].textContent=name;b.children[2].textContent=t?t.title:"";
     b.setAttribute("aria-label",`${name}${t?" "+t.title:""}: ${L(s)}`);
     if(s==="run")b.setAttribute("aria-current","step");else b.removeAttribute("aria-current");
-    if(i){const ps=nodeStatus(keys[i-1]);segs[i-1].className="seg"+(x===target?" flow"+(still?" still":""):ps==="done"&&s==="done"?" ok":"");}
+    if(i){const ps=stOf(keys[i-1]);segs[i-1].className="seg"+(x!=null&&x===target?" flow"+(still?" still":""):ps==="done"&&s==="done"?" ok":"");}
   });
-  if(target!==railRun){railRun=target;const n=nodes[keys.indexOf(target)];n&&n.scrollIntoView({block:"nearest",inline:"center"});}
+  if(target!==railRun){railRun=target;const n=nodes[keys.findIndex(y=>y.id!=null&&y.id===target)];n&&n.scrollIntoView({block:"nearest",inline:"center"});}
 }
 
 /* the task pipeline: Implement -> Review -> Finish, with Decide and Fix detours when they happened */
@@ -485,16 +514,21 @@ function paintPipe(){
   }
   /* latest activity of the current task (during a package step the run's current task is the previous one, so none); a new line fades in */
   const a=$("#activity"),last=DATA.run?.current?.last;
-  const txt=mode==="run"&&last?"↳ "+(last.kind==="tool"?[last.tool,last.target].filter(Boolean).join(" "):last.firstLine||(last.kind==="result"?(last.ok?"ok":"failed"):"")):mode==="next"?(LIVE?V("↳ start it with Next task above","↳ bắt đầu bằng nút Task tiếp theo ở trên"):"↳ /darkforge:next-task"):"";
+  const txt=mode==="run"&&last?"↳ "+(last.kind==="tool"?[last.tool,last.target].filter(Boolean).join(" "):last.firstLine||(last.kind==="result"?(last.ok?"ok":"failed"):"")):mode==="next"?(LIVE?V("↳ start it with Next task above","↳ bắt đầu bằng nút Task tiếp theo ở trên"):V("↳ start it with:","↳ bắt đầu bằng:")):"";
+  /* the static page has no controls: the command to copy instead */
+  $("#nextCmd").hidden=LIVE||mode!=="next";
   a.hidden=!txt;
   if(a.textContent!==txt){a.textContent=txt;a.classList.remove("fade");void a.offsetWidth;a.classList.add("fade");}
 }
 
 /* one shared tooltip for rail nodes and pipeline items, on hover and on focus; text only */
+function tipKind(kd){
+  const p=phase();if(!p)return null;
+  if(kd==="plan")return [V("Plan","Kế hoạch")+` · ${V("Phase","Phase")} ${p.n}: ${p.title}`,p.file,`${p.tasks.length} ${V("tasks","task")}`];
+  return [V("Phase review","Review phase"),p.reviewed?V("done","đã xong"):V("not yet · /darkforge:phase-review","chưa · /darkforge:phase-review")];
+}
 function tipNode(x){
   const p=phase();if(!p)return null;
-  if(x==="plan")return [V("Plan","Kế hoạch")+` · ${V("Phase","Phase")} ${p.n}: ${p.title}`,p.file,`${p.tasks.length} ${V("tasks","task")}`];
-  if(x==="review")return [V("Phase review","Review phase"),p.reviewed?V("done","đã xong"):V("not yet · /darkforge:phase-review","chưa · /darkforge:phase-review")];
   const t=p.tasks.find(y=>y.id===x);if(!t)return null;
   const b=tok(t.id),c=cost?own(cost.byTask,t.id):null;
   return [`${t.id} · ${t.title}`,`${L(nodeStatus(x))} · ${V("risk","rủi ro")} ${t.risk||"-"}`,`${t.implementer} → ${t.reviewer}`,b?`${k(b.total)} ${V("tokens","token")}${c?" · "+fmtUsd(c.usd):""}`:V("no tokens yet","chưa có token"),t.blockedBy.length?V("blocked by ","bị chặn bởi ")+t.blockedBy.join(", "):""];
@@ -512,15 +546,19 @@ function tipItem(x){
   return [STEP_NAME[x]+(x==="fix"&&it?` ×${it.count}`:""),`agent: ${w?.agent||"—"}`,`model: ${w?.model||"—"}`,`${V("start","bắt đầu")}: ${fmtTime(it?.at)}`,`${V("duration","thời lượng")}: ${dur}`,`${V("tokens","token")}: ${tk}`];
 }
 const tip=$("#tip");
+let tipEl=null;
 function showTip(el){
-  const lines=el.dataset.node!=null?tipNode(el.dataset.node):tipItem(el.dataset.item);
+  const lines=el.dataset.kind?tipKind(el.dataset.kind):el.dataset.node!=null?tipNode(el.dataset.node):tipItem(el.dataset.item);
+  tipEl=el;
   if(!lines){tip.hidden=true;return;}
   tip.textContent=lines.filter(Boolean).join("\n");tip.hidden=false;
   const r=el.getBoundingClientRect(),w=tip.offsetWidth,h=tip.offsetHeight;
   tip.style.left=Math.max(8,Math.min(r.left+r.width/2-w/2,innerWidth-w-8))+"px";
   tip.style.top=(r.bottom+8+h>innerHeight?Math.max(8,r.top-h-8):r.bottom+8)+"px";
 }
-const tipAt=el=>el&&el.closest?el.closest("#rail [data-node],#pipe [data-item]"):null;
+/* a shown tooltip is filled again from its anchor after each update and each 30 s tick; a rebuilt anchor hides it */
+function refreshTip(){if(tip.hidden)return;if(tipEl&&tipEl.isConnected)showTip(tipEl);else tip.hidden=true;}
+const tipAt=el=>el&&el.closest?el.closest("#rail [data-node],#rail [data-kind],#pipe [data-item]"):null;
 document.addEventListener("mouseover",e=>{const el=tipAt(e.target);if(el)showTip(el);else if(!tip.hidden&&!tipAt(document.activeElement))tip.hidden=true;});
 document.addEventListener("focusin",e=>{const el=tipAt(e.target);if(el)showTip(el);else tip.hidden=true;});
 document.addEventListener("focusout",()=>{tip.hidden=true;});
@@ -551,15 +589,17 @@ function paintCards(){
   ];
   /* a repeated id gets a suffix so every row keeps a key of its own */
   const seen={};rows.forEach(r=>{const n=seen[r.key]=(seen[r.key]||0)+1;if(n>1)r.key+="#"+n;});
-  const list=$("#wList"),have=new Map([...list.children].map(n=>[n.dataset.k,n]));
+  /* gone rows leave first, so a kept row is moved only when it is really out of order (moving a focused input blurs it) */
+  const list=$("#wList"),want=new Set(rows.map(r=>r.key));
+  [...list.children].forEach(n=>{if(!want.has(n.dataset.k))n.remove();});
+  const have=new Map([...list.children].map(n=>[n.dataset.k,n]));
   rows.forEach((r,i)=>{
-    let n=have.get(r.key);have.delete(r.key);
+    let n=have.get(r.key);
     if(!n){n=document.createElement("div");n.dataset.k=r.key;n.innerHTML=`<div class="qt"></div>${r.c}`;}
     n.className=r.cls;
     if(n.firstChild.dataset.h!==r.h){n.firstChild.innerHTML=r.h;n.firstChild.dataset.h=r.h;}
     if(list.children[i]!==n)list.insertBefore(n,list.children[i]||null);
   });
-  have.forEach(n=>n.remove());
   list.querySelectorAll("[data-dn]").forEach(x=>x.placeholder=L("note"));
   list.querySelectorAll("[data-qa]").forEach(x=>x.placeholder=L("yourAnswer"));
   list.querySelectorAll("[data-dv]").forEach(x=>x.textContent=L(x.dataset.dv));
@@ -585,7 +625,7 @@ $("#cRunX").addEventListener("click",()=>{const r=DATA.run;if(!r)return;dismissM
 
 /* the detail drawer: one at a time; it re-renders its body on every update and closes when its subject is gone */
 let drawer=null,drawerOpener=null,drawerBack=null;
-const FKEYS=["data-id","data-node","data-item","data-p","data-f"];
+const FKEYS=["data-id","data-node","data-kind","data-item","data-p","data-f","data-dn","data-qa"];
 const keyOf=el=>{if(!el||!el.closest)return null;for(const n of FKEYS){const c=el.closest("["+n+"]");if(c)return [n,c.getAttribute(n)];}return el.id?["id",el.id]:null;};
 const findKey=fk=>fk?[...document.querySelectorAll("["+fk[0]+"]")].find(x=>x.getAttribute(fk[0])===fk[1])||null:null;
 const fmtSec=iso=>{const d=new Date(iso);return iso&&!isNaN(d)?d.toTimeString().slice(0,8):"—";};
@@ -674,7 +714,7 @@ $("#phList").addEventListener("keydown",e=>{const bs=[...$("#phList").querySelec
   if(e.key==="Escape"){e.preventDefault();phOpen(false);$("#phBtn").focus();return;}
   const j={ArrowDown:i+1,ArrowUp:i-1,Home:0,End:bs.length-1}[e.key];if(j!=null&&bs.length){e.preventDefault();bs[(j+bs.length)%bs.length].focus();}});
 document.addEventListener("click",e=>{if(!$("#phList").hidden&&!e.target.closest(".phsw"))phOpen(false);});
-$("#rail").addEventListener("click",e=>{const b=e.target.closest("[data-node]");if(!b)return;const x=b.dataset.node;if(x==="plan"||x==="review")openDrawer(x);else openDrawer("task",x);});
+$("#rail").addEventListener("click",e=>{const b=e.target.closest("[data-node],[data-kind]");if(!b)return;if(b.dataset.kind)openDrawer(b.dataset.kind);else openDrawer("task",b.dataset.node);});
 $("#pipe").addEventListener("click",e=>{const b=e.target.closest("[data-item]");if(b)openDrawer("item",b.dataset.item);});
 $("#filters").addEventListener("click",e=>{const b=e.target.closest("[data-f]");if(b){filter=b.dataset.f;render();}});
 /* a row opens its task drawer; render() rebuilds the row, so on close the drawer finds it again by data-id */
@@ -702,9 +742,9 @@ if(LIVE){
     const a=e.target.closest("[data-act]");
     if(a){const b={};if(a.dataset.act!=="stop"){const n=parseInt($("#ctlBudget").value,10);if(n>0)b.budget=n;if($("#ctlPush").checked)b.allowPush=true;}send(a.dataset.act,b);return;}
     const q=e.target.closest("[data-qsend]");
-    if(q){const i=document.querySelector(`[data-qa="${q.dataset.qsend}"]`);const text=i?i.value.trim():"";if(text)send("answer",{q:q.dataset.qsend,text});return;}
+    if(q){const i=q.parentElement.querySelector("[data-qa]");const text=i?i.value.trim():"";if(text)send("answer",{q:q.dataset.qsend,text});return;}
     const d=e.target.closest("[data-dv]");
-    if(d){const i=document.querySelector(`[data-dn="${d.dataset.d}"]`);const note=i?i.value.trim():"";send("decision",{id:d.dataset.d,verdict:d.dataset.dv,...(note?{note}:{})});}
+    if(d){const i=d.parentElement.querySelector("[data-dn]");const note=i?i.value.trim():"";send("decision",{id:d.dataset.d,verdict:d.dataset.dv,...(note?{note}:{})});}
   });
   const es=new EventSource("events");
   const stamp=()=>{lastAt=new Date().toTimeString().slice(0,8);};
@@ -715,7 +755,7 @@ if(LIVE){
     if(e.data===lastRaw)return; /* unchanged: no re-render, so focus and the live region stay put */
     let d;try{d=JSON.parse(e.data);}catch{return;}
     lastRaw=e.data;
-    const y=scrollY,ae=document.activeElement,fk=ae&&ae.closest?["data-id","data-f","data-p","data-node","data-item"].map(n=>{const c=ae.closest("["+n+"]");return c&&[n,c.getAttribute(n)];}).find(Boolean):null;
+    const y=scrollY,ae=document.activeElement,fk=ae&&ae.closest?["data-id","data-f","data-p","data-node","data-kind","data-item","data-dn","data-qa"].map(n=>{const c=ae.closest("["+n+"]");return c&&[n,c.getAttribute(n)];}).find(Boolean):null;
     DATA=d;led=d.ledger;
     /* the selection follows the current phase until the owner picks one */
     if(phasePicked&&!phase())phasePicked=false;
@@ -725,7 +765,7 @@ if(LIVE){
     if(fk){const n=[...document.querySelectorAll("["+fk[0]+"]")].find(x=>x.getAttribute(fk[0])===fk[1]);n&&n.focus({preventScroll:true});}
   });
   es.addEventListener("failed",e=>{$("#failBanner").textContent=e.data;$("#failBanner").hidden=false;});
-  setInterval(paintPipe,3e4);
+  setInterval(()=>{paintPipe();refreshTip();},3e4);
 }
 }
 </script>

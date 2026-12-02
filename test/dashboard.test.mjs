@@ -322,13 +322,18 @@ test("money format", () => {
   assert.equal(fmtUsd(999.99), "$999.99");
 });
 
-test("template: headline and total row carry cost with the unpriced marker; empty ledger shows a dash; note wording", () => {
+test("template: cost figures carry the unpriced marker; empty ledger shows a dash; note wording", () => {
   const t = TPL();
-  assert.match(t, /led\.total\?fmtUsd\(cost\.total\)\+\(unp\.tokens>0\?[^\n]*\+\?[^\n]*:""\):"—"/, "headline: dash when empty, +? when unpriced");
-  assert.match(t, /total<\/span><b>\$\{k\(led\.total\)\}\$\{cost\?" · "\+fmtUsd\(cost\.total\)\+\(unp\.tokens>0\?[^\n]*\+\?/, "total row: cost with +?");
-  assert.match(t, /cache read<\/span><b>\$\{k\(led\.cacheRead\)\}<\/b>/, "cache read row stays token-only");
+  assert.match(t, /unpricedTokens>0\?[^\n]*\+\?/, "rows mark unpriced tokens with +?");
+  assert.match(t, /led\.total\?[^\n]*fmtUsd\(cost\.total\)[^\n]*:"—"/, "total: dash when the ledger is empty");
+  assert.match(t, /k\(led\.cacheRead\)/, "cache read stays token-only");
   assert.match(t, /unp\.records===1\?"record":"records"\} unpriced \(unknown model or no usage breakdown: /);
   assert.match(t, /bản ghi chưa có giá \(model chưa có giá hoặc không có chi tiết usage: /);
+});
+test("template: sections are closed by default and keep their state across updates", () => {
+  const t = TPL();
+  for (const id of ["sTok", "sTasks", "sSess", "sDec", "sBack"]) assert.match(t, new RegExp(`<details id="${id}"(?![^>]*\bopen\b)`));
+  assert.doesNotMatch(t, /\.open\s*=\s*(false|true)/, "an update never toggles a section");
 });
 
 test("page without cost data does not throw", () => {
@@ -463,4 +468,25 @@ test("template: drawer is a labelled dialog that closes on Escape and returns fo
 });
 test("template: run result card dismissal is per run id in localStorage", () => {
   assert.match(TPL(), /localStorage\.(get|set)Item\("df-dismiss-run"/);
+});
+test("template: gone waiting rows leave before kept rows are reordered, so a focused input is never moved", () => {
+  const f = TPL().match(/function paintCards\([\s\S]*?\n}/)[0];
+  const rm = f.indexOf(".remove()"), ins = f.indexOf("insertBefore");
+  assert.ok(rm >= 0 && ins > rm, "remove() runs before insertBefore");
+  assert.match(TPL(), /\["data-id"[^\]]*"data-dn","data-qa"\]\.map\(/, "the live update restores focus to a note or answer field");
+  assert.doesNotMatch(TPL(), /querySelector\(`\[data-(qa|dn)="\$\{/, "an id never goes into a selector");
+});
+test("template: the card row class styles only the card row; the task table has a class of its own", () => {
+  assert.equal((TPL().match(/class="[^"]*\bcards\b/g) ?? []).length, 1);
+});
+test("template: Plan and Phase review are rail node kinds, so a task named plan or review stays a task", () => {
+  const t = TPL();
+  assert.match(t, /data-kind="\$\{x\.kd\}"/);
+  assert.match(t, /b\.dataset\.kind\)openDrawer\(b\.dataset\.kind\)/);
+});
+test("template: a shown tooltip is refilled after each update and each tick; static next mode has a command to copy", () => {
+  const t = TPL();
+  assert.match(t, /refreshTip\(\);\n}/, "render() ends by refilling the tooltip");
+  assert.match(t, /setInterval\(\(\)=>\{paintPipe\(\);refreshTip\(\);\},3e4\)/);
+  assert.match(t, /id="nextCmd"[^\n]*data-copy="c3"/);
 });

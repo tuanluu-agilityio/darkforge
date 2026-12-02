@@ -100,21 +100,26 @@ export function scenario(root, name, now = new Date()) {
     return;
   }
   const base = { id: "r1", status: "running", mode: "phase", pid: process.pid, heartbeat: now.toISOString(), startedAt: new Date(t - 18 * MIN).toISOString(), skipped: [], autoDecisions: [] };
-  const cur = (step, extra = {}) => ({ task: "T32", step, round: 0, model: "opus", agent: "reviewer", ...extra });
+  // Engine-shaped (run.mjs doTask): current.model is the implementer's model, current.agent appears only from a fix round on,
+  // and current is null between tasks and while a follow-up package is written. State is what task begin and the ledger write.
+  const cur = (step, extra = {}) => ({ task: "T32", step, round: 0, model: IMPL.model, ...extra });
   if (name === "run-review2" || name === "run-stalled") {
+    writeState(root, { task: "T32", phase: "review", round: 2, implementer: IMPL, reviewer: REV }, now);
     const end = name === "run-stalled" ? t - 30 * MIN : t;
     const ev = runEvents("T32", [["implement", 3], ["review", 2], ["fix", 2], ["review", 2], ["fix", 2], ["review", 45]], end);
-    writeRun(root, { ...base, current: cur("review", { round: 2 }) }, ev);
+    writeRun(root, { ...base, current: cur("review", { round: 2, agent: IMPL.agent }) }, ev);
   } else if (name === "run-decide") {
+    writeState(root, { task: "T32", phase: "implement", round: 0, implementer: IMPL, reviewer: REV }, now);
     writeRun(
       root,
-      { ...base, current: cur("decide", { model: "sonnet", agent: "builder" }), autoDecisions: [{ id: "D-007", task: "T32", choice: "use SSE", state: "pending" }] },
+      { ...base, current: cur("decide", { question: "which transport for live updates" }), autoDecisions: [{ id: "D-007", task: "T32", choice: "use SSE", state: "pending" }] },
       runEvents("T32", [["implement", 3], ["decide", 2]], t),
     );
   } else if (name === "run-package") {
+    writeState(root, { task: null, phase: null, lastTask: "T31", implementer: IMPL, reviewer: REV }, now);
     const ev = runEvents("T31", [["implement", 3], ["finish", 2]], t - 20_000);
     ev.push({ at: new Date(t).toISOString(), task: null, step: "package", role: "builder", kind: "tool", tool: "Write", target: "docs/tasks/012-x.md", ok: null, firstLine: null });
-    writeRun(root, { ...base, current: cur("finish", { task: "T31", model: "sonnet", agent: "builder" }), followUps: [{ id: "D-007", task: "T32", note: "n", text: "t" }] }, ev);
+    writeRun(root, { ...base, current: null, followUps: [{ id: "D-007", task: "T32", note: "n", text: "t" }] }, ev);
   } else {
     writeRun(
       root,

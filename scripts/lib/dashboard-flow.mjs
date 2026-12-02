@@ -16,7 +16,8 @@ export function flowModel(d = {}) {
   const state = obj(d?.state) ?? {};
   const run = obj(d?.run);
   const nextTask = obj(d?.nextTask);
-  const timeline = obj(d?.timeline) ?? {};
+  // Each task's last implement/review/fix phase over all its ledger records (orchestrator records skipped).
+  const lastPhase = obj(d?.lastPhase) ?? {};
   const cur = obj(run?.current) ?? {};
   const steps = obj(cur.steps) ?? {};
 
@@ -24,7 +25,8 @@ export function flowModel(d = {}) {
   let mode, task, s = null, mainSession = false;
   if (running) {
     task = str(cur.task);
-    if (run.lastStep === "package") mode = "package";
+    // A follow-up package is being written only while one is still pending; after it the run is choosing its next task.
+    if (run.lastStep === "package" && str(run.followUp)) mode = "package";
     else {
       mode = "run";
       s = str(cur.step);
@@ -52,8 +54,7 @@ export function flowModel(d = {}) {
   let flowInto = null;
   let doneUpTo = -1;
   if (mainSession) {
-    const rows = Array.isArray(timeline[task]) ? timeline[task] : [];
-    const last = [...rows].reverse().map((r) => obj(r)?.phase).find((p) => p === "implement" || p === "review" || p === "fix");
+    const last = Object.hasOwn(lastPhase, task) ? str(lastPhase[task]) : null;
     if (!last) flowInto = "implement";
     else if (last === "review") {
       flowInto = "finish";
@@ -65,26 +66,29 @@ export function flowModel(d = {}) {
   }
   if (mode === "package") doneUpTo = 2;
 
-  const roleOf = (k) => (k === "implement" || k === "fix" ? who(state.implementer) : k === "review" || k === "decide" ? who(state.reviewer) : null);
+  // The engine writes only the implementer's model into current.model (and current.agent from a fix round on), so in run
+  // mode current speaks for implement and fix only; review and decide are always the reviewer task begin wrote to state.
+  const impl = who(state.implementer);
+  const runImpl = { agent: str(cur.agent) ?? impl?.agent ?? null, model: str(cur.model) ?? impl?.model ?? null };
+  const roleOf = (k) =>
+    k === "implement" || k === "fix" ? (mode === "run" && (runImpl.agent || runImpl.model) ? runImpl : impl) : k === "review" || k === "decide" ? who(state.reviewer) : null;
   const items = MAIN.map((key, i) => {
     let st = "upcoming";
     if (pos !== null) st = i < pos ? "done" : i === pos ? "current" : "upcoming";
     else if (i <= doneUpTo) st = "done";
     let at = stepAt(key);
     if (mode === "manual" && st === "current") at = str(state.since);
-    let w = roleOf(key);
-    if (mode === "run" && focus === key) w = { agent: str(cur.agent), model: str(cur.model) };
-    return { key, state: st, at, who: w };
+    return { key, state: st, at, who: roleOf(key) };
   });
 
   let decide = null;
   let fix = null;
   if (mode === "run") {
-    const detour = (k) => (stepCount(k) > 0 ? { state: focus === k ? "current" : "done", count: stepCount(k), at: stepAt(k) } : null);
+    const detour = (k) => (stepCount(k) > 0 ? { state: focus === k ? "current" : "done", count: stepCount(k), at: stepAt(k), who: roleOf(k) } : null);
     decide = detour("decide");
     fix = detour("fix");
   } else if (mode === "manual" && int(state.round) > 0) {
-    fix = { state: focus === "fix" ? "current" : "done", count: state.round, at: focus === "fix" ? str(state.since) : null };
+    fix = { state: focus === "fix" ? "current" : "done", count: state.round, at: focus === "fix" ? str(state.since) : null, who: roleOf("fix") };
   }
 
   const round = mode === "run" ? int(cur.round) : mode === "manual" ? int(state.round) : 0;

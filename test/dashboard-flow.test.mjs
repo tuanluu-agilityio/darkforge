@@ -122,3 +122,106 @@ test("flowModel survives odd input", () => {
   assert.equal(flowModel({ run: { status: "running", current: { task: "X", step: "weird" } } }).focus, null);
   assert.equal(flowModel({ state: { task: "X", phase: "nope" } }).focus, null);
 });
+
+// Engine-shaped input: run.mjs writes only the implementer's model into current.model, current.agent only from a fix
+// round on, and current is null while a follow-up package is written; task begin writes state implementer and reviewer.
+const IMPL = { agent: "builder", model: "sonnet" };
+const REV = { agent: "reviewer", model: "opus" };
+const AT = "2026-12-02T10:00:00.000Z";
+const engine = (current, { lastStep = current?.step ?? null, followUp = null, phase = "implement", task = "T1" } = {}) =>
+  flowModel({
+    state: { task, phase, round: current?.round ?? 0, implementer: IMPL, reviewer: REV },
+    run: { status: "running", lastStep, followUp, current },
+  });
+const stepsOf = (...ks) => Object.fromEntries(ks.map((k) => [k, { at: AT, count: 1 }]));
+
+test("engine-shaped run: implement shows the implementer", () => {
+  const f = engine({ task: "T1", step: "implement", round: 0, model: "sonnet", agent: null, steps: stepsOf("implement") });
+  assert.deepEqual(f.items[0].who, IMPL);
+  assert.deepEqual(f.items[1].who, REV);
+});
+
+test("engine-shaped run: an escalated implement shows current model and agent", () => {
+  const f = engine({ task: "T1", step: "implement", round: 1, model: "opus", agent: "specialist", steps: stepsOf("implement", "review", "fix") });
+  assert.deepEqual(f.items[0].who, { agent: "specialist", model: "opus" });
+});
+
+test("engine-shaped run: decide shows the reviewer, never the implementer's model", () => {
+  const f = engine({ task: "T1", step: "decide", round: 0, model: "sonnet", question: "q", steps: stepsOf("implement", "decide") });
+  assert.equal(f.focus, "decide");
+  assert.deepEqual(f.decide.who, REV);
+  assert.deepEqual(f.items[1].who, REV);
+  assert.deepEqual(f.items[0].who, IMPL);
+});
+
+test("engine-shaped run: review shows the reviewer, never the implementer's model", () => {
+  const f = engine({ task: "T1", step: "review", round: 0, model: "sonnet", steps: stepsOf("implement", "review") }, { phase: "review" });
+  assert.equal(f.focus, "review");
+  assert.deepEqual(f.items[1].who, REV);
+  assert.deepEqual(f.items[0].who, IMPL);
+});
+
+test("engine-shaped run: fix shows current model and agent, review stays the reviewer", () => {
+  const f = engine({ task: "T1", step: "fix", round: 1, model: "opus", agent: "specialist", steps: stepsOf("implement", "review", "fix") }, { phase: "fix" });
+  assert.equal(f.focus, "fix");
+  assert.deepEqual(f.fix.who, { agent: "specialist", model: "opus" });
+  assert.deepEqual(f.items[1].who, REV);
+});
+
+test("engine-shaped run: a fix without an agent in current falls back to the implementer's agent", () => {
+  const f = engine({ task: "T1", step: "fix", round: 1, model: "sonnet", steps: stepsOf("implement", "review", "fix") });
+  assert.deepEqual(f.fix.who, IMPL);
+});
+
+test("engine-shaped run: finish", () => {
+  const f = engine({ task: "T1", step: "finish", round: 1, model: "sonnet", agent: "builder", steps: stepsOf("implement", "review", "fix", "finish") });
+  assert.equal(f.focus, "finish");
+  assert.deepEqual(states(f), ["done", "done", "current"]);
+  assert.deepEqual(f.items[1].who, REV);
+  assert.equal(f.items[2].who, null);
+});
+
+test("engine-shaped run: package (current is null)", () => {
+  const f = engine(null, { lastStep: "package", followUp: "D-007", task: null, phase: null });
+  assert.equal(f.mode, "package");
+  assert.equal(f.task, null);
+  assert.equal(f.followUp, "D-007");
+});
+
+test("package mode ends once the package is written (no follow-up left)", () => {
+  const f = engine(null, { lastStep: "package", followUp: null, task: null, phase: null });
+  assert.equal(f.mode, "run");
+  assert.equal(f.task, null);
+  assert.equal(f.focus, null);
+});
+
+test("run-package scenario after the package is written: a run with no current task", (t) => {
+  const f = flowOf(t, "run-package", (root) => {
+    const file = path.join(root, ".darkforge", "run.json");
+    const r = JSON.parse(fs.readFileSync(file, "utf8"));
+    r.followUps = [];
+    fs.writeFileSync(file, JSON.stringify(r));
+  });
+  assert.equal(f.mode, "run");
+  assert.equal(f.task, null);
+});
+
+test("run-review2 scenario: review shows the reviewer although current carries the implementer's model", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "df flow "));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  applyInit(root, {});
+  scenario(root, "run-review2");
+  const d = collect(root);
+  assert.equal(d.run.current.model, "sonnet");
+  assert.deepEqual(d.flow.items[1].who, { agent: "reviewer", model: "opus" });
+  assert.deepEqual(d.flow.fix.who, { agent: "builder", model: "sonnet" });
+});
+
+test("manual-orch: 25 orchestrator records after the review still flow into finish", (t) => {
+  const f = flowOf(t, "manual-orch", (root) => {
+    const rec = (i) => JSON.stringify({ at: `2026-12-02T11:${String(i).padStart(2, "0")}:00.000Z`, task: "T32", phase: "orchestrator", kind: "orchestrator", agent: null, model: "opus", tokens: 10 });
+    fs.appendFileSync(path.join(root, ".darkforge", "ledger.jsonl"), Array.from({ length: 25 }, (_, i) => rec(i)).join("\n") + "\n");
+  });
+  assert.equal(f.flowInto, "finish");
+  assert.deepEqual(states(f), ["done", "done", "upcoming"]);
+});

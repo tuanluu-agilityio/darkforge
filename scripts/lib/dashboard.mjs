@@ -93,6 +93,7 @@ function ledgerSummary(root) {
   let cacheRead = 0;
   const sessions = new Map(); // session -> task ids, in order of first orchestrator record
   const timeline = new Map(); // task -> its last 20 records, file order
+  const lastPhase = new Map(); // task -> its last implement/review/fix phase over all records
   for (const r of recs) {
     const t = typeof r.task === "string" && r.task !== "" ? r.task : "(no task)";
     if (!byTask.has(t)) byTask.set(t, { implement: 0, review: 0, fix: 0, orchestrator: 0, total: 0, session: null });
@@ -103,6 +104,7 @@ function ledgerSummary(root) {
     byModel.set(m, (byModel.get(m) ?? 0) + r.tokens);
     if (!timeline.has(t)) timeline.set(t, []);
     timeline.get(t).push({ at: String(r.at ?? ""), phase: String(r.phase ?? ""), model: m, total: r.tokens });
+    if (r.phase === "implement" || r.phase === "review" || r.phase === "fix") lastPhase.set(t, r.phase);
     kinds[r.kind === "orchestrator" ? "orchestrator" : "subagent"] += r.tokens;
     total += r.tokens;
     if (Number.isFinite(r.usage?.cacheRead)) cacheRead += r.usage.cacheRead;
@@ -122,6 +124,7 @@ function ledgerSummary(root) {
     cacheRead,
     sessions: [...sessions].map(([id, tasks]) => ({ id: id.slice(0, 8), tasks })),
     timeline: Object.fromEntries([...timeline].map(([k, v]) => [k, v.slice(-20)])),
+    lastPhase: Object.fromEntries(lastPhase),
   };
 }
 
@@ -348,7 +351,7 @@ export function collect(root, now = new Date()) {
     backlog,
     run,
     nextTask: nextT,
-    flow: flowModel({ state: stateOut, run, nextTask: nextT, timeline: ledger.timeline }),
+    flow: flowModel({ state: stateOut, run, nextTask: nextT, lastPhase: ledger.lastPhase }),
   };
 }
 

@@ -427,6 +427,25 @@ test("collect: ledger timeline per task, last 20, file order, invalid times kept
   assert.deepEqual(tl.map((r) => r.total), Array.from({ length: 20 }, (_, i) => i + 5));
   assert.deepEqual(Object.keys(tl[0]).sort(), ["at", "model", "phase", "total"]);
 });
+const css = () => TPL().match(/<style>([\s\S]*)<\/style>/)[1];
+test("motion: every animation rule is scoped under body.anim; reduced motion turns it off; anim only when LIVE", () => {
+  const rules = css().split("}").filter((r) => /animation\s*:/.test(r) && !/@keyframes/.test(r));
+  assert.ok(rules.length > 0);
+  for (const r of rules) assert.match(r.trim(), /^(@media[^{]*\{)?\s*(body)?\.anim\b/, r);
+  assert.match(css(), /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+  assert.match(TPL(), /classList\.toggle\("anim",\s*LIVE\)/);
+});
+test("static render keeps controls out", (t) => {
+  const html = render(collect(project(t)), { live: false });
+  assert.match(html, /<div id="runCtl" hidden><\/div>/);
+});
+test("rail and pipeline render from flow, escaped", (t) => {
+  const root = project(t); // task 002 title is EVIL
+  const html = render(collect(root), { live: true });
+  assert.equal((html.match(/<\/script>/g) ?? []).length, 1);
+  assert.match(TPL(), /function paintRail\(/);
+  assert.match(TPL(), /function paintPipe\(/);
+});
 test("collect: nextTask is what the engine would run", (t) => {
   const root = fresh(t); scenario(root, "next");
   assert.deepEqual(collect(root).nextTask, { kind: "task", id: "T32" });

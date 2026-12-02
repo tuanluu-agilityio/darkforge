@@ -20,29 +20,112 @@ p{margin:0}
 .wrap{max-width:1320px;margin:0 auto;padding:0 max(3vw,16px)}
 .note{font-size:13px;color:var(--dim)}
 .src{font:12px var(--mono);color:var(--dim)}
+[hidden]{display:none!important}
 .top{border-bottom:1px solid var(--line);background:var(--s1)}
-.top .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;min-height:58px}
+.top .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;min-height:60px;padding-top:8px;padding-bottom:8px}
 .brand{display:flex;align-items:center;gap:10px;font-weight:600}
-.proj{font:13px var(--mono);color:var(--mut);border:1px solid var(--line2);border-radius:7px;padding:3px 9px}
-.gen{margin-left:auto;font-size:13px;color:var(--dim)}
-.livei{font:12px var(--mono);color:var(--ok);display:inline-flex;align-items:center;gap:6px}.livei i{width:7px;height:7px;border-radius:50%;background:var(--ok)}.livei[hidden]{display:none}.livei.down{color:var(--warn)}.livei.down i{background:var(--warn)}
+.proj{font:13px var(--mono);color:var(--mut)}
+.phsw{position:relative}
+#phBtn{display:inline-flex;align-items:center;gap:8px;max-width:min(42ch,70vw);min-height:32px;padding:0 12px;border-radius:99px;border:1px solid var(--line2);background:transparent;color:var(--ink);font:500 13px var(--sans);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#phBtn::after{content:"▾";color:var(--dim)}
+#phBtn:disabled{cursor:default;color:var(--dim)}
+.plist{position:absolute;top:calc(100% + 6px);left:0;z-index:20;display:grid;gap:2px;min-width:280px;max-width:90vw;max-height:60vh;overflow:auto;background:var(--s2);border:1px solid var(--line2);border-radius:12px;padding:6px;box-shadow:0 14px 40px rgba(0,0,0,.55)}
+.plist button{display:grid;gap:1px;text-align:left;border:0;border-radius:8px;background:transparent;color:var(--ink);font:inherit;padding:8px 10px;cursor:pointer}
+.plist button:hover,.plist button:focus-visible{background:var(--line)}
+.plist button[aria-selected=true] b{color:var(--acc)}
+.plist b{font-size:14px;font-weight:500}.plist span{font-size:12px;color:var(--mut)}
+.hsp{flex:1}
+.snap{font:12px var(--mono);color:var(--dim)}
+.livei{font:12px var(--mono);color:var(--ok);display:inline-flex;align-items:center;gap:6px}.livei i{width:7px;height:7px;border-radius:50%;background:var(--ok)}.livei.down{color:var(--warn)}.livei.down i{background:var(--warn)}
 .lang{display:flex;border:1px solid var(--line2);border-radius:8px;overflow:hidden}
-.lang button{min-height:34px;min-width:38px;border:0;background:transparent;color:var(--mut);font:500 12px var(--mono);cursor:pointer}
+.lang button{min-height:32px;min-width:38px;border:0;background:transparent;color:var(--mut);font:500 12px var(--mono);cursor:pointer}
 .lang button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
-.head{padding:26px 0 18px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:end}
-.head p{color:var(--mut);margin-top:8px;max-width:80ch;white-space:pre-line}
-.now{display:flex;flex-wrap:wrap;gap:8px}
-.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line2);border-radius:99px;padding:3px 10px;font:12px var(--mono);color:var(--mut);white-space:nowrap}
-.chip i{width:7px;height:7px;border-radius:50%;background:var(--dim)}
-.chip.run{border-color:color-mix(in srgb,var(--acc) 55%,transparent);color:var(--acc)}.chip.run i{background:var(--acc)}
-@media(max-width:760px){.head{grid-template-columns:1fr}}
-.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:12px;overflow:hidden}
-.fig{background:var(--s1);padding:14px 16px}
-.fig span{display:block;font-size:13px;color:var(--dim)}
-.fig b{display:block;font-size:26px;font-weight:600;letter-spacing:-.02em;line-height:1.2;margin-top:4px;font-variant-numeric:tabular-nums}
-.fig small{font-size:13px;color:var(--mut)}
-.meter{height:6px;border-radius:3px;background:var(--line);margin-top:8px;overflow:hidden;display:flex}
-.meter i{display:block;height:100%}
+#runCtl{position:relative}
+.ctl{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.ctl>button{min-height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--line2);background:transparent;color:var(--ink);font:500 13px var(--sans);cursor:pointer;white-space:nowrap}
+.ctl>button.pri{background:var(--acc);border-color:var(--acc);color:#1C0A00}
+.ctl>button:disabled{opacity:.4;cursor:default}
+.pop{position:absolute;right:0;top:calc(100% + 8px);z-index:20;display:grid;gap:10px;min-width:250px;background:var(--s2);border:1px solid var(--line2);border-radius:12px;padding:12px 14px;box-shadow:0 14px 40px rgba(0,0,0,.55);font-size:13px;color:var(--mut)}
+.pop label{display:grid;gap:4px}.pop label.chk{display:flex;align-items:center;gap:8px}
+.pop input[type=number]{background:var(--bg);color:var(--ink);border:1px solid var(--line2);border-radius:8px;padding:6px 8px;font:13px var(--mono)}
+.toast{position:fixed;right:20px;bottom:20px;z-index:30;max-width:min(440px,calc(100vw - 40px));background:var(--s2);border:1px solid var(--line2);border-radius:10px;padding:10px 14px;font-size:13px;color:var(--ink);box-shadow:0 14px 40px rgba(0,0,0,.55)}
+.toast:empty{opacity:0;pointer-events:none;padding:0;border:0}
+/* the flow: phase rail, quiet line, task pipeline, activity */
+.railsec{padding:36px 0 6px}
+.rail{display:flex;align-items:flex-start;overflow-x:auto;padding:8px 4px 10px;scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
+.node{flex:none;display:flex;flex-direction:column;align-items:center;gap:5px;width:96px;padding:4px 2px;border:0;border-radius:10px;background:none;color:var(--mut);font:inherit;cursor:pointer}
+.node:hover .id{color:var(--ink)}
+.node .dot{width:24px;height:24px;border-radius:50%;border:2px solid var(--line2);display:grid;place-items:center;font:700 12px/1 var(--sans);background:var(--bg);color:var(--dim)}
+.node .id{font:500 12px var(--mono);color:var(--mut);max-width:92px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.node .tl{font-size:11px;color:var(--dim);max-width:92px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.node.done .dot{background:var(--ok);border-color:var(--ok);color:#052E12}
+.node.run .dot{border-color:var(--acc);color:var(--acc);background:color-mix(in srgb,var(--acc) 14%,var(--bg))}
+.node.run .id{color:var(--acc)}
+.node.pending .dot{border-color:var(--warn);color:var(--warn)}
+.node.blocked .dot{border-color:var(--err);color:var(--err)}
+.node.next .dot{border-style:dashed;border-color:var(--acc)}
+.node .dot.stall{border-color:var(--warn);color:var(--warn);box-shadow:0 0 0 3px color-mix(in srgb,var(--warn) 25%,transparent)}
+.seg{flex:1 0 28px;height:2px;margin-top:17px;border-radius:1px;background:var(--line2)}
+.seg.ok{background:var(--ok)}
+.seg.flow{height:3px;margin-top:16px;background:repeating-linear-gradient(90deg,var(--acc) 0 8px,transparent 8px 12px);background-size:24px 3px}
+.quiet{margin:4px 0 0 4px;font:13px var(--mono);color:var(--dim)}
+.task{padding:30px 0 34px}
+.ptitle{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin-bottom:16px}
+.ptitle .up{font:12px var(--mono);color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
+.ptitle b{font:600 13px var(--mono);color:var(--acc)}
+.ptitle span{font-size:19px;font-weight:600;letter-spacing:-.01em}
+.ptitle small{font:13px var(--mono);color:var(--mut)}
+.steps{display:flex;align-items:flex-start}
+.scol{flex:1 1 0;display:grid;gap:8px;justify-items:start}
+.step{display:grid;gap:3px;width:100%;text-align:left;padding:14px 16px;border-radius:12px;border:1px solid var(--line);background:var(--s1);color:var(--ink);font:inherit;cursor:pointer}
+.step b{font-size:15px;font-weight:600}
+.step small{font:12px var(--mono);color:var(--dim);min-height:1.5em}
+.step.done{border-color:color-mix(in srgb,var(--ok) 32%,var(--line))}
+.step.done b::before{content:"✓ ";color:var(--ok)}
+.step.open{border-color:color-mix(in srgb,var(--acc) 40%,var(--line))}
+.step.current{border-color:var(--acc);background:linear-gradient(180deg,color-mix(in srgb,var(--acc) 10%,var(--s1)),var(--s1))}
+.step.current small.tm,.detour.current,.loop.current{color:var(--acc)}
+.step.stall,.detour.stall,.loop.stall,.pmsg.stall{border-color:var(--warn)!important;box-shadow:0 0 0 1px var(--warn)}
+.step.stall small.tm,.detour.stall,.loop.stall,.pmsg.stall{color:var(--warn)!important}
+.detour,.loop{border:1px solid var(--line2);border-radius:99px;background:var(--s1);color:var(--mut);font:12px var(--mono);padding:3px 10px;cursor:pointer;white-space:nowrap}
+.detour{margin-left:16px}
+.detour.done,.loop.done{border-color:color-mix(in srgb,var(--ok) 32%,var(--line2))}
+.detour.current,.loop.current{border-color:var(--acc)}
+.conn{flex:0 0 96px;position:relative;height:2px;margin-top:33px;background:var(--line2)}
+.conn.ok{background:var(--ok)}
+.conn.flow{height:3px;background:repeating-linear-gradient(90deg,var(--acc) 0 6px,transparent 6px 10px);background-size:20px 3px}
+.conn .clab{position:absolute;top:8px;left:50%;transform:translateX(-50%);font:11px var(--mono);color:var(--acc);white-space:nowrap}
+.conn .loop{position:absolute;bottom:10px;left:50%;transform:translateX(-50%)}
+.conn.c0{flex-basis:56px}
+.dimmed .step,.dimmed .conn{opacity:.45}
+.pmsg{display:block;width:100%;text-align:left;padding:16px 18px;border-radius:12px;border:1px solid var(--line);background:var(--s1);color:var(--mut);font:inherit}
+button.pmsg{cursor:pointer;color:var(--ink);border-color:var(--acc)}
+.glow{box-shadow:0 0 0 1px var(--acc),0 0 16px -4px var(--acc)}
+.activity{margin:14px 0 0 4px;font:13px var(--mono);color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tip{position:fixed;z-index:40;max-width:300px;white-space:pre-line;background:var(--s2);border:1px solid var(--line2);border-radius:10px;padding:8px 11px;font-size:12px;line-height:1.5;color:var(--mut);box-shadow:0 12px 32px rgba(0,0,0,.55);pointer-events:none}
+@keyframes glow{0%,100%{box-shadow:0 0 0 1px var(--acc),0 0 12px -4px var(--acc)}50%{box-shadow:0 0 0 1px var(--acc),0 0 26px 0 var(--acc)}}
+@keyframes dash{to{background-position:24px 0}}
+@keyframes dashv{to{background-position:0 20px}}
+@keyframes fadein{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
+body.anim .glow{animation:glow 2s ease-in-out infinite}
+body.anim .seg.flow:not(.still),body.anim .conn.flow{animation:dash .8s linear infinite}
+body.anim .fade{animation:fadein .4s ease-out}
+body.anim .step,body.anim .node .dot,body.anim .seg,body.anim .conn,body.anim .detour,body.anim .loop{transition:background-color .3s,border-color .3s,color .3s}
+@media (prefers-reduced-motion: reduce){body.anim *{animation:none!important;transition:none!important}}
+@media(max-width:760px){
+.top .wrap{gap:8px 10px}
+.hsp{display:none}
+.railsec{padding-top:22px}
+.steps{flex-direction:column;align-items:stretch}
+.scol{justify-items:stretch}
+.detour{justify-self:start}
+.conn,.conn.c0{flex:0 0 34px;width:2px;height:auto;margin:0 0 0 28px}
+.conn.flow{width:3px;background:repeating-linear-gradient(180deg,var(--acc) 0 6px,transparent 6px 10px);background-size:3px 20px}
+body.anim .conn.flow{animation-name:dashv}
+.conn .clab{top:50%;left:14px;transform:translateY(-50%)}
+.conn .loop{bottom:auto;top:50%;left:14px;transform:translateY(-50%)}
+.pop{right:auto;left:0}
+}
 .grid{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(0,1fr);gap:18px;margin:18px 0 36px}
 .col{display:grid;gap:18px;align-content:start}
 .panel{border:1px solid var(--line);border-radius:12px;background:var(--s1);overflow:hidden}
@@ -50,11 +133,6 @@ p{margin:0}
 .ph .src{margin-left:auto}
 .pb{padding:14px 16px}
 @media(max-width:1020px){.grid{grid-template-columns:1fr}}
-.phases{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px}
-.pc{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--bg);text-align:left;color:var(--ink);font:inherit;cursor:pointer}
-.pc[aria-pressed=true]{border-color:color-mix(in srgb,var(--acc) 60%,var(--line))}
-.pc b{display:block;font-weight:600;font-size:14px}
-.pc span{font-size:13px;color:var(--mut)}
 .filters{display:flex;flex-wrap:wrap;gap:6px}
 .filters button{min-height:32px;padding:0 11px;border-radius:7px;border:1px solid var(--line2);background:transparent;color:var(--mut);font:500 13px var(--sans);cursor:pointer}
 .filters button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
@@ -118,20 +196,10 @@ h2.warn{color:var(--warn)}
 .empty{font-size:14px;color:var(--dim)}
 pre.txt{margin:0;white-space:pre-wrap;font:13px/1.6 var(--sans);color:var(--mut)}
 footer{border-top:1px solid var(--line);padding:20px 0 32px;color:var(--dim);font-size:13px}
-.runp{margin-bottom:16px}
-.pipe{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
-.pipe .chip.on{border-color:var(--acc);color:var(--ink)}
-.pipe .chip.ok{color:var(--ok)}
-.act{display:grid;grid-template-columns:auto auto 1fr auto;gap:2px 10px;font:12px var(--mono);color:var(--mut);max-height:260px;overflow:auto;margin-top:8px}
-.act .bad{color:var(--err)}
-.ctl{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:10px}
-.ctl button,.qa button,.dec button{border:1px solid var(--line2);background:var(--s1);color:var(--ink);border-radius:8px;padding:5px 10px;font:13px inherit;cursor:pointer}
-.ctl button:disabled{opacity:.45;cursor:default}
-.ctl input[type=number],.qa input,.dec input{background:var(--bg);color:var(--ink);border:1px solid var(--line2);border-radius:8px;padding:5px 8px;font:13px var(--mono)}
-.ctl input[type=number]{width:120px}
+.qa button,.dec button{border:1px solid var(--line2);background:var(--s1);color:var(--ink);border-radius:8px;padding:5px 10px;font:13px inherit;cursor:pointer}
+.qa input,.dec input{background:var(--bg);color:var(--ink);border:1px solid var(--line2);border-radius:8px;padding:5px 8px;font:13px var(--mono)}
 .qa,.dec{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
 .qa input,.dec input{flex:1;min-width:140px}
-#ctlMsg{font-size:12px;color:var(--mut)}
 </style>
 </head>
 <body>
@@ -139,19 +207,21 @@ footer{border-top:1px solid var(--line);padding:20px 0 32px;color:var(--dim);fon
   <div class="wrap">
     <span class="brand"><svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="8" fill="#18181B" stroke="#3F3F46"/><path d="M8 21h16v3H8z" fill="#FAFAFA"/><path d="M11 17l5-9 5 9z" fill="#F97316"/><path d="M14 17h4v4h-4z" fill="#FAFAFA"/></svg>darkforge</span>
     <span class="proj" id="projName"></span>
-    <span class="gen" id="gen"></span>
+    <div class="phsw"><button id="phBtn" aria-haspopup="listbox" aria-expanded="false" aria-controls="phList"></button><div class="plist" id="phList" role="listbox" aria-label="Phases" hidden></div></div>
     <span class="livei" id="live" hidden><i></i><span id="liveS" role="status"></span><span id="liveT"></span></span>
+    <span class="snap" id="snap" hidden></span>
+    <span class="hsp"></span>
+    <div id="runCtl" hidden></div>
     <div class="lang" role="group" aria-label="Language"><button data-lang="en">EN</button><button data-lang="vi">VI</button></div>
   </div>
 </header>
 <main class="wrap">
   <div class="warnbox" id="failBanner" role="alert" hidden></div>
-  <section class="head"><div><h1 id="headline"></h1><p id="subline"></p></div><div class="now" id="now"></div></section>
-  <section class="figs" id="figs" aria-label="Key figures"></section>
-  <section class="panel runp" id="runPanel" hidden><div class="ph"><h2 data-t="runH"></h2><span class="src">.darkforge/run.json · .darkforge/runs/</span></div><div class="pb"><div id="runCtl" hidden></div><div id="runInfo"></div></div></section>
+  <section class="railsec" aria-label="Phase"><div class="rail" id="rail"></div><p class="quiet" id="quiet"></p></section>
+  <section class="task" aria-label="Task"><div class="ptitle" id="ptitle"><span class="up" id="pUp"></span><b id="pTask"></b><span id="pTitle"></span><small id="pMeta"></small></div><div id="pipe"></div><p class="activity" id="activity" hidden></p></section>
+  <div class="tip" id="tip" role="tooltip" hidden></div>
   <div class="grid">
     <div class="col">
-      <section class="panel"><div class="ph"><h2 data-t="phases"></h2><span class="src">docs/plans/phase-*.md · progress.md</span></div><div class="pb"><div class="phases" id="phases"></div></div></section>
       <section class="panel">
         <div class="ph"><h2 id="boardH"></h2><div class="filters" id="filters" role="group" aria-label="Filter"></div><span class="src" id="boardSrc"></span></div>
         <div style="overflow-x:auto"><table class="cards" aria-label="Tasks"><thead><tr><th data-t="thTask"></th><th data-t="thTitle"></th><th data-t="thStatus"></th><th data-t="thRisk"></th><th data-t="thModels"></th><th data-t="thDeps"></th><th class="num" data-t="thTokens"></th></tr></thead><tbody id="tasks"></tbody></table></div>
@@ -170,7 +240,7 @@ footer{border-top:1px solid var(--line);padding:20px 0 32px;color:var(--dim);fon
     </div>
   </div>
 </main>
-<footer><div class="wrap" id="foot"></div></footer>
+<footer><div class="wrap"><span id="foot"></span> <span id="gen"></span></div></footer>
 <script>
 {
 const LIVE=/*DARKFORGE_LIVE*/false;
@@ -180,7 +250,7 @@ const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const k=n=>n>=1e6?(n/1e6).toFixed(2)+"M":n>=1e3?(n/1e3).toFixed(1)+"k":String(n);
 const fmtUsd=n=>!(n>0)?"$0.00":n<0.005?"<$0.01":Math.round(n*100)>=100000?"$"+(n/1e3).toFixed(1)+"k":"$"+n.toFixed(2);
 const T={
- phases:["Phases","Các phase"],thTask:["Task","Task"],thTitle:["Title","Tên"],thStatus:["Status","Trạng thái"],thRisk:["Risk","Rủi ro"],thModels:["Implementer → reviewer","Implementer → reviewer"],thDeps:["Depends","Phụ thuộc"],thTokens:["Tokens","Token"],
+ thTask:["Task","Task"],thTitle:["Title","Tên"],thStatus:["Status","Trạng thái"],thRisk:["Risk","Rủi ro"],thModels:["Implementer → reviewer","Implementer → reviewer"],thDeps:["Depends","Phụ thuộc"],thTokens:["Tokens","Token"],
  detail:["Task detail","Chi tiết task"],next:["Next step","Bước tiếp theo"],questions:["Waiting on you","Đang chờ bạn"],ledgerH:["Tokens by task","Token theo task"],byModel:["By model","Theo model"],byKind:["Who spent them","Ai sử dụng"],
  ledgerNote:["Best effort, not a bill. Totals include cache reads, which are billed far cheaper.","Số liệu ước tính, không phải hóa đơn. Tổng có gồm cache read, vốn tính phí rẻ hơn nhiều."],
  sessH:["Tasks per session","Task theo session"],sessP:["Main-session tokens grow when one session runs several tasks: every later call re-reads the earlier ones.","Token của phiên chính tăng khi một session chạy nhiều task: mỗi lần gọi sau phải đọc lại các task trước."],
@@ -194,7 +264,7 @@ const T={
  costFig:["Estimated cost","Chi phí ước tính"],costKind:["Cost by token kind","Chi phí theo loại token"],
  kInput:["input","input"],kOutput:["output","output"],kCacheW:["cache write","cache write"],kCacheR:["cache read","cache read"],
  askedNow:["asked in Claude Code now","đang hỏi trong Claude Code"],mainSession:["main session","phiên chính"],
- runH:["Unattended run","Lần chạy tự động"],runNext:["Run next task","Chạy task tiếp theo"],runPhase:["Run phase","Chạy cả phase"],runStop:["Stop","Dừng"],budget:["Token budget","Ngân sách token"],allowPush:["allow push for this run","cho phép push trong lần chạy này"],
+ runNext:["Next task","Task tiếp theo"],runPhase:["Whole phase","Cả phase"],runStop:["Stop","Dừng"],runSet:["Run settings","Cài đặt lần chạy"],budget:["Token budget","Ngân sách token"],allowPush:["allow push for this run","cho phép push trong lần chạy này"],
  approve:["Approve","Duyệt"],reject:["Reject","Bác"],answer:["Answer","Trả lời"],note:["note for the fix","ghi chú cho việc sửa"],yourAnswer:["your answer","câu trả lời của bạn"],
 };
 let lang=DATA.ownerLanguage||"en";
@@ -203,8 +273,17 @@ const V=(en,vi)=>lang==="vi"?vi:en;
 const PH=["implement","review","fix","orchestrator"];
 const COL={implement:"var(--blue)",review:"var(--vio)",fix:"var(--warn)",orchestrator:"var(--acc)"};
 let led=DATA.ledger;
-let phaseN=DATA.current,filter="all",sel=null;
+let phaseN=DATA.current,phasePicked=false,filter="all",sel=null,cost=null;
 const phase=()=>DATA.phases.find(p=>p.n===phaseN)||null;
+const fmtTime=iso=>{const d=new Date(iso);return iso&&!isNaN(d)?d.toTimeString().slice(0,5):"—";};
+/* the static page measures elapsed time against the moment it was generated */
+const nowMs=()=>LIVE?Date.now():(Date.parse(DATA.generatedAt)||Date.now());
+const mins=at=>{const t=Date.parse(at);return isNaN(t)?null:Math.max(0,Math.floor((nowMs()-t)/6e4));};
+const minTxt=m=>m==null?"":V(`${m} min`,`${m} phút`);
+const titleOf=id=>{for(const p of DATA.phases){const t=p.tasks.find(x=>x.id===id);if(t)return t.title;}return "";};
+document.body.classList.toggle("anim",LIVE);
+/* Task 4 fills in the drawer; until then a click on the rail or the pipeline does nothing */
+function openDrawer(kind,key){}
 const tok=id=>led.byTask[id]||null;
 /* the task worth looking at first: the active one, else the first not done, else the last */
 const firstPick=()=>{const t=phase()?.tasks||[];return DATA.state.task||(t.find(x=>x.status!=="done")||t.at(-1))?.id||null;};
@@ -213,7 +292,7 @@ sel=firstPick();
 /* the cost data may be missing (older data); every cost figure below hides then */
 const own=(o,key)=>o&&Object.hasOwn(o,key)?o[key]:null;
 function render(){
-  const cost=DATA.cost;
+  cost=DATA.cost;
   document.documentElement.lang=lang;
   document.querySelectorAll("[data-t]").forEach(el=>el.innerHTML=L(el.dataset.t));
   $("#foot").innerHTML=L(LIVE?"footLive":"foot");
@@ -230,29 +309,17 @@ function render(){
   document.querySelectorAll("[data-lang]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.lang===lang));
   $("#projName").textContent=DATA.project;
   const g=new Date(DATA.generatedAt),gt=LIVE&&!isNaN(g)?(d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")} ${d.toTimeString().slice(0,5)}`)(g):DATA.generatedAt.slice(0,16).replace("T"," ")+" UTC";
-  $("#gen").textContent=`${L("gen")} ${gt}${DATA.plugin?" · darkforge "+DATA.plugin:""}`;
+  $("#gen").textContent=`· ${L("gen")} ${gt}${DATA.plugin?" · darkforge "+DATA.plugin:""}`;
   const p=phase(),tasks=p?p.tasks:[];
   const cnt=s=>tasks.filter(t=>t.status===s).length;
   const done=cnt("done"),n=tasks.length;
-  const cur=DATA.state.task;
-  $("#headline").textContent=!p?V("No phase planned yet.","Chưa có phase nào được lập kế hoạch."):V(`Phase ${p.n}: ${done} of ${n} tasks done${cur?`; task ${cur} in progress`:""}.`,`Phase ${p.n}: xong ${done}/${n} task${cur?`; task ${cur} đang chạy`:""}.`);
-  $("#subline").textContent=DATA.where||"";
-  renderNow();
-  renderRun();
+  paintHead();
+  /* one quiet line under the rail: what the old figures row said that still matters */
+  $("#quiet").innerHTML=p?[`${done}/${n} ${V("tasks","task")}`,`${k(led.total)} ${V("tokens","token")}`,...(cost&&led.total?[`≈${led.total?fmtUsd(cost.total)+(unp.tokens>0?` <span title="${V(k(unp.tokens)+" tokens not priced",k(unp.tokens)+" token chưa có giá")}">+?</span>`:""):"—"}`]:[])].join(" · "):"";
+  paintRail();
+  paintPipe();
   const wq=DATA.state.waiting?DATA.state.waiting.questions:[];
-  const seg=(c,v)=>n?`<i style="width:${(v/n*100).toFixed(1)}%;background:${c}"></i>`:"";
-  const orchShare=led.total?Math.round(led.kinds.orchestrator/led.total*100):0;
-  const cacheShare=led.total?Math.round(led.cacheRead/led.total*100):0;
   const multi=led.sessions.filter(s=>s.tasks.length>1);
-  $("#figs").innerHTML=[
-   [V("Phase progress","Tiến độ phase"),n?`${done}/${n}`:"—",n?V(`${cnt("run")} running · ${cnt("blocked")} blocked`,`${cnt("run")} đang chạy · ${cnt("blocked")} bị chặn`):V("no tasks","chưa có task"),n?`<div class="meter">${seg("var(--ok)",done)}${seg("var(--acc)",cnt("run"))}${seg("var(--warn)",cnt("pending"))}${seg("var(--err)",cnt("blocked"))}</div>`:""],
-   [V("Tokens recorded","Token đã ghi"),led.total?k(led.total):"—",led.total?V(`${cacheShare}% cache reads`,`${cacheShare}% là cache read`):V("no ledger records yet","chưa có bản ghi ledger"),""],
-   ...(cost?[[L("costFig"),led.total?fmtUsd(cost.total)+(unp.tokens>0?` <span title="${V(k(unp.tokens)+" tokens not priced",k(unp.tokens)+" token chưa có giá")}">+?</span>`:""):"—",V("API list prices, "+cost.asOf,"giá API niêm yết, "+cost.asOf),""]]:[]),
-   [V("Main-session share","Phần của phiên chính"),led.total?orchShare+"%":"—",V("orchestrator vs all tokens","orchestrator trên tổng token"),""],
-   [V("Waiting on you","Đang chờ bạn"),DATA.questions.length+wq.length,V("open questions","câu hỏi mở"),""],
-   [V("Shared sessions","Session dùng chung"),multi.length,V("sessions that ran 2+ tasks","session chạy từ 2 task"),""]
-  ].map(([a,b,c,d])=>`<div class="fig"><span>${a}</span><b>${esc(b)}</b><small>${c}</small>${d}</div>`).join("");
-  $("#phases").innerHTML=DATA.phases.length?DATA.phases.map(q=>{const d=q.tasks.filter(t=>t.status==="done").length;const st=q.status==="done"?V("done · reviewed","xong · đã review"):q.status==="active"?V(`${d}/${q.tasks.length} merged`,`${d}/${q.tasks.length} đã merge`):V("planned","đã lập kế hoạch");return `<button class="pc" data-p="${q.n}" aria-pressed="${q.n===phaseN}"><b>${V("Phase","Phase")} ${q.n}: ${esc(q.title)}</b><span>${st}</span></button>`}).join(""):`<p class="empty">${V("No docs/plans/phase-*.md yet. Run /darkforge:plan-phase.","Chưa có docs/plans/phase-*.md. Chạy /darkforge:plan-phase.")}</p>`;
   $("#boardH").textContent=p?V(`Phase ${p.n} tasks`,`Task của phase ${p.n}`):V("Tasks","Task");
   $("#boardSrc").textContent=p?p.file:"";
   $("#filters").innerHTML=["all","done","run","pending","todo","blocked"].filter(f=>f==="all"||cnt(f)).map(f=>`<button data-f="${f}" aria-pressed="${f===filter}">${L(f)}${f==="all"?"":" "+cnt(f)}</button>`).join("");
@@ -272,7 +339,10 @@ function render(){
   const nx=(DATA.next||"").toLowerCase();
   $("#c2").textContent=nx.includes("phase-review")||nx.includes("phase review")?"/darkforge:phase-review":/\bplan/.test(nx)&&!/\btask\s+\w+/.test(nx)?"/darkforge:plan-phase":"/darkforge:next-task";
   $("#qH").classList.toggle("warn",!!DATA.state.waiting);
-  $("#questions").innerHTML=DATA.questions.length||wq.length?wq.map(q=>`<div class="q now"><b>${L("askedNow")}</b><p>${esc(q)}</p></div>`).join("")+DATA.questions.map(q=>`<div class="q"><b>${esc(q.id)}</b><p>${esc(q.question)}</p>${q.blocks?`<small>${V("Blocks","Chặn")}: ${esc(q.blocks)}</small>`:""}${LIVE?`<div class="qa"><input data-qa="${esc(q.id)}" placeholder="${esc(L("yourAnswer"))}" maxlength="2000"><button data-qsend="${esc(q.id)}">${L("answer")}</button></div>`:""}</div>`).join(""):`<p class="empty">${V("No open questions.","Không có câu hỏi mở.")}</p>`;
+  /* pending automatic decisions of the run (moved here from the old run panel until the cards land) */
+  const pend=(DATA.run?.autoDecisions||[]).filter(d=>d.state==="pending");
+  const decHtml=pend.map(d=>`<div class="q"><b>${esc(d.id)}</b><p>${esc(d.task)}: ${esc(d.choice)}</p>${LIVE?`<div class="dec"><input data-dn="${esc(d.id)}" placeholder="${esc(L("note"))}" maxlength="2000"><button data-dv="approve" data-d="${esc(d.id)}">${L("approve")}</button><button data-dv="reject" data-d="${esc(d.id)}">${L("reject")}</button></div>`:""}</div>`).join("");
+  $("#questions").innerHTML=DATA.questions.length||wq.length||pend.length?wq.map(q=>`<div class="q now"><b>${L("askedNow")}</b><p>${esc(q)}</p></div>`).join("")+decHtml+DATA.questions.map(q=>`<div class="q"><b>${esc(q.id)}</b><p>${esc(q.question)}</p>${q.blocks?`<small>${V("Blocks","Chặn")}: ${esc(q.blocks)}</small>`:""}${LIVE?`<div class="qa"><input data-qa="${esc(q.id)}" placeholder="${esc(L("yourAnswer"))}" maxlength="2000"><button data-qsend="${esc(q.id)}">${L("answer")}</button></div>`:""}</div>`).join(""):`<p class="empty">${V("No open questions.","Không có câu hỏi mở.")}</p>`;
   $("#legend").innerHTML=PH.map(x=>`<span><i style="background:${COL[x]}"></i>${x}</span>`).join("");
   const entries=Object.entries(led.byTask);
   const mx=Math.max(1,...entries.map(([,v])=>v.total));
@@ -287,41 +357,160 @@ function render(){
   $("#decisions").innerHTML=DATA.decisions.length?DATA.decisions.map(d=>`<li><code>${esc(d.id)}</code><span>${esc(d.text)}${d.date?` <span class="note">· ${esc(d.date)}</span>`:""}</span></li>`).join(""):`<li class="empty">${V("No decisions recorded.","Chưa có quyết định nào.")}</li>`;
   $("#backlog").innerHTML=DATA.backlog.length?DATA.backlog.map(b=>`<li><span style="color:var(--dim)">·</span><span>${esc(b)}</span></li>`).join(""):`<li class="empty">${V("Backlog is empty.","Backlog trống.")}</li>`;
 }
-/* the unattended run: state, pipeline, activity, decisions, skipped, summary; controls only on the live page */
-const STEPS=["begin","implement","decide","review","fix","finish"];
-function renderRun(){
-  const r=DATA.run,panel=$("#runPanel");
-  panel.hidden=!LIVE&&!r;
-  if(panel.hidden)return;
-  const running=!!r&&(r.status==="running"||r.status==="stopping");
-  const ctl=$("#runCtl");ctl.hidden=!LIVE;
-  if(LIVE&&!ctl.dataset.built){
-    ctl.dataset.built="1";
-    ctl.innerHTML=`<div class="ctl"><button data-act="run-next">${L("runNext")}</button><button data-act="run-phase">${L("runPhase")}</button><button data-act="stop">${L("runStop")}</button><label>${L("budget")} <input type="number" id="ctlBudget" min="1" step="1000" placeholder="0 = none"></label><label><input type="checkbox" id="ctlPush"> ${L("allowPush")}</label><span id="ctlMsg" role="status"></span></div>`;
+/* header: phase switcher, snapshot label, run controls (live only) */
+const running=()=>{const r=DATA.run;return !!r&&(r.status==="running"||r.status==="stopping");};
+function paintHead(){
+  const p=phase(),pb=$("#phBtn");
+  pb.textContent=p?`${V("Phase","Phase")} ${p.n}: ${p.title}`:V("No phase yet","Chưa có phase");
+  pb.disabled=!DATA.phases.length;
+  if(!$("#phList").hidden)paintPhList();
+  $("#snap").hidden=LIVE;
+  $("#snap").textContent=V("Snapshot ","Ảnh chụp ")+fmtTime(DATA.generatedAt);
+  const ctl=$("#runCtl");if(!LIVE||!ctl.firstChild)return;
+  const on=running();
+  ctl.querySelectorAll("[data-act]").forEach(b=>b.disabled=b.dataset.act==="stop"?!on:on);
+  ctl.querySelector('[data-act="run-next"]').classList.toggle("pri",["next","idle"].includes((DATA.flow||{}).mode));
+  $("#ctlGear").setAttribute("aria-label",L("runSet"));$("#ctlGear").title=L("runSet");$("#ctlSet").setAttribute("aria-label",L("runSet"));
+}
+let phHtml="";
+function paintPhList(){
+  const h=DATA.phases.map(q=>{const d=q.tasks.filter(t=>t.status==="done").length;const st=q.status==="done"?V("done · reviewed","xong · đã review"):q.status==="active"?V(`${d}/${q.tasks.length} merged`,`${d}/${q.tasks.length} đã merge`):V("planned","đã lập kế hoạch");return `<button role="option" data-p="${esc(q.n)}" aria-selected="${q.n===phaseN}"><b>${V("Phase","Phase")} ${esc(q.n)}: ${esc(q.title)}</b><span>${st}</span></button>`;}).join("");
+  if(h===phHtml)return;
+  const f=document.activeElement&&document.activeElement.closest?document.activeElement.closest("#phList [data-p]"):null,fp=f&&f.dataset.p;
+  $("#phList").innerHTML=phHtml=h;
+  if(fp){const n=$("#phList").querySelector(`[data-p="${fp}"]`);n&&n.focus({preventScroll:true});}
+}
+function phOpen(o){
+  $("#phList").hidden=!o;$("#phBtn").setAttribute("aria-expanded",String(o));
+  if(o){phHtml="";paintPhList();const b=$("#phList [aria-selected=true]")||$("#phList button");b&&b.focus();}
+}
+if(LIVE)$("#runCtl").innerHTML=`<div class="ctl"><button data-act="run-next">▶ <span data-t="runNext"></span></button><button data-act="run-phase">▶▶ <span data-t="runPhase"></span></button><button data-act="stop">■ <span data-t="runStop"></span></button><button id="ctlGear" aria-haspopup="dialog" aria-expanded="false" aria-controls="ctlSet">⚙</button></div><div class="pop" id="ctlSet" role="dialog" hidden><label><span data-t="budget"></span><input type="number" id="ctlBudget" min="1" step="1000" placeholder="0 = none"></label><label class="chk"><input type="checkbox" id="ctlPush"><span data-t="allowPush"></span></label></div><div class="toast" id="ctlMsg" role="status"></div>`;
+$("#runCtl").hidden=!LIVE;
+
+/* the phase rail: Plan, each task, Phase review. Built once per phase and task list; later updates only touch classes and text */
+let railKey="",railRun;
+const RS={done:"✓",run:"●",pending:"…",blocked:"!",todo:""};
+const railRunning=()=>{const f=DATA.flow||{};return f.mode==="run"||f.mode==="manual"?f.task:null;};
+function nodeStatus(x){
+  const p=phase(),tasks=p?p.tasks:[];
+  if(x==="plan")return tasks.length?"done":"todo";
+  if(x==="review")return p&&p.reviewed?"done":"todo";
+  if(x===railRunning())return "run";
+  const t=tasks.find(y=>y.id===x);return t?t.status:"todo";
+}
+function paintRail(){
+  const rail=$("#rail"),p=phase(),f=DATA.flow||{};
+  if(!p){railKey="";railRun=undefined;rail.innerHTML=`<p class="empty">${V("No phase planned yet. Run /darkforge:plan-phase.","Chưa có phase nào được lập kế hoạch. Chạy /darkforge:plan-phase.")}</p>`;return;}
+  const tasks=p.tasks,keys=["plan",...tasks.map(t=>t.id),"review"],key=phaseN+"|"+keys.join("\u0001");
+  if(key!==railKey){
+    railKey=key;railRun=undefined;
+    rail.innerHTML=keys.map((x,i)=>(i?`<i class="seg"></i>`:"")+`<button class="node" data-node="${esc(x)}"><i class="dot" aria-hidden="true"></i><span class="id"></span><span class="tl"></span></button>`).join("");
   }
-  if(LIVE)ctl.querySelectorAll("[data-act]").forEach(b=>b.disabled=b.dataset.act==="stop"?!running:running);
-  if(!r){$("#runInfo").innerHTML=`<p class="empty">${V("No run yet. Start one with the buttons above, or `node <plugin>/scripts/darkforge.mjs run`.","Chưa có lần chạy nào. Bắt đầu bằng các nút ở trên, hoặc `node <plugin>/scripts/darkforge.mjs run`.")}</p>`;return;}
-  const mins=Math.floor((r.elapsedMs||0)/6e4),pct=x=>x==null?"—":Math.round(x*100)+"%";
-  const cur=r.current,step=cur?.step;
-  const head=[`run ${r.id}`,r.status+(r.reason?" · "+r.reason:""),V(`${mins} min`,`${mins} phút`),`${k(r.spent||0)}${r.budget?" / "+k(r.budget):""} tok`,r.quota?V(`quota 5h ${pct(r.quota.fiveHour)} · 7d ${pct(r.quota.sevenDay)}`,`hạn mức 5h ${pct(r.quota.fiveHour)} · 7 ngày ${pct(r.quota.sevenDay)}`):"",r.localMode?V("local mode (no push)","chế độ cục bộ (không push)"):""].filter(Boolean);
-  const pipe=cur?`<div class="pipe">${STEPS.map(s=>`<span class="chip${s===step?" on":STEPS.indexOf(s)<STEPS.indexOf(step)?" ok":""}"><i></i>${esc(s)}</span>`).join("")}${cur.round?`<span class="chip">${V("fix round ","vòng sửa ")}${esc(cur.round)}</span>`:""}${cur.model?`<span class="chip">${esc(cur.model)}</span>`:""}</div>`:"";
-  const act=r.activity.length?`<div class="act">${r.activity.map(e=>{const t=new Date(e.at);const hh=isNaN(t)?"":t.toTimeString().slice(0,8);const what=e.kind==="tool"?esc(e.tool):e.kind==="result"?(e.ok?"ok":"failed"):"end";return `<span>${hh}</span><span>${esc(e.role||"")}</span><span>${e.kind==="tool"?what+" "+esc(e.target||""):e.kind==="status"?esc(e.firstLine||""):""}</span><span class="${e.kind==="result"&&!e.ok?"bad":""}">${e.kind==="tool"?"":what}</span>`}).join("")}</div>`:"";
-  const decs=r.autoDecisions.length?`<h3 style="font-size:13px;margin-top:12px">${V("Automatic decisions","Quyết định tự động")}</h3>${r.autoDecisions.map(d=>`<div class="dec"><code>${esc(d.id)}</code> <span>${esc(d.task)}: ${esc(d.choice)} (${esc(d.state)})</span>${LIVE&&d.state==="pending"?`<input data-dn="${esc(d.id)}" placeholder="${esc(L("note"))}" maxlength="2000"><button data-dv="approve" data-d="${esc(d.id)}">${L("approve")}</button><button data-dv="reject" data-d="${esc(d.id)}">${L("reject")}</button>`:""}</div>`).join("")}`:"";
-  const skipped=r.skipped.length?`<h3 style="font-size:13px;margin-top:12px">${V("Skipped","Bỏ qua")}</h3><ul class="list">${r.skipped.map(x=>`<li><code>${esc(x.task)}</code><span>${esc(x.reason)}${x.q?" · "+esc(x.q):""}</span></li>`).join("")}</ul>`:"";
-  const stall=r.stalled?`<div class="warnbox">${V("No activity for a while: the agent may be stuck or thinking. Stop the run if it does not move.","Một lúc lâu không có hoạt động: agent có thể đang kẹt hoặc đang suy nghĩ. Hãy dừng nếu nó không tiếp tục.")}</div>`:"";
-  const sum=r.summary?`<pre class="txt" style="margin-top:12px;max-height:320px;overflow:auto">${esc(r.summary)}</pre>`:"";
-  $("#runInfo").innerHTML=`<div class="now">${head.map(h=>`<span class="chip"><i></i>${esc(h)}</span>`).join("")}</div>${stall}${pipe}${act}${decs}${skipped}${sum}`;
+  const nodes=rail.querySelectorAll(".node"),segs=rail.querySelectorAll(".seg");
+  const run=railRunning(),target=run||(f.mode==="next"?f.task:null),still=f.mode==="next";
+  keys.forEach((x,i)=>{
+    const b=nodes[i],s=nodeStatus(x),t=tasks.find(y=>y.id===x);
+    b.className="node "+s+(still&&x===target?" next":"");
+    const dot=b.children[0];dot.className="dot"+(s==="run"&&x===run?(f.stalled?" stall":" glow"):"");dot.textContent=RS[s]??"";
+    const name=x==="plan"?V("Plan","Kế hoạch"):x==="review"?V("Phase review","Review phase"):x;
+    b.children[1].textContent=name;b.children[2].textContent=t?t.title:"";
+    b.setAttribute("aria-label",`${name}${t?" "+t.title:""}: ${L(s)}`);
+    if(s==="run")b.setAttribute("aria-current","step");else b.removeAttribute("aria-current");
+    if(i){const ps=nodeStatus(keys[i-1]);segs[i-1].className="seg"+(x===target?" flow"+(still?" still":""):ps==="done"&&s==="done"?" ok":"");}
+  });
+  if(target!==railRun){railRun=target;const n=nodes[keys.indexOf(target)];n&&n.scrollIntoView({block:"nearest",inline:"center"});}
 }
-/* the "now" chips: task, phase, who is working, since when, fix round */
-function renderNow(){
-  const st=DATA.state,cur=st.task,chip=(t,c)=>`<span class="chip${c?" "+c:""}"><i></i>${esc(t)}</span>`;
-  if(!cur){$("#now").innerHTML=chip(V("no active task","không có task đang chạy"));return;}
-  const r=st.phase==="review"?st.reviewer:st.phase==="implement"||st.phase==="fix"?st.implementer:null;
-  const who=st.phase==="orchestrator"?L("mainSession"):r?[r.agent,r.model].filter(Boolean).join(" "):"";
-  const t=st.since?new Date(st.since):null,ok=t&&!isNaN(t);
-  const since=ok?V("since ","từ ")+t.toTimeString().slice(0,5)+" ("+Math.max(0,Math.floor((Date.now()-t)/6e4))+V(" min)"," phút)"):"";
-  $("#now").innerHTML=chip("task "+cur,"run")+chip("phase: "+(st.phase||"-"))+(who?chip(who):"")+(since?chip(since):"")+(st.round>0?chip(V("fix round ","vòng sửa ")+st.round):"");
+
+/* the task pipeline: Implement -> Review -> Finish, with Decide and Fix detours when they happened */
+let pipeKey="";
+const STEP_NAME={implement:"Implement",decide:"Decide",review:"Review",fix:"Fix",finish:"Finish"};
+const PIPE_HTML=`<div class="steps"><div class="conn c0" data-into="implement"><span class="clab"></span></div>${["implement","review","finish"].map((x,i)=>(i?`<div class="conn" data-into="${x}">${x==="finish"?`<button class="loop" data-item="fix" hidden></button>`:""}<span class="clab"></span></div>`:"")+`<div class="scol"><button class="step" data-item="${x}"><b></b><small class="who"></small><small class="tm"></small></button>${x==="implement"?`<button class="detour" data-item="decide" hidden></button>`:""}</div>`).join("")}</div>`;
+function idleText(n){
+  if(!n)return V("Nothing is running.","Không có gì đang chạy.");
+  if(n.kind==="plan")return V("Nothing to run: plan the next phase with /darkforge:plan-phase","Không có gì để chạy: lập kế hoạch phase tiếp theo bằng /darkforge:plan-phase");
+  if(n.kind==="phase-review")return V(`Every task of phase ${n.phase} is merged. Next: /darkforge:phase-review`,`Mọi task của phase ${n.phase} đã merge. Tiếp theo: /darkforge:phase-review`);
+  if(n.kind==="waiting-merge")return V(`Waiting for merge: ${(n.ids||[]).join(", ")}`,`Đang chờ merge: ${(n.ids||[]).join(", ")}`);
+  const sk=(n.skipped||[]).join(", ");
+  return V(`No task can run now${sk?" (skipped: "+sk+")":""}.`,`Không có task nào chạy được lúc này${sk?" (bỏ qua: "+sk+")":""}.`);
 }
+const stallTxt=()=>{const m=mins(DATA.run?.current?.last?.at);return V(`no activity for ${m??"?"} min`,`không có hoạt động ${m??"?"} phút`);};
+const focusAt=f=>f.focus==="decide"?f.decide?.at:f.focus==="fix"?f.fix?.at:(f.items||[]).find(i=>i.key===f.focus)?.at;
+function paintPipe(){
+  const f=DATA.flow||{},mode=f.mode||"idle",box=$("#pipe"),gl=f.stalled?" stall":" glow";
+  const want=mode==="package"?"pkg":mode==="idle"?"idle":"steps";
+  if(want!==pipeKey){pipeKey=want;box.innerHTML=want==="pkg"?`<button class="pmsg" data-item="package" aria-current="step"></button>`:want==="idle"?`<p class="pmsg"></p>`:PIPE_HTML;}
+  /* title row */
+  $("#ptitle").hidden=!f.task||mode==="package";
+  $("#pUp").textContent=mode==="next"?V("Up next","Tiếp theo"):"";
+  $("#pTask").textContent=f.task||"";
+  $("#pTitle").textContent=f.task?titleOf(f.task):"";
+  const fm=mode==="next"?null:mins(focusAt(f));
+  $("#pMeta").textContent=fm==null?"":"· "+minTxt(fm);
+  if(want==="pkg"){const b=box.firstChild;b.className="pmsg current"+gl;b.textContent=V(`Writing a follow-up package for decision ${f.followUp||"?"}`,`Đang viết package follow-up cho quyết định ${f.followUp||"?"}`)+(f.stalled?" · "+stallTxt():"");}
+  else if(want==="idle")box.firstChild.textContent=idleText(f.next);
+  else{
+    box.firstChild.classList.toggle("dimmed",mode==="next");
+    (f.items||[]).forEach(it=>{
+      const b=box.querySelector(`[data-item="${it.key}"]`),foc=f.focus===it.key,m=mins(it.at);
+      b.className="step "+(it.state==="current"?(foc?"current"+gl:"open"):it.state);
+      b.children[0].textContent=STEP_NAME[it.key]+(it.key==="review"&&f.round>0?V(` · round ${f.round}`,` · vòng ${f.round}`):"");
+      b.children[1].textContent=it.who?[it.who.agent,it.who.model].filter(Boolean).join(" "):it.key==="finish"?L("mainSession"):"";
+      b.children[2].textContent=it.state==="done"?(it.at?fmtTime(it.at):""):foc?(f.stalled?stallTxt():minTxt(m)):"";
+      if(foc)b.setAttribute("aria-current","step");else b.removeAttribute("aria-current");
+      b.setAttribute("aria-label",[STEP_NAME[it.key],it.state==="done"?L("done"):it.state==="current"?L("run"):L("todo"),b.children[1].textContent,b.children[2].textContent].filter(Boolean).join(", "));
+    });
+    const det=(key,d,txt)=>{const b=box.querySelector(`[data-item="${key}"]`);b.hidden=!d;if(!d)return;const foc=f.focus===key;b.className=(key==="fix"?"loop ":"detour ")+(foc?"current"+gl:"done");b.textContent=txt(d,foc)+(foc?" · "+(f.stalled?stallTxt():minTxt(mins(d.at))):"");if(foc)b.setAttribute("aria-current","step");else b.removeAttribute("aria-current");};
+    det("decide",f.decide,(d,foc)=>`${foc?"●":"╰ ✓"} Decide (${d.count})`);
+    det("fix",f.fix,d=>`⟲ Fix ×${d.count}`);
+    box.querySelectorAll(".conn").forEach(c=>{
+      const x=c.dataset.into,it=(f.items||[]).find(i=>i.key===x),fl=f.flowInto===x||f.focus===x;
+      c.className="conn"+(x==="implement"?" c0":"")+(fl?" flow":it&&(it.state==="done"||it.state==="current")?" ok":"");
+      if(x==="implement")c.hidden=f.flowInto!=="implement";
+      c.querySelector(".clab").textContent=f.flowInto===x?L("mainSession"):"";
+    });
+  }
+  /* latest activity of the current task (during a package step the run's current task is the previous one, so none); a new line fades in */
+  const a=$("#activity"),last=DATA.run?.current?.last;
+  const txt=mode==="run"&&last?"↳ "+(last.kind==="tool"?[last.tool,last.target].filter(Boolean).join(" "):last.firstLine||(last.kind==="result"?(last.ok?"ok":"failed"):"")):mode==="next"?(LIVE?V("↳ start it with Next task above","↳ bắt đầu bằng nút Task tiếp theo ở trên"):"↳ /darkforge:next-task"):"";
+  a.hidden=!txt;
+  if(a.textContent!==txt){a.textContent=txt;a.classList.remove("fade");void a.offsetWidth;a.classList.add("fade");}
+}
+
+/* one shared tooltip for rail nodes and pipeline items, on hover and on focus; text only */
+function tipNode(x){
+  const p=phase();if(!p)return null;
+  if(x==="plan")return [V("Plan","Kế hoạch")+` · ${V("Phase","Phase")} ${p.n}: ${p.title}`,p.file,`${p.tasks.length} ${V("tasks","task")}`];
+  if(x==="review")return [V("Phase review","Review phase"),p.reviewed?V("done","đã xong"):V("not yet · /darkforge:phase-review","chưa · /darkforge:phase-review")];
+  const t=p.tasks.find(y=>y.id===x);if(!t)return null;
+  const b=tok(t.id),c=cost?own(cost.byTask,t.id):null;
+  return [`${t.id} · ${t.title}`,`${L(nodeStatus(x))} · ${V("risk","rủi ro")} ${t.risk||"-"}`,`${t.implementer} → ${t.reviewer}`,b?`${k(b.total)} ${V("tokens","token")}${c?" · "+fmtUsd(c.usd):""}`:V("no tokens yet","chưa có token"),t.blockedBy.length?V("blocked by ","bị chặn bởi ")+t.blockedBy.join(", "):""];
+}
+function tipItem(x){
+  const f=DATA.flow||{},rc=DATA.run?.current;
+  if(x==="package")return [V(`Follow-up package for decision ${f.followUp||"?"}`,`Package follow-up cho quyết định ${f.followUp||"?"}`),rc?.model?`${rc.agent||""} ${rc.model}`.trim():""];
+  const main=(f.items||[]).find(i=>i.key===x),it=x==="decide"?f.decide:x==="fix"?f.fix:main;
+  const w=(f.mode==="run"&&f.focus===x&&rc?{agent:rc.agent,model:rc.model}:null)||main?.who||(x==="fix"?DATA.state.implementer:null);
+  const starts=[...(f.items||[]).map(i=>i.at),f.decide?.at,f.fix?.at].map(s=>Date.parse(s)).filter(n=>!isNaN(n)).sort((a,b)=>a-b);
+  const s=Date.parse(it?.at),nx=starts.find(n=>n>s);
+  const dur=isNaN(s)?"—":f.focus===x?minTxt(mins(it.at)):nx?minTxt(Math.round((nx-s)/6e4)):"—";
+  const b=f.task?tok(f.task):null;
+  const tk=x==="decide"||x==="finish"?V("counted as main session","tính vào phiên chính")+(b?` (${k(b.orchestrator)})`:""):b?`${k(b[x])} ${V("tokens","token")}`:"—";
+  return [STEP_NAME[x]+(x==="fix"&&it?` ×${it.count}`:""),`agent: ${w?.agent||"—"}`,`model: ${w?.model||"—"}`,`${V("start","bắt đầu")}: ${fmtTime(it?.at)}`,`${V("duration","thời lượng")}: ${dur}`,`${V("tokens","token")}: ${tk}`];
+}
+const tip=$("#tip");
+function showTip(el){
+  const lines=el.dataset.node!=null?tipNode(el.dataset.node):tipItem(el.dataset.item);
+  if(!lines){tip.hidden=true;return;}
+  tip.textContent=lines.filter(Boolean).join("\n");tip.hidden=false;
+  const r=el.getBoundingClientRect(),w=tip.offsetWidth,h=tip.offsetHeight;
+  tip.style.left=Math.max(8,Math.min(r.left+r.width/2-w/2,innerWidth-w-8))+"px";
+  tip.style.top=(r.bottom+8+h>innerHeight?Math.max(8,r.top-h-8):r.bottom+8)+"px";
+}
+const tipAt=el=>el&&el.closest?el.closest("#rail [data-node],#pipe [data-item]"):null;
+document.addEventListener("mouseover",e=>{const el=tipAt(e.target);if(el)showTip(el);else if(!tip.hidden&&!tipAt(document.activeElement))tip.hidden=true;});
+document.addEventListener("focusin",e=>{const el=tipAt(e.target);if(el)showTip(el);else tip.hidden=true;});
+document.addEventListener("focusout",()=>{tip.hidden=true;});
+addEventListener("scroll",()=>{tip.hidden=true;},true);
 /* live mode: connection indicator and the last-good-data banner */
 let conn=null,lastAt=null,lastRaw=null,dead=false;
 function paintLive(){
@@ -346,23 +535,36 @@ function renderDetail(){
   <dt>${V("Tokens","Token")}</dt><dd>${b?PH.map(x=>`${x} ${k(b[x])}`).join(" · ")+` · total ${k(b.total)}`:V("not started","chưa bắt đầu")}</dd></dl>`;
 }
 document.querySelectorAll("[data-lang]").forEach(b=>b.onclick=()=>{lang=b.dataset.lang;render();});
-$("#phases").addEventListener("click",e=>{const b=e.target.closest("[data-p]");if(b){phaseN=+b.dataset.p;filter="all";sel=firstPick();render();}});
+$("#phBtn").addEventListener("click",()=>phOpen($("#phList").hidden));
+$("#phList").addEventListener("click",e=>{const b=e.target.closest("[data-p]");if(!b)return;phaseN=+b.dataset.p;phasePicked=true;filter="all";sel=firstPick();phOpen(false);$("#phBtn").focus();render();});
+$("#phList").addEventListener("keydown",e=>{const bs=[...$("#phList").querySelectorAll("[data-p]")],i=bs.indexOf(document.activeElement);
+  if(e.key==="Escape"){e.preventDefault();phOpen(false);$("#phBtn").focus();return;}
+  const j={ArrowDown:i+1,ArrowUp:i-1,Home:0,End:bs.length-1}[e.key];if(j!=null&&bs.length){e.preventDefault();bs[(j+bs.length)%bs.length].focus();}});
+document.addEventListener("click",e=>{if(!$("#phList").hidden&&!e.target.closest(".phsw"))phOpen(false);});
+$("#rail").addEventListener("click",e=>{const b=e.target.closest("[data-node]");if(!b)return;const x=b.dataset.node;if(x==="plan"||x==="review")openDrawer(x);else openDrawer("task",x);});
+$("#pipe").addEventListener("click",e=>{const b=e.target.closest("[data-item]");if(b)openDrawer("item",b.dataset.item);});
 $("#filters").addEventListener("click",e=>{const b=e.target.closest("[data-f]");if(b){filter=b.dataset.f;render();}});
 const pick=tr=>{sel=tr.dataset.id;render();const r=[...document.querySelectorAll("#tasks tr")].find(x=>x.dataset.id===sel);r&&r.focus();};
 $("#tasks").addEventListener("click",e=>{const tr=e.target.closest("tr");if(tr)pick(tr);});
 $("#tasks").addEventListener("keydown",e=>{const tr=e.target.closest("tr");if(!tr)return;if(e.key==="Enter"||e.key===" "){e.preventDefault();pick(tr);}const d={ArrowDown:"nextElementSibling",ArrowUp:"previousElementSibling"}[e.key];if(d&&tr[d]){e.preventDefault();tr[d].focus();}});
 document.addEventListener("click",async e=>{const b=e.target.closest("[data-copy]");if(!b)return;const el=document.getElementById(b.dataset.copy);try{await navigator.clipboard.writeText(el.textContent);b.textContent="Copied";b.classList.add("done");}catch{const r=document.createRange();r.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(r);b.textContent="Selected";}setTimeout(()=>{b.textContent="Copy";b.classList.remove("done");},1600);});
 render();
+/* the reply to a control shows as a toast for 4 s */
+let toastT=0;
 async function send(action,body){
-  const m=$("#ctlMsg");
+  const m=$("#ctlMsg"),say=s=>{if(!m)return;m.textContent=s;clearTimeout(toastT);toastT=setTimeout(()=>{m.textContent="";},4e3);};
   try{
     const r=await fetch("api/"+action,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
     const j=await r.json().catch(()=>({message:String(r.status)}));
-    if(m)m.textContent=j.message||String(r.status);
-  }catch(e){if(m)m.textContent=String(e);}
+    say(j.message||String(r.status));
+  }catch(e){say(String(e));}
 }
 if(LIVE){
+  const setOpen=o=>{$("#ctlSet").hidden=!o;$("#ctlGear").setAttribute("aria-expanded",String(o));};
+  document.addEventListener("keydown",e=>{if(e.key==="Escape"&&!$("#ctlSet").hidden){setOpen(false);$("#ctlGear").focus();}});
   document.addEventListener("click",e=>{
+    if(e.target.closest("#ctlGear")){const o=$("#ctlSet").hidden;setOpen(o);if(o)$("#ctlBudget").focus();return;}
+    if(!$("#ctlSet").hidden&&!e.target.closest("#ctlSet"))setOpen(false);
     const a=e.target.closest("[data-act]");
     if(a){const b={};if(a.dataset.act!=="stop"){const n=parseInt($("#ctlBudget").value,10);if(n>0)b.budget=n;if($("#ctlPush").checked)b.allowPush=true;}send(a.dataset.act,b);return;}
     const q=e.target.closest("[data-qsend]");
@@ -379,15 +581,17 @@ if(LIVE){
     if(e.data===lastRaw)return; /* unchanged: no re-render, so focus and the live region stay put */
     let d;try{d=JSON.parse(e.data);}catch{return;}
     lastRaw=e.data;
-    const y=scrollY,ae=document.activeElement,fk=ae&&ae.closest?["data-id","data-f","data-p"].map(n=>{const c=ae.closest("["+n+"]");return c&&[n,c.getAttribute(n)];}).find(Boolean):null;
+    const y=scrollY,ae=document.activeElement,fk=ae&&ae.closest?["data-id","data-f","data-p","data-node","data-item"].map(n=>{const c=ae.closest("["+n+"]");return c&&[n,c.getAttribute(n)];}).find(Boolean):null;
     DATA=d;led=d.ledger;
-    if(!phase())phaseN=DATA.current;
+    /* the selection follows the current phase until the owner picks one */
+    if(phasePicked&&!phase())phasePicked=false;
+    if(!phasePicked)phaseN=DATA.current;
     if(!(phase()?.tasks||[]).some(x=>x.id===sel))sel=firstPick();
     render();scrollTo(0,y);
     if(fk){const n=[...document.querySelectorAll("["+fk[0]+"]")].find(x=>x.getAttribute(fk[0])===fk[1]);n&&n.focus({preventScroll:true});}
   });
   es.addEventListener("failed",e=>{$("#failBanner").textContent=e.data;$("#failBanner").hidden=false;});
-  setInterval(renderNow,3e4);
+  setInterval(paintPipe,3e4);
 }
 }
 </script>

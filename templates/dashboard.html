@@ -68,7 +68,10 @@ p{margin:0}
 .seg{flex:1 0 28px;height:2px;margin-top:17px;border-radius:1px;background:var(--line2)}
 .seg.ok{background:var(--ok)}
 .seg.flow{height:3px;margin-top:16px;background:repeating-linear-gradient(90deg,var(--acc) 0 8px,transparent 8px 12px);background-size:24px 3px}
-.quiet{margin:4px 0 0 4px;font:13px var(--mono);color:var(--dim)}
+.quiet{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:4px 0 0 4px;font:13px var(--mono);color:var(--dim)}
+.rchip{border:1px solid var(--line2);border-radius:99px;background:var(--s1);color:var(--mut);font:12px var(--mono);padding:3px 10px;cursor:pointer;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.rchip.on{border-color:color-mix(in srgb,var(--acc) 55%,var(--line2));color:var(--ink)}
+.rchip.stall{border-color:var(--warn);color:var(--warn)}
 .task{padding:30px 0 34px}
 .ptitle{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin-bottom:16px}
 .ptitle .up{font:12px var(--mono);color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
@@ -244,7 +247,7 @@ footer{border-top:1px solid var(--line);padding:20px 0 32px;color:var(--dim);fon
 </header>
 <main class="wrap">
   <div class="warnbox" id="failBanner" role="alert" hidden></div>
-  <section class="railsec" aria-label="Phase"><div class="rail" id="rail"></div><p class="quiet" id="quiet"></p></section>
+  <section class="railsec" aria-label="Phase"><div class="rail" id="rail"></div><p class="quiet" id="quiet"><span id="quietT"></span><button class="rchip" id="runChip" data-chip="run" hidden></button></p></section>
   <section class="task" aria-label="Task"><div class="ptitle" id="ptitle"><span class="up" id="pUp"></span><b id="pTask"></b><span id="pTitle"></span><small id="pMeta"></small></div><div id="pipe"></div><p class="activity" id="activity" hidden></p><div class="cmd nxcmd" id="nextCmd" hidden><code id="c3">/darkforge:next-task</code><button class="copy" data-copy="c3">Copy</button></div></section>
   <section class="cards" aria-label="Cards">
     <section class="card" id="cWait" aria-labelledby="cWaitH"><h2 id="cWaitH"></h2><div class="qs" id="wList"></div><p class="empty" id="wEmpty" hidden></p></section>
@@ -343,7 +346,7 @@ function render(){
   const done=cnt("done"),n=tasks.length;
   paintHead();
   /* one quiet line under the rail: what the old figures row said that still matters */
-  $("#quiet").innerHTML=p?[`${done}/${n} ${V("tasks","task")}`,`${k(led.total)} ${V("tokens","token")}`,...(cost&&led.total?["≈"+fmtUsd(cost.total)+unpMark(unp.tokens)]:[])].join(" · "):"";
+  setList($("#quietT"),p?[`${done}/${n} ${V("tasks","task")}`,`${k(led.total)} ${V("tokens","token")}`,...(cost&&led.total?["≈"+fmtUsd(cost.total)+unpMark(unp.tokens)]:[])].join(" · "):"");
   paintRail();
   paintPipe();
   paintCards();
@@ -477,11 +480,27 @@ function idleText(n){
   return V(`No task can run now${sk?" (skipped: "+sk+")":""}.`,`Không có task nào chạy được lúc này${sk?" (bỏ qua: "+sk+")":""}.`);
 }
 const stallTxt=()=>{const m=mins(DATA.run?.current?.last?.at);return V(`no activity for ${m??"?"} min`,`không có hoạt động ${m??"?"} phút`);};
+/* the run chip ends the quiet line whenever a run exists: id, status, spent/budget; it opens the run drawer */
+const spentTxt=r=>`${k(r.spent||0)}${r.budget?"/"+k(r.budget):""} tok`;
+const chipStall=()=>{const m=mins(DATA.run?.current?.last?.at);return m==null?V("stalled","đứng yên"):stallTxt();};
+function paintChip(){
+  const b=$("#runChip"),r=DATA.run;b.hidden=!r;if(!r)return;
+  const on=running(),st=on&&r.stalled;
+  b.className="rchip"+(st?" stall":on?" on":"");
+  b.textContent=`run ${r.id} · ${r.status||"?"} · ${spentTxt(r)}`+(st?" · ⚠ "+chipStall():"");
+  b.setAttribute("aria-label",`${V("Run","Lần chạy")} ${r.id}: ${b.textContent} · ${V("details","chi tiết")}`);
+}
+function tipChip(){
+  const r=DATA.run;if(!r)return null;
+  return [`${V("Run","Lần chạy")} ${r.id}`,[r.status,r.reason].filter(Boolean).join(" · "),`${V("spent","đã dùng")}: ${spentTxt(r)}`,r.stalled&&running()?"⚠ "+chipStall():"",V("Click for details","Bấm để xem chi tiết")];
+}
 const focusAt=f=>f.focus==="decide"?f.decide?.at:f.focus==="fix"?f.fix?.at:(f.items||[]).find(i=>i.key===f.focus)?.at;
 function paintPipe(){
+  /* the run chip's stall minutes move with the pipeline's 30 s tick */
+  paintChip();
   const f=DATA.flow||{},mode=f.mode||"idle",box=$("#pipe"),gl=f.stalled?" stall":" glow";
-  const want=mode==="package"?"pkg":mode==="idle"?"idle":"steps";
-  if(want!==pipeKey){pipeKey=want;box.innerHTML=want==="pkg"?`<button class="pmsg" data-item="package" aria-current="step"></button>`:want==="idle"?`<p class="pmsg"></p>`:PIPE_HTML;}
+  const want=mode==="package"?"pkg":mode==="idle"?"idle":mode==="run"&&!f.task?"choose":"steps";
+  if(want!==pipeKey){pipeKey=want;box.innerHTML=want==="pkg"?`<button class="pmsg" data-item="package" aria-current="step"></button>`:want==="idle"||want==="choose"?`<p class="pmsg"></p>`:PIPE_HTML;}
   /* title row */
   $("#ptitle").hidden=!f.task||mode==="package";
   $("#pUp").textContent=mode==="next"?V("Up next","Tiếp theo"):"";
@@ -491,6 +510,7 @@ function paintPipe(){
   $("#pMeta").textContent=fm==null?"":"· "+minTxt(fm);
   if(want==="pkg"){const b=box.firstChild;b.className="pmsg current"+gl;b.textContent=V(`Writing a follow-up package for decision ${f.followUp||"?"}`,`Đang viết package follow-up cho quyết định ${f.followUp||"?"}`)+(f.stalled?" · "+stallTxt():"");}
   else if(want==="idle")box.firstChild.textContent=idleText(f.next);
+  else if(want==="choose"){const b=box.firstChild;b.className="pmsg"+(f.stalled?" stall":"");b.textContent=V("Run going · choosing the next task","Đang chạy · đang chọn task tiếp theo")+(f.stalled?" · "+chipStall():"");}
   else{
     box.firstChild.classList.toggle("dimmed",mode==="next");
     (f.items||[]).forEach(it=>{
@@ -534,10 +554,11 @@ function tipNode(x){
   return [`${t.id} · ${t.title}`,`${L(nodeStatus(x))} · ${V("risk","rủi ro")} ${t.risk||"-"}`,`${t.implementer} → ${t.reviewer}`,b?`${k(b.total)} ${V("tokens","token")}${c?" · "+fmtUsd(c.usd):""}`:V("no tokens yet","chưa có token"),t.blockedBy.length?V("blocked by ","bị chặn bởi ")+t.blockedBy.join(", "):""];
 }
 function tipItem(x){
-  const f=DATA.flow||{},rc=DATA.run?.current;
-  if(x==="package")return [V(`Follow-up package for decision ${f.followUp||"?"}`,`Package follow-up cho quyết định ${f.followUp||"?"}`),rc?.model?`${rc.agent||""} ${rc.model}`.trim():""];
+  const f=DATA.flow||{};
+  if(x==="package")return [V(`Follow-up package for decision ${f.followUp||"?"}`,`Package follow-up cho quyết định ${f.followUp||"?"}`)];
   const main=(f.items||[]).find(i=>i.key===x),it=x==="decide"?f.decide:x==="fix"?f.fix:main;
-  const w=(f.mode==="run"&&f.focus===x&&rc?{agent:rc.agent,model:rc.model}:null)||main?.who||(x==="fix"?DATA.state.implementer:null);
+  /* who did a step is the flow model's call (the reviewer for review and decide), never run.current's */
+  const w=it?.who||null;
   const starts=[...(f.items||[]).map(i=>i.at),f.decide?.at,f.fix?.at].map(s=>Date.parse(s)).filter(n=>!isNaN(n)).sort((a,b)=>a-b);
   const s=Date.parse(it?.at),nx=starts.find(n=>n>s);
   const dur=isNaN(s)?"—":f.focus===x?minTxt(mins(it.at)):nx?minTxt(Math.round((nx-s)/6e4)):"—";
@@ -548,7 +569,7 @@ function tipItem(x){
 const tip=$("#tip");
 let tipEl=null;
 function showTip(el){
-  const lines=el.dataset.kind?tipKind(el.dataset.kind):el.dataset.node!=null?tipNode(el.dataset.node):tipItem(el.dataset.item);
+  const lines=el.dataset.chip?tipChip():el.dataset.kind?tipKind(el.dataset.kind):el.dataset.node!=null?tipNode(el.dataset.node):tipItem(el.dataset.item);
   tipEl=el;
   if(!lines){tip.hidden=true;return;}
   tip.textContent=lines.filter(Boolean).join("\n");tip.hidden=false;
@@ -558,7 +579,7 @@ function showTip(el){
 }
 /* a shown tooltip is filled again from its anchor after each update and each 30 s tick; a rebuilt anchor hides it */
 function refreshTip(){if(tip.hidden)return;if(tipEl&&tipEl.isConnected&&tipEl.getClientRects().length)showTip(tipEl);else tip.hidden=true;}
-const tipAt=el=>el&&el.closest?el.closest("#rail [data-node],#rail [data-kind],#pipe [data-item]"):null;
+const tipAt=el=>el&&el.closest?el.closest("#rail [data-node],#rail [data-kind],#pipe [data-item],#quiet [data-chip]"):null;
 document.addEventListener("mouseover",e=>{const el=tipAt(e.target);if(el)showTip(el);else if(!tip.hidden&&!tipAt(document.activeElement))tip.hidden=true;});
 document.addEventListener("focusin",e=>{const el=tipAt(e.target);if(el)showTip(el);else tip.hidden=true;});
 document.addEventListener("focusout",()=>{tip.hidden=true;});
@@ -621,11 +642,12 @@ function paintCards(){
   }
 }
 $("#cRunD").addEventListener("click",()=>openDrawer("run"));
+$("#runChip").addEventListener("click",()=>openDrawer("run"));
 $("#cRunX").addEventListener("click",()=>{const r=DATA.run;if(!r)return;dismissMem=r.id;try{localStorage.setItem("df-dismiss-run",r.id);}catch{}paintCards();$("#cNextH").setAttribute("tabindex","-1");$("#cNextH").focus();});
 
 /* the detail drawer: one at a time; it re-renders its body on every update and closes when its subject is gone */
 let drawer=null,drawerOpener=null,drawerBack=null;
-const FKEYS=["data-id","data-node","data-kind","data-item","data-p","data-f","data-dn","data-qa"];
+const FKEYS=["data-id","data-node","data-kind","data-item","data-chip","data-p","data-f","data-dn","data-qa"];
 const keyOf=el=>{if(!el||!el.closest)return null;for(const n of FKEYS){const c=el.closest("["+n+"]");if(c)return [n,c.getAttribute(n)];}return el.id?["id",el.id]:null;};
 const findKey=fk=>fk?[...document.querySelectorAll("["+fk[0]+"]")].find(x=>x.getAttribute(fk[0])===fk[1])||null:null;
 const fmtSec=iso=>{const d=new Date(iso);return iso&&!isNaN(d)?d.toTimeString().slice(0,8):"—";};
@@ -650,11 +672,11 @@ function drawerView(d){
     if(d.key==="package"?f.mode!=="package":!f.task||f.task!==d.task||f.mode==="idle"||f.mode==="package")return null;
     const rc=r?.current,name=d.key==="package"?V("Follow-up package","Package follow-up"):STEP_NAME[d.key]||d.key;
     const h=d.key==="package"?name:`${name} · ${f.task}`;
-    if(!rc||(d.key!=="package"&&rc.task!==f.task))return {h,b:`<p class="note">${V("Activity is recorded only during df run.","Hoạt động chỉ được ghi khi chạy df run.")}</p>`};
-    const ev=(rc.events||[]).filter(e=>e&&e.step===d.key).reverse();
+    if(d.key!=="package"&&(!rc||rc.task!==f.task))return {h,b:`<p class="note">${V("Activity is recorded only during df run.","Hoạt động chỉ được ghi khi chạy df run.")}</p>`};
+    const ev=(rc?.events||[]).filter(e=>e&&e.step===d.key).reverse();
     const what=e=>e.kind==="tool"?[e.tool,e.target].filter(Boolean).join(" "):e.firstLine||"";
     const res=e=>e.kind==="result"?(e.ok===false?`<span class="bad">${V("failed","lỗi")}</span>`:"ok"):"";
-    return {h,b:(ev.length?`<div class="evs">${ev.map(e=>`<span>${esc(fmtSec(e.at))}</span><span>${esc(what(e))}</span><span>${res(e)}</span>`).join("")}</div>`:`<p class="empty">${V("No activity for this step in the recent events.","Không có hoạt động của bước này trong các sự kiện gần đây.")}</p>`)+(rc.eventsCut?`<p class="note">${V("Older events are not shown.","Các sự kiện cũ hơn không được hiển thị.")}</p>`:"")};
+    return {h,b:(ev.length?`<div class="evs">${ev.map(e=>`<span>${esc(fmtSec(e.at))}</span><span>${esc(what(e))}</span><span>${res(e)}</span>`).join("")}</div>`:`<p class="empty">${V("No activity for this step in the recent events.","Không có hoạt động của bước này trong các sự kiện gần đây.")}</p>`)+(rc?.eventsCut?`<p class="note">${V("Older events are not shown.","Các sự kiện cũ hơn không được hiển thị.")}</p>`:"")};
   }
   if(d.kind==="plan"){
     if(!p)return null;
@@ -755,7 +777,7 @@ if(LIVE){
     if(e.data===lastRaw)return; /* unchanged: no re-render, so focus and the live region stay put */
     let d;try{d=JSON.parse(e.data);}catch{return;}
     lastRaw=e.data;
-    const y=scrollY,ae=document.activeElement,fk=ae&&ae.closest?["data-id","data-f","data-p","data-node","data-kind","data-item","data-dn","data-qa"].map(n=>{const c=ae.closest("["+n+"]");return c&&[n,c.getAttribute(n)];}).find(Boolean):null;
+    const y=scrollY,ae=document.activeElement,fk=ae&&ae.closest?["data-id","data-f","data-p","data-node","data-kind","data-item","data-chip","data-dn","data-qa"].map(n=>{const c=ae.closest("["+n+"]");return c&&[n,c.getAttribute(n)];}).find(Boolean):null;
     DATA=d;led=d.ledger;
     /* the selection follows the current phase until the owner picks one */
     if(phasePicked&&!phase())phasePicked=false;

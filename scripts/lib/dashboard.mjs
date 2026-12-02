@@ -11,6 +11,7 @@ import { blockingQuestions } from "./flow.mjs";
 import { readRecords } from "./ledger.mjs";
 import { PRICES_AS_OF, costOf, modelKey, priceFor, resolvePrices } from "./prices.mjs";
 import { nextTask } from "./next.mjs";
+import { flowModel } from "./dashboard-flow.mjs";
 import { PHASES, readState } from "./state.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -320,29 +321,34 @@ export function collect(root, now = new Date()) {
     version = "";
   }
 
+  const run = runInfo(root, config, now);
+  const ledger = ledgerSummary(root);
+  const nextT = (() => {
+    try {
+      return nextTask(root);
+    } catch {
+      return null;
+    }
+  })();
+  const stateOut = runningStep(state);
   return {
     project: config.project.name || path.basename(root),
     ownerLanguage: config.project.ownerLanguage === "vi" ? "vi" : "en",
     generatedAt: now.toISOString(),
     plugin: version,
-    state: runningStep(state),
+    state: stateOut,
     where: text(section(active, "## Where we are")),
     next: text(section(active, "## Next")),
     questions,
     phases: plans,
     current: current ? current.n : null,
-    ledger: ledgerSummary(root),
+    ledger,
     cost: costSummary(root, config.prices),
     decisions,
     backlog,
-    run: runInfo(root, config, now),
-    nextTask: (() => {
-      try {
-        return nextTask(root);
-      } catch {
-        return null;
-      }
-    })(),
+    run,
+    nextTask: nextT,
+    flow: flowModel({ state: stateOut, run, nextTask: nextT, timeline: ledger.timeline }),
   };
 }
 

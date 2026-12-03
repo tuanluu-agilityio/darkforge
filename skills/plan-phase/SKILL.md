@@ -40,4 +40,4 @@ Load `task-package-writing`; write one package per task in `docs/tasks/`.
 - Stage only `git add docs/plans docs/tasks docs/prototypes docs/spikes` (those that exist; plus `docs/superpowers/` with the spec and plan, if used); never `git add -A` or `.`. Commit `docs: phase N plan`. `task finish` refuses a plan branch that changes files outside `docs/`, `memory-bank/` and the constraints file.
 - `df task finish P<N> --title "Phase N plan"`: commits `memory-bank/`, `memory lint`, gate, merge. If it stops, fix what it names and re-run.
 
-Tell the owner, briefly: the task table (id, title, risk, models), open questions, and `/darkforge:next-task` to start.
+Tell the owner, briefly: the task table (id, title, risk, models), open questions, and `/darkforge:next-task` to start. Last line: to watch the phase as a flow, `df dashboard --watch --open` with the plugin path written out, so the owner can paste it in a separate terminal in the project folder.

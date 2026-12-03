@@ -223,7 +223,6 @@ test("template: EventSource only inside the if(LIVE) block; waiting questions es
   const block = script.slice(open, end);
   assert.ok(block.includes('new EventSource("events")'));
   assert.equal(script.replace(block, "").includes("EventSource"), false, "no EventSource outside the live block");
-  assert.match(script, /wq\.map\(q=>[^\n]*\$\{esc\(q\)\}/, "waiting questions go through esc()");
   assert.match(block, /e\.data===lastRaw/, "unchanged payloads skip the render");
   assert.match(block, /\.focus\(\{preventScroll:true\}\)/, "focus is restored after a render without scrolling");
   assert.match(block, /readyState===2/, "a closed-for-good stream says to restart");
@@ -323,13 +322,18 @@ test("money format", () => {
   assert.equal(fmtUsd(999.99), "$999.99");
 });
 
-test("template: headline and total row carry cost with the unpriced marker; empty ledger shows a dash; note wording", () => {
+test("template: cost figures carry the unpriced marker; empty ledger shows a dash; note wording", () => {
   const t = TPL();
-  assert.match(t, /led\.total\?fmtUsd\(cost\.total\)\+\(unp\.tokens>0\?[^\n]*\+\?[^\n]*:""\):"—"/, "headline: dash when empty, +? when unpriced");
-  assert.match(t, /total<\/span><b>\$\{k\(led\.total\)\}\$\{cost\?" · "\+fmtUsd\(cost\.total\)\+\(unp\.tokens>0\?[^\n]*\+\?/, "total row: cost with +?");
-  assert.match(t, /cache read<\/span><b>\$\{k\(led\.cacheRead\)\}<\/b>/, "cache read row stays token-only");
+  assert.match(t, /unpricedTokens>0\?[^\n]*\+\?/, "rows mark unpriced tokens with +?");
+  assert.match(t, /led\.total\?[^\n]*fmtUsd\(cost\.total\)[^\n]*:"—"/, "total: dash when the ledger is empty");
+  assert.match(t, /k\(led\.cacheRead\)/, "cache read stays token-only");
   assert.match(t, /unp\.records===1\?"record":"records"\} unpriced \(unknown model or no usage breakdown: /);
   assert.match(t, /bản ghi chưa có giá \(model chưa có giá hoặc không có chi tiết usage: /);
+});
+test("template: sections are closed by default and keep their state across updates", () => {
+  const t = TPL();
+  for (const id of ["sTok", "sTasks", "sSess", "sDec", "sBack"]) assert.match(t, new RegExp(`<details id="${id}"(?![^>]*\\bopen\\b)`));
+  assert.doesNotMatch(t, /\.open\s*=\s*(false|true)/, "an update never toggles a section");
 });
 
 test("page without cost data does not throw", () => {
@@ -396,4 +400,93 @@ test("static render has no controls", (t) => {
   assert.match(html, /<div id="runCtl" hidden><\/div>/);
   const live = render(collect(root), { live: true });
   assert.match(live, /const LIVE=true;/);
+});
+
+import { scenario } from "./helpers/dashboard-scenarios.mjs";
+function fresh(t) { const root = fs.mkdtempSync(path.join(os.tmpdir(), "df flow ")); t.after(() => fs.rmSync(root, { recursive: true, force: true })); applyInit(root, {}); return root; }
+
+test("collect: current-task steps count stretches and keep the latest start, past the 30-event window", (t) => {
+  const root = fresh(t); scenario(root, "run-review2");
+  const c = collect(root).run.current;
+  assert.equal(c.steps.implement.count, 1);
+  assert.equal(c.steps.review.count, 3);
+  assert.equal(c.steps.fix.count, 2);
+  assert.equal(c.steps.decide, undefined);
+  assert.equal(c.events.length, 40);
+  assert.equal(c.eventsCut, true);
+  assert.deepEqual(c.last, c.events.at(-1));
+  assert.ok(c.steps.review.at > c.steps.fix.at, "review start is the latest stretch");
+});
+test("collect: endedAt, followUp, lastStep", (t) => {
+  const a = fresh(t); scenario(a, "run-ended"); assert.equal(typeof collect(a).run.endedAt, "string");
+  const b = fresh(t); scenario(b, "run-package");
+  assert.equal(collect(b).run.followUp, "D-007"); assert.equal(collect(b).run.lastStep, "package");
+});
+test("collect: ledger timeline per task, last 20, file order, invalid times kept as text", (t) => {
+  const root = project(t);
+  const line = (i) => JSON.stringify({ at: i === 0 ? "x" : `2026-12-02T00:00:${String(i).padStart(2,"0")}Z`, task: "009", phase: "implement", model: "m", kind: "subagent", tokens: i });
+  fs.appendFileSync(path.join(root, ".darkforge", "ledger.jsonl"), Array.from({ length: 25 }, (_, i) => line(i)).join("\n") + "\n");
+  const tl = collect(root).ledger.timeline["009"];
+  assert.equal(tl.length, 20);
+  assert.deepEqual(tl.map((r) => r.total), Array.from({ length: 20 }, (_, i) => i + 5));
+  assert.deepEqual(Object.keys(tl[0]).sort(), ["at", "model", "phase", "total"]);
+});
+const css = () => TPL().match(/<style>([\s\S]*)<\/style>/)[1];
+test("motion: every animation rule is scoped under body.anim; reduced motion turns it off; anim only when LIVE", () => {
+  const rules = css().split("}").filter((r) => /animation\s*:/.test(r) && !/@keyframes/.test(r));
+  assert.ok(rules.length > 0);
+  for (const r of rules) assert.match(r.trim(), /^(@media[^{]*\{)?\s*(body)?\.anim\b/, r);
+  assert.match(css(), /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+  assert.match(TPL(), /classList\.toggle\("anim",\s*LIVE\)/);
+});
+test("static render keeps controls out", (t) => {
+  const html = render(collect(project(t)), { live: false });
+  assert.match(html, /<div id="runCtl" hidden><\/div>/);
+});
+test("rail and pipeline render from flow, escaped", (t) => {
+  const root = project(t); // task 002 title is EVIL
+  const html = render(collect(root), { live: true });
+  assert.equal((html.match(/<\/script>/g) ?? []).length, 1);
+  assert.match(TPL(), /function paintRail\(/);
+  assert.match(TPL(), /function paintPipe\(/);
+});
+test("collect: nextTask is what the engine would run", (t) => {
+  const root = fresh(t); scenario(root, "next");
+  assert.deepEqual(collect(root).nextTask, { kind: "task", id: "T32" });
+});
+test("template: waiting questions, decisions and answers go through esc(); keyed cards keep typed text", () => {
+  const s = TPL().match(/<script>([\s\S]*)<\/script>/)[1];
+  assert.match(s, /wq\.map\(q=>[^\n]*esc\(q\)/, "waiting questions escaped");
+  assert.match(s, /function paintCards\(/);
+  assert.doesNotMatch(s.match(/function paintCards\([\s\S]*?\n}/)[0], /\.value\s*=/, "an update never sets an input's value");
+});
+test("template: drawer is a labelled dialog that closes on Escape and returns focus", () => {
+  const t = TPL();
+  assert.match(t, /id="drawer"[^>]*role="dialog"[^>]*aria-labelledby=/);
+  assert.match(t, /key==="Escape"[^\n]*closeDrawer\(\)/);
+  assert.match(t, /drawerOpener[^\n]*\.focus\(/);
+});
+test("template: run result card dismissal is per run id in localStorage", () => {
+  assert.match(TPL(), /localStorage\.(get|set)Item\("df-dismiss-run"/);
+});
+test("template: gone waiting rows leave before kept rows are reordered, so a focused input is never moved", () => {
+  const f = TPL().match(/function paintCards\([\s\S]*?\n}/)[0];
+  const rm = f.indexOf(".remove()"), ins = f.indexOf("insertBefore");
+  assert.ok(rm >= 0 && ins > rm, "remove() runs before insertBefore");
+  assert.match(TPL(), /\["data-id"[^\]]*"data-dn","data-qa"\]\.map\(/, "the live update restores focus to a note or answer field");
+  assert.doesNotMatch(TPL(), /querySelector\(`\[data-(qa|dn)="\$\{/, "an id never goes into a selector");
+});
+test("template: the card row class styles only the card row; the task table has a class of its own", () => {
+  assert.equal((TPL().match(/class="[^"]*\bcards\b/g) ?? []).length, 1);
+});
+test("template: Plan and Phase review are rail node kinds, so a task named plan or review stays a task", () => {
+  const t = TPL();
+  assert.match(t, /data-kind="\$\{x\.kd\}"/);
+  assert.match(t, /b\.dataset\.kind\)openDrawer\(b\.dataset\.kind\)/);
+});
+test("template: a shown tooltip is refilled after each update and each tick; static next mode has a command to copy", () => {
+  const t = TPL();
+  assert.match(t, /refreshTip\(\);\n}/, "render() ends by refilling the tooltip");
+  assert.match(t, /setInterval\(\(\)=>\{paintPipe\(\);refreshTip\(\);\},3e4\)/);
+  assert.match(t, /id="nextCmd"[^\n]*data-copy="c3"/);
 });

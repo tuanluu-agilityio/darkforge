@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Dashboard redesigned as a flow: phase rail, task pipeline, cards, detail drawer, collapsed sections.
+
 ## [0.7.0] - 2026-12-01
 
 ### Added

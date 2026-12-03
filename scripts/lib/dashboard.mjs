@@ -10,6 +10,8 @@ import { findProjectRoot, loadConfig } from "./config.mjs";
 import { blockingQuestions } from "./flow.mjs";
 import { readRecords } from "./ledger.mjs";
 import { PRICES_AS_OF, costOf, modelKey, priceFor, resolvePrices } from "./prices.mjs";
+import { nextTask } from "./next.mjs";
+import { flowModel } from "./dashboard-flow.mjs";
 import { PHASES, readState } from "./state.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -90,6 +92,8 @@ function ledgerSummary(root) {
   let total = 0;
   let cacheRead = 0;
   const sessions = new Map(); // session -> task ids, in order of first orchestrator record
+  const timeline = new Map(); // task -> its last 20 records, file order
+  const lastPhase = new Map(); // task -> its last implement/review/fix phase over all records
   for (const r of recs) {
     const t = typeof r.task === "string" && r.task !== "" ? r.task : "(no task)";
     if (!byTask.has(t)) byTask.set(t, { implement: 0, review: 0, fix: 0, orchestrator: 0, total: 0, session: null });
@@ -98,6 +102,9 @@ function ledgerSummary(root) {
     row.total += r.tokens;
     const m = typeof r.model === "string" && r.model !== "" ? r.model : "(unknown)";
     byModel.set(m, (byModel.get(m) ?? 0) + r.tokens);
+    if (!timeline.has(t)) timeline.set(t, []);
+    timeline.get(t).push({ at: String(r.at ?? ""), phase: String(r.phase ?? ""), model: m, total: r.tokens });
+    if (r.phase === "implement" || r.phase === "review" || r.phase === "fix") lastPhase.set(t, r.phase);
     kinds[r.kind === "orchestrator" ? "orchestrator" : "subagent"] += r.tokens;
     total += r.tokens;
     if (Number.isFinite(r.usage?.cacheRead)) cacheRead += r.usage.cacheRead;
@@ -116,6 +123,8 @@ function ledgerSummary(root) {
     total,
     cacheRead,
     sessions: [...sessions].map(([id, tasks]) => ({ id: id.slice(0, 8), tasks })),
+    timeline: Object.fromEntries([...timeline].map(([k, v]) => [k, v.slice(-20)])),
+    lastPhase: Object.fromEntries(lastPhase),
   };
 }
 
@@ -174,6 +183,7 @@ function costSummary(root, prices) {
 }
 
 const str = (v) => (typeof v === "string" && v !== "" ? v : null);
+const STEP_ITEMS = ["implement", "decide", "review", "fix", "finish"];
 const role = (v) => (v && typeof v === "object" && !Array.isArray(v) ? { agent: str(v.agent), model: str(v.model) } : null);
 
 /** The running step from state.json; the file is untrusted, so every field is reduced to a string, integer or null. */
@@ -221,12 +231,37 @@ function runInfo(root, config, now) {
   const running = r.status === "running" || r.status === "stopping";
   const stallMs = (config.run?.stallWarnMinutes ?? 10) * 60_000;
   const started = Date.parse(r.startedAt ?? "");
+  const activity = (e) => ({ at: e.at, task: e.task, step: e.step, role: e.role, kind: e.kind, tool: e.tool ?? null, target: e.target ?? null, ok: e.ok ?? null, firstLine: e.firstLine ?? null });
+  // The current task's stretches: a step's count is how many separate stretches of it ran, its start the latest one.
+  const mine = events.filter((e) => e.task === r.current?.task && typeof e.step === "string");
+  const stepAt = new Map();
+  let prev = null;
+  for (const e of mine) {
+    if (e.step !== prev && STEP_ITEMS.includes(e.step)) stepAt.set(e.step, { at: str(e.at), count: (stepAt.get(e.step)?.count ?? 0) + 1 });
+    prev = e.step;
+  }
+  const mineShown = mine.filter((e) => e.kind === "tool" || e.kind === "result" || e.kind === "status");
   return {
     id: r.id,
     status: r.status ?? "",
     reason: r.reason ?? null,
     mode: r.mode ?? "",
-    current: r.current ? { task: r.current.task ?? null, step: r.current.step ?? null, round: r.current.round ?? 0, model: r.current.model ?? null } : null,
+    endedAt: str(r.endedAt),
+    followUp: str(r.followUps?.[0]?.id),
+    lastStep: str(last?.step),
+    current: r.current
+      ? {
+          task: r.current.task ?? null,
+          step: r.current.step ?? null,
+          round: r.current.round ?? 0,
+          model: r.current.model ?? null,
+          agent: str(r.current.agent),
+          steps: Object.fromEntries(stepAt),
+          events: mineShown.slice(-40).map(activity),
+          eventsCut: mineShown.length > 40,
+          last: mineShown.length ? activity(mineShown.at(-1)) : null,
+        }
+      : null,
     elapsedMs: Number.isFinite(started) ? Math.max(0, (running ? now.getTime() : Date.parse(r.endedAt ?? "") || now.getTime()) - started) : 0,
     spent: r.spent ?? 0,
     budget: r.budget ?? 0,
@@ -236,7 +271,7 @@ function runInfo(root, config, now) {
     tasks: Array.isArray(r.tasks) ? r.tasks.map((t) => ({ id: t.id, title: t.title, result: t.result, rounds: t.rounds })) : [],
     stalled: running && Number.isFinite(lastAt) && now.getTime() - lastAt > stallMs,
     quota: lastQuota ? { status: lastQuota.status, fiveHour: lastQuota.fiveHour, sevenDay: lastQuota.sevenDay, resetsAt: lastQuota.resetsAt } : r.quota ?? null,
-    activity: shown.slice(-30).map((e) => ({ at: e.at, task: e.task, step: e.step, role: e.role, kind: e.kind, tool: e.tool ?? null, target: e.target ?? null, ok: e.ok ?? null, firstLine: e.firstLine ?? null })),
+    activity: shown.slice(-30).map(activity),
     summary: running ? null : (read(path.join(root, ".darkforge", "runs", `${r.id}-summary.md`)) ?? "").slice(0, 8000) || null,
   };
 }
@@ -289,22 +324,34 @@ export function collect(root, now = new Date()) {
     version = "";
   }
 
+  const run = runInfo(root, config, now);
+  const ledger = ledgerSummary(root);
+  const nextT = (() => {
+    try {
+      return nextTask(root);
+    } catch {
+      return null;
+    }
+  })();
+  const stateOut = runningStep(state);
   return {
     project: config.project.name || path.basename(root),
     ownerLanguage: config.project.ownerLanguage === "vi" ? "vi" : "en",
     generatedAt: now.toISOString(),
     plugin: version,
-    state: runningStep(state),
+    state: stateOut,
     where: text(section(active, "## Where we are")),
     next: text(section(active, "## Next")),
     questions,
     phases: plans,
     current: current ? current.n : null,
-    ledger: ledgerSummary(root),
+    ledger,
     cost: costSummary(root, config.prices),
     decisions,
     backlog,
-    run: runInfo(root, config, now),
+    run,
+    nextTask: nextT,
+    flow: flowModel({ state: stateOut, run, nextTask: nextT, lastPhase: ledger.lastPhase }),
   };
 }
 

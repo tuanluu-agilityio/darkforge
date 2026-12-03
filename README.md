@@ -92,6 +92,7 @@ flowchart LR
 
 ### The dashboard
 
+<!-- Screenshots: a made-up demo project; retake with `node scripts/dev/readme-shots.mjs` (Node 22+, Chrome or Edge). -->
 The page reads top to bottom, as one flow. Below, a run is reviewing task T23 in round 2, and an automatic decision waits for the owner:
 
 ![The live dashboard: run controls, phase rail, task pipeline, and the Waiting on you and Next step cards](docs/images/dashboard.png)

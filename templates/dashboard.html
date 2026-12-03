@@ -139,7 +139,7 @@ body.anim .conn.flow{animation-name:dashv}
 .cbtn{display:flex;flex-wrap:wrap;gap:8px}
 .cbtn button,.dx{min-height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--line2);background:transparent;color:var(--ink);font:500 13px var(--sans);cursor:pointer}
 /* the detail drawer: one at a time, over the page from the right */
-.dback{position:fixed;inset:0;z-index:35;background:rgba(0,0,0,.45)}
+.dback{position:fixed;inset:0;z-index:35;background:rgba(0,0,0,.2)}
 .drawer{position:fixed;top:0;right:0;bottom:0;z-index:36;display:flex;flex-direction:column;width:max(40vw,min(440px,100vw));max-width:100vw;background:var(--s1);border-left:1px solid var(--line2);box-shadow:-20px 0 50px rgba(0,0,0,.5)}
 .dhd{display:flex;align-items:center;gap:10px;padding:16px 18px;border-bottom:1px solid var(--line)}
 .dhd h2{flex:1;overflow-wrap:anywhere}
@@ -346,7 +346,7 @@ function render(){
   const done=cnt("done"),n=tasks.length;
   paintHead();
   /* one quiet line under the rail: what the old figures row said that still matters */
-  setList($("#quietT"),p?[`${done}/${n} ${V("tasks","task")}`,`${k(led.total)} ${V("tokens","token")}`,...(cost&&led.total?["≈"+fmtUsd(cost.total)+unpMark(unp.tokens)]:[])].join(" · "):"");
+  setList($("#quietT"),p?[`${done}/${n} ${V("tasks","task")}`,`${k(led.total)} ${V("tokens","token")}`+(cost&&led.total?" · ≈"+fmtUsd(cost.total)+unpMark(unp.tokens):"")+" "+V("(whole project)","(toàn dự án)")].join(" · "):"");
   paintRail();
   paintPipe();
   paintCards();

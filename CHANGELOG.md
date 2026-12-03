@@ -2,11 +2,27 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-03
+
 ### Changed
 
-- Dashboard redesigned as a flow: phase rail, task pipeline, cards, detail drawer, collapsed sections.
-- Skills point the owner at the live dashboard with a command they can paste: after init, after a phase plan, at the end of every status, and after each task.
-- Dashboard: the quiet line marks tokens and cost as whole-project; the drawer backdrop is lighter (20%) so the flow stays visible behind it. Step names stay in English in both languages.
+- Dashboard redesigned as a step-by-step flow, read top to bottom, so the current work stands out:
+  - Header: a phase switcher. On the live page it also has the run controls (Next task, Whole phase, Stop) and a ⚙ popover for the token budget and the allow-push switch.
+  - Phase rail: the plan, each task and the phase review. The running task glows, and turns amber when its session goes quiet.
+  - Quiet line under the rail: tasks done, plus tokens and estimated cost, marked "(whole project)". It ends with a run chip that opens the run's details (budget, plan quota, tasks set aside, automatic decisions, summary), during a run and after it.
+  - Task pipeline: Implement → Review → Finish for the current task, with each step's agent, model and time. A Decide detour and a `Fix ×N` loop appear only when they happen. One line shows the latest activity, and "Run going · choosing the next task" shows between tasks.
+  - Cards: "Waiting on you", where you answer questions and approve or reject automatic decisions in place, and the text you type survives live updates. "Next step" gives the command to copy. After a run ends, a result card appears and can be dismissed.
+  - Detail drawer: opens from any rail node, pipeline step, run chip or task row. It shows acceptance, tests, tokens by step, the ledger timeline and a step's recent events, and closes with Esc, ✕ or a backdrop click (20% backdrop).
+  - Collapsed sections: Tokens and cost, All tasks, Sessions, Decisions and Backlog.
+  - Motion only on the live page, and off when the system asks for reduced motion.
+- The dashboard button "Run phase" is now "Whole phase". Step names stay in English in both languages.
+- Skills end with a pasteable command for the live dashboard, with the plugin path written out: after `init`, after a phase plan, on every `status`, and after each `next-task`.
+- README: two ways to build tasks (step by step, or unattended), a one-task flow with Decide and Fix, and dashboard screenshots.
+
+### Added
+
+- Dashboard data: `nextTask`, a flow model (`scripts/lib/dashboard-flow.mjs`), per-task ledger timelines, and per-step times and recent events of a run.
+- `scripts/dev/readme-shots.mjs` retakes the README screenshots from a made-up demo project. It is development only and needs Node 22+ and Chrome or Edge.
 
 ## [0.7.0] - 2026-12-01
 

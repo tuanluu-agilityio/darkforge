@@ -146,3 +146,11 @@ test('final #6: next-task settles waiting-merge rows from merged PRs before stop
   const t = read('next-task');
   assert.match(t, /`waiting-merge <ids>`: per id, `gh pr list --state merged[^\n]*set its `progress\.md` row to `done`[^\n]*`df task next` again/);
 });
+
+test('init, plan-phase, status and next-task point the owner at the live dashboard with a pasteable command', () => {
+  for (const n of ['init', 'plan-phase', 'status', 'next-task']) {
+    const t = read(n);
+    assert.ok(t.includes('dashboard --watch --open'), `${n} lacks the live dashboard command`);
+    assert.ok(t.includes('plugin path written out'), `${n} does not ask for the plugin path written out`);
+  }
+});

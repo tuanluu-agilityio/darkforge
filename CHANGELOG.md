@@ -5,6 +5,7 @@
 ### Changed
 
 - Dashboard redesigned as a flow: phase rail, task pipeline, cards, detail drawer, collapsed sections.
+- Skills point the owner at the live dashboard with a command they can paste: after init, after a phase plan, at the end of every status, and after each task.
 - Dashboard: the quiet line marks tokens and cost as whole-project; the drawer backdrop is lighter (20%) so the flow stays visible behind it. Step names stay in English in both languages.
 
 ## [0.7.0] - 2026-12-01

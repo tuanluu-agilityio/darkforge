@@ -92,22 +92,16 @@ flowchart LR
 
 ### The dashboard
 
-The page reads top to bottom, as one flow:
+The page reads top to bottom, as one flow. Below, a run is reviewing task T23 in round 2, and an automatic decision waits for the owner:
 
-```
-darkforge  [Phase 3 ▾]  ● Live           ▶ Next task  ▶▶ Whole phase  ■ Stop  ⚙
-Plan ●━━ 3.1 ●━━ 3.2 ◉┅┅ 3.3 ○── 3.4 ○── Review ○
-2/4 tasks · 1.2M tokens · ≈$3.10 (whole project) · [run r7 · running · 410k/2M]
-┌ Implement ✓ ┐──┌ Review ◉ round 2 ┐── ⟲ Fix ×1 ──┌ Finish ┐
-↳ reviewer · Read scripts/lib/run.mjs
-┌ Waiting on you · 1 ┐  ┌ Next step ┐
-▸ Tokens & cost  ▸ All tasks  ▸ Sessions  ▸ Decisions  ▸ Backlog
-```
+![The live dashboard: run controls, phase rail, task pipeline, and the Waiting on you and Next step cards](docs/images/dashboard.png)
 
 - **Phase rail:** the plan, each task and the phase review. The running task glows, and turns amber when it has gone quiet.
 - **Task pipeline:** Implement → Review → Finish for the current task. Decide and Fix appear only when they happen.
 - **Cards:** the questions and automatic decisions waiting on you, which you answer in place, and the next step, with the command to copy.
 - **Details:** hover any node or step for a tooltip, or click it for a drawer with its acceptance, tests, tokens and timeline. Everything else sits in the collapsed sections at the bottom.
+
+![The detail drawer for a task: status, route, acceptance, tests, tokens by step and ledger records](docs/images/dashboard-drawer.png)
 
 The live server listens on `127.0.0.1` only, and its URL carries a secret token that is new on every start. See [Dashboard](docs/user-guide.md#dashboard) and [Running a phase unattended](docs/user-guide.md#running-a-phase-unattended).
 

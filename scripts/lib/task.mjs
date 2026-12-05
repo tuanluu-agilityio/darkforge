@@ -208,16 +208,23 @@ function checkPreconditions(root, git, id) {
 }
 
 /**
- * Wait for the PR's required checks. "no required checks" on stderr: the repo requires none, continue.
+ * Wait for the PR's required checks. "no required checks" on stderr: GitHub requires none. Continue when
+ * config.git.requiredChecks is empty too; when the project declares checks, wait for every check of the PR instead.
  * "no checks reported" right after PR creation can mean CI has not started yet: retry; if it never
  * reports, continue only when config.git.requiredChecks is empty. Any other failure stops.
  */
 function waitForChecks(root, git, n) {
+  let required = true;
   for (let attempt = 0; ; attempt++) {
-    const r = run("gh", ["pr", "checks", n, "--watch", "--required"], { cwd: root });
+    const r = run("gh", ["pr", "checks", n, "--watch", ...(required ? ["--required"] : [])], { cwd: root });
     if (r.code === 0) return;
     const err = r.stderr ?? "";
-    if (NO_REQUIRED_RE.test(err)) return;
+    if (required && NO_REQUIRED_RE.test(err)) {
+      if (!git.requiredChecks.length) return;
+      required = false;
+      attempt = -1;
+      continue;
+    }
     if (!NO_CHECKS_RE.test(err)) {
       throw new Stop(`checks did not pass for PR #${n}; not merged:\n${output(r) || `exit ${r.code}`}`);
     }

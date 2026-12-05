@@ -85,3 +85,20 @@ test("reviewer ESCALATE: security line is returned and never read as a defect", 
   assert.equal(parseReviewReport("APPROVED\nALL CHECKS PASSED").escalate, "");
   assert.equal(parseReviewReport("Looks fine to me").escalate, "");
 });
+
+test("reviewer APPROVED with a blocking defect line is a conflict, not an approval", () => {
+  const r = parseReviewReport("APPROVED\n- src/a.js:10 - empty input crashes - blocking\nsrc/b.js:2 naming - should-fix\nALL CHECKS PASSED");
+  assert.equal(r.approved, false);
+  assert.equal(r.conflict, true);
+  assert.deepEqual(r.blocking, ["- src/a.js:10 - empty input crashes - blocking"]);
+  assert.equal(r.shouldFix.length, 1);
+});
+
+test("reviewer APPROVED that only mentions the word blocking stays approved", () => {
+  for (const text of ["APPROVED\nNo blocking defects found.\nALL CHECKS PASSED", "APPROVED\nblocking: none\nALL CHECKS PASSED", "APPROVED\nsrc/a.js:10 - no blocking defect here, naming only - should-fix\nALL CHECKS PASSED"]) {
+    const r = parseReviewReport(text);
+    assert.equal(r.approved, true, text);
+    assert.deepEqual(r.blocking, [], text);
+    assert.ok(!r.conflict, text);
+  }
+});

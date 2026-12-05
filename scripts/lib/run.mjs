@@ -19,7 +19,7 @@ import {
 } from "./runmemory.mjs";
 import { pruneRuns, runSession as realRunSession } from "./session.mjs";
 import { readState } from "./state.mjs";
-import { DIRTY_PATHSPEC } from "./gate.mjs";
+import { DIRTY_PATHSPEC, gateNotConfigured } from "./gate.mjs";
 import { sweepTemp } from "./atomic.mjs";
 import { HEARTBEAT_MS, pidAlive, readRun, restartPending, runLock, runView, writeRun } from "./runfile.mjs";
 
@@ -43,6 +43,7 @@ export const STOP = {
   push: "needs push permission",
   followUp: "follow-up written",
   disk: "disk full",
+  gate: "gate not configured",
 };
 const DONE_REASONS = new Set([STOP.phaseDone, STOP.onceDone, STOP.followUp]);
 
@@ -200,7 +201,7 @@ export function writeSummary(root, run) {
   for (const s of run.skipped ?? []) L.push(`- ${s.task}: ${s.reason}${s.q ? ` (${s.q})` : ""}`);
   if (run.cleaned?.length) {
     L.push("", "## Files a read-only session left", "");
-    for (const c of run.cleaned) L.push(`- ${c.task ?? "-"} ${c.step}: ${c.paths.join(", ")} (removed or restored)`);
+    for (const c of run.cleaned) L.push(`- ${c.task ?? "-"} ${c.step}: ${c.paths.join(", ")} (${c.keptIn ? `moved to ${c.keptIn}` : "removed or restored"})`);
   }
   if (run.localMode && run.tasks?.some((t) => t.result === "merged")) {
     L.push("", "## Not pushed (local mode)", "", `Merges stayed on the local ${run.baseBranch}. To publish them: \`git push ${run.remote} ${run.baseBranch}\``);
@@ -460,20 +461,36 @@ export async function runEngine(root, opts = {}, deps = {}) {
   /**
    * A read-only session (review, decide) must leave the tree as it found it, yet a reviewer once wrote its gate
    * log into the repository and the approved task was set aside on the dirty tree. Undo only what this session
-   * changed: new untracked paths are removed, tracked files it changed are restored; anything dirty before stays.
+   * changed: new untracked paths leave the tree, tracked files it changed are restored; anything dirty before stays.
+   * Nothing is deleted: the owner may have made one of these files in an editor while the session ran, so they are
+   * moved (tracked files: copied first) to .darkforge/runs/<run id>/stray/, which lives as long as the run's log.
    */
   const undoReadOnly = (before, o) => {
     const after = before && treeState();
     if (!after) return;
     const paths = [...after].filter(([p]) => !before.has(p));
     if (!paths.length) return;
+    const keptIn = `.darkforge/runs/${run.id}/stray/${o.step}-${o.task ?? "run"}-${run.cleaned.length + 1}`;
     for (const [p, xy] of paths) {
-      if (xy === "??") fs.rmSync(path.join(root, p), { recursive: true, force: true });
-      else if (git1(["restore", "--source=HEAD", "--staged", "--worktree", "--", p]).code !== 0) git1(["rm", "-q", "-f", "--", p]);
+      const from = path.join(root, p);
+      const to = path.join(root, keptIn, p);
+      let kept = true;
+      try {
+        if (fs.existsSync(from)) {
+          fs.mkdirSync(path.dirname(to), { recursive: true });
+          fs.cpSync(from, to, { recursive: true });
+        }
+      } catch {
+        kept = false;
+      }
+      if (xy === "??") {
+        // Without a copy the path stays where it is: a dirty tree sets the task aside, which loses nothing.
+        if (kept) fs.rmSync(from, { recursive: true, force: true });
+      } else if (git1(["restore", "--source=HEAD", "--staged", "--worktree", "--", p]).code !== 0) git1(["rm", "-q", "-f", "--", p]);
     }
     const names = paths.map(([p]) => p).sort();
-    warn(`darkforge run: the ${o.step} session of task ${o.task ?? "-"} left ${names.join(", ")} in the working tree; removed or restored\n`);
-    save({ cleaned: [...run.cleaned, { task: o.task ?? null, step: o.step, paths: names }] });
+    warn(`darkforge run: the ${o.step} session of task ${o.task ?? "-"} left ${names.join(", ")} in the working tree; moved to ${keptIn}\n`);
+    save({ cleaned: [...run.cleaned, { task: o.task ?? null, step: o.step, paths: names, keptIn }] });
   };
 
   const session = async (o) => {
@@ -673,9 +690,26 @@ export async function runEngine(root, opts = {}, deps = {}) {
         });
         cur({ reviewerSession: again.sessionId ?? run.current?.reviewerSession });
         if (again.timedOut) return { approved: false, blocking: [], shouldFix: [], gateLine: "", timedOut: true };
-        return flagged(parseReviewReport(again.reportText));
+        return verdict(again);
       }
-      return flagged(parseReviewReport(r.reportText));
+      return verdict(r);
+    }
+
+    /**
+     * The parsed report of a review session. APPROVED above a blocking defect line: the reviewer restates its
+     * verdict once in the same session; a report that still contradicts itself counts as changes required.
+     */
+    async function verdict(r) {
+      let rv = flagged(parseReviewReport(r.reportText));
+      if (!rv.conflict || !r.sessionId) return rv;
+      checkpoint();
+      const again = await session({
+        task: id, step: "review", phase: "review", role: rev.agent, agent: rev.agent, model: rev.model, readOnly: true, resume: r.sessionId,
+        prompt: `Your report starts with APPROVED but lists blocking defects:\n${rv.blocking.join("\n")}\nOnly blocking defects stop the merge. Report again in the same format: CHANGES REQUIRED if any of them is blocking, or APPROVED with each of them marked should-fix. Do not review again.`,
+      });
+      cur({ reviewerSession: again.sessionId ?? run.current?.reviewerSession });
+      if (!again.timedOut) rv = flagged(parseReviewReport(again.reportText));
+      return rv;
     }
 
     /** Keep a reviewer's `ESCALATE: security` note with the task: a re-review after a fix round does not repeat it. */
@@ -830,6 +864,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
       throw new Halt(STOP.followUp);
     }
     if (git.prFlow && git.remote && !allowPush) throw new Halt(STOP.push);
+    // A gate that cannot fail proves nothing: stop before a session spends tokens on it.
+    const noGate = gateNotConfigured(root, config);
+    if (noGate) throw new Halt(`${STOP.gate}: ${noGate}`);
     if (carry) {
       const step = ["implement", "review", "finish"].includes(carry.step) || (carry.step === "decide" && carry.question) ? carry.step : "review";
       const before = run.tasks.length;

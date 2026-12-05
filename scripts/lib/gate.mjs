@@ -6,6 +6,32 @@ import { run, runShell } from "./exec.mjs";
 const FAIL_RE = /FAIL|error|CHECK FAILED/i;
 const NOT_CONFIGURED = "gate command not configured; run /darkforge:init";
 
+/** The word the gate skeletons print for a step nobody replaced with a real command. */
+export const PLACEHOLDER = "GATE_NOT_CONFIGURED";
+
+/**
+ * Why the gate cannot prove anything yet, or "": no command for this OS, or the command names a script in the
+ * project that still has a placeholder step. Reads files only; the gate is not run.
+ */
+export function gateNotConfigured(root, config) {
+  const command = (process.platform === "win32" ? config.gate.command.windows : config.gate.command.unix) ?? "";
+  if (!command.trim()) return NOT_CONFIGURED;
+  for (const word of command.split(/\s+/)) {
+    const rel = word.replace(/^["']|["']$/g, "");
+    if (!rel || rel.startsWith("-")) continue;
+    const file = path.resolve(root, rel);
+    if (path.relative(root, file).startsWith("..")) continue;
+    try {
+      if (fs.statSync(file).isFile() && fs.readFileSync(file, "utf8").includes(PLACEHOLDER)) {
+        return `${rel.replace(/\\/g, "/")} still has placeholder steps (${PLACEHOLDER}); replace them with the project's real commands`;
+      }
+    } catch {
+      // not a file of the project
+    }
+  }
+  return "";
+}
+
 function gateFile(root) {
   return path.join(root, ".darkforge", "gate.json");
 }

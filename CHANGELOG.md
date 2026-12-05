@@ -8,6 +8,13 @@
 - `builder`, `specialist` and `scaffolder` carry a security rule: validate untrusted input, never join it into shell, SQL or file paths, keep secrets out of logs, errors and commits, enforce permissions at the data.
 - The `security-reviewer` checklist also covers injection, deserialization, authentication and sessions, crypto, requests to user-supplied URLs and new dependencies; the phase review prompt asks for a cross-task security sweep.
 
+### Fixed
+
+- A review report that starts with `APPROVED` and lists a blocking defect (`file:line ... blocking`) no longer counts as an approval. In an unattended run the reviewer is asked once, in the same session, to restate its verdict; a report that still contradicts itself sends the task to a fix round with those defects.
+- The gate skeletons `scripts/check.ps1` and `scripts/check.sh` fail with `GATE_NOT_CONFIGURED` until every placeholder step is replaced; they used to print the success marker without running anything. `df run` stops with `gate not configured: ...` before the first session when the gate command is empty or its script still has a placeholder step. Skeletons written by an earlier `init` are not changed: check that yours runs real commands.
+- `task merge` with `git.requiredChecks` set no longer merges at once when GitHub answers "no required checks" (no branch protection): it waits for every check of the pull request and merges only when they pass. With `git.requiredChecks` empty nothing changes.
+- Files a read-only session (review, decide) leaves in the working tree are no longer deleted: they are moved to `.darkforge/runs/<run id>/stray/`, and a tracked file is copied there before it is restored. A file the owner created or edited in an editor while the session ran is therefore kept. The run summary names the folder.
+
 ### Changed
 
 - Agent file size budget raised from 2560 to 2816 bytes to make room for the security rule.

@@ -46,8 +46,13 @@ export function parseBuilderReport(text) {
 // `ESCALATE: security - <what the diff touches>`, with or without list or emphasis marks around it.
 const ESCALATE = /^[\s>*_`-]*ESCALATE:\s*security\b[\s:*_`—–-]*(.*)$/i;
 
+// A defect line names its place (`file:line`); its severity is the last severity word on the line.
+const LOCATION = /[\w./\\-]+:\d+/;
+const severity = (l) => (l.match(/\b(blocking|should-fix)\b/gi) ?? []).at(-1)?.toLowerCase() ?? "";
+
 /**
  * Reviewer: first line APPROVED or CHANGES REQUIRED; defect lines name blocking or should-fix; last line the gate.
+ * APPROVED above a blocking defect line contradicts itself: not approved, `conflict` set, the defect lines kept.
  * `escalate` is what an `ESCALATE: security` line says the diff touches ("" when there is none); that line is never a defect.
  */
 export function parseReviewReport(text) {
@@ -59,7 +64,11 @@ export function parseReviewReport(text) {
   const defects = body.slice(1).filter((l) => !ESCALATE.test(l));
   const blocking = defects.filter((l) => /\bblocking\b/i.test(l));
   const shouldFix = defects.filter((l) => /\bshould-fix\b/i.test(l) && !/\bblocking\b/i.test(l));
-  if (/^APPROVED\b/.test(first)) return { approved: true, blocking: [], shouldFix, gateLine, escalate };
+  if (/^APPROVED\b/.test(first)) {
+    const listed = defects.filter((l) => LOCATION.test(l) && severity(l) === "blocking");
+    if (listed.length) return { approved: false, conflict: true, blocking: listed, shouldFix: shouldFix.filter((l) => !listed.includes(l)), gateLine, escalate };
+    return { approved: true, blocking: [], shouldFix, gateLine, escalate };
+  }
   if (/^CHANGES REQUIRED\b/.test(first)) {
     return { approved: false, blocking: blocking.length ? blocking : ["reviewer asked for changes without a blocking defect line"], shouldFix, gateLine, escalate };
   }

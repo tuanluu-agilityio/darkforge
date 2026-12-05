@@ -591,8 +591,57 @@ test("a file a review session writes into the repository is removed, a tracked f
   // git may check the file out again with CRLF (core.autocrlf on Windows).
   const lf = (s) => s.replace(/\r\n/g, "\n");
   assert.equal(lf(fs.readFileSync(path.join(root, "CLAUDE.md"), "utf8")), lf(claude));
-  assert.deepEqual(readRun(root).cleaned, [{ task: "001", step: "review", paths: ["CLAUDE.md", "gate013.log", "tmp-review/"] }]);
-  assert.match(fs.readFileSync(r.summaryFile, "utf8"), /## Files a read-only session left\n\n- 001 review: CLAUDE.md, gate013\.log, tmp-review\/ \(removed or restored\)/);
+  const keptIn = `.darkforge/runs/${readRun(root).id}/stray/review-001-1`;
+  assert.deepEqual(readRun(root).cleaned, [{ task: "001", step: "review", paths: ["CLAUDE.md", "gate013.log", "tmp-review/"], keptIn }]);
+  // Nothing is deleted: the session's files and its version of the tracked file are kept outside the tree.
+  assert.equal(fs.readFileSync(path.join(root, keptIn, "gate013.log"), "utf8"), "gate output\n");
+  assert.equal(fs.readFileSync(path.join(root, keptIn, "tmp-review", "diff.txt"), "utf8"), "x\n");
+  assert.match(fs.readFileSync(path.join(root, keptIn, "CLAUDE.md"), "utf8"), /scribble\n$/);
+  assert.ok(fs.readFileSync(r.summaryFile, "utf8").includes(`## Files a read-only session left\n\n- 001 review: CLAUDE.md, gate013.log, tmp-review/ (moved to ${keptIn})`));
+});
+
+test("a reviewer that approves and lists a blocking defect is asked once to restate its verdict", async (t) => {
+  const root = project(t);
+  const CONFLICT = "APPROVED\n- src/a.js:10 - empty input crashes - blocking\nALL CHECKS PASSED";
+  const prompts = [];
+  const s = sessions((o, n) => {
+    if (o.step !== "review") return {};
+    prompts.push({ prompt: o.prompt, resume: o.resume });
+    return prompts.length === 1 ? { reportText: CONFLICT, sessionId: "rev-1" } : {};
+  });
+  const r = await runEngine(root, { once: true }, deps(s));
+  assert.equal(r.reason, "task done (once)");
+  assert.deepEqual(s.lines(), ["implement 001", "review 001", "review 001"]);
+  assert.equal(prompts[1].resume, "rev-1");
+  assert.match(prompts[1].prompt, /APPROVED.*blocking/s);
+});
+
+test("a reviewer that keeps approving with a blocking defect sends the task to a fix round", async (t) => {
+  const root = project(t);
+  const CONFLICT = "APPROVED\n- src/a.js:10 - empty input crashes - blocking\nALL CHECKS PASSED";
+  let reviews = 0;
+  const s = sessions((o) => (o.step === "review" && ++reviews <= 2 ? { reportText: CONFLICT } : {}));
+  const r = await runEngine(root, { once: true }, deps(s));
+  assert.equal(r.reason, "task done (once)");
+  assert.deepEqual(s.lines(), ["implement 001", "review 001", "review 001", "fix 001", "review 001"]);
+  assert.match(readRun(root).tasks[0].fixes[0].why, /src\/a\.js:10/);
+});
+
+test("a gate skeleton that still has placeholder steps stops the run before any session", async (t) => {
+  const root = project(t);
+  fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
+  fs.writeFileSync(path.join(root, "scripts", "check.sh"), 'step build not_configured # GATE_NOT_CONFIGURED\necho "ALL CHECKS PASSED"\n');
+  const cfg = path.join(root, ".darkforge", "config.json");
+  const c = JSON.parse(fs.readFileSync(cfg, "utf8"));
+  c.gate.command = { windows: "bash scripts/check.sh", unix: "bash scripts/check.sh" };
+  fs.writeFileSync(cfg, JSON.stringify(c, null, 2));
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "skeleton gate");
+  const s = sessions();
+  const r = await runEngine(root, { once: true }, deps(s));
+  assert.equal(r.status, "stopped");
+  assert.match(r.reason, /^gate not configured: scripts\/check\.sh/);
+  assert.deepEqual(s.lines(), []);
 });
 
 test("cleanup after a read-only session leaves alone what was there before it", async (t) => {
@@ -607,6 +656,6 @@ test("cleanup after a read-only session leaves alone what was there before it", 
   const files = git(root, "show", "--name-only", "--format=", "task/001-one").split(/\r?\n/).filter(Boolean);
   assert.ok(files.includes("notes.txt"), files.join(", "));
   assert.ok(!files.includes("gate013.log"), files.join(", "));
-  assert.deepEqual(readRun(root).cleaned, [{ task: "001", step: "review", paths: ["gate013.log"] }]);
+  assert.deepEqual(readRun(root).cleaned, [{ task: "001", step: "review", paths: ["gate013.log"], keptIn: `.darkforge/runs/${readRun(root).id}/stray/review-001-1` }]);
   assert.match(readRun(root).skipped[0].reason, /notes\.txt/);
 });

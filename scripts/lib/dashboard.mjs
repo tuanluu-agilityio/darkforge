@@ -11,8 +11,9 @@ import { blockingQuestions } from "./flow.mjs";
 import { readRecords } from "./ledger.mjs";
 import { PRICES_AS_OF, costOf, modelKey, priceFor, resolvePrices } from "./prices.mjs";
 import { nextTask } from "./next.mjs";
-import { flowModel } from "./dashboard-flow.mjs";
+import { fixHistory, flowModel } from "./dashboard-flow.mjs";
 import { PHASES, readState } from "./state.mjs";
+import { restartPending, runView } from "./runfile.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (file) => {
@@ -213,6 +214,9 @@ function runInfo(root, config, now) {
     return null;
   }
   if (!r || typeof r !== "object" || typeof r.id !== "string" || !/^[A-Za-z0-9-]+$/.test(r.id)) return null;
+  // A run whose engine is gone reads `stale` with the reason; a crashed run that waits to restart says so.
+  const waitingRestart = restartPending(r);
+  r = runView(root, now.getTime(), r);
   const events = (read(path.join(root, ".darkforge", "runs", `${r.id}.jsonl`)) ?? "")
     .split(/\r?\n/)
     .filter(Boolean)
@@ -245,6 +249,7 @@ function runInfo(root, config, now) {
     id: r.id,
     status: r.status ?? "",
     reason: r.reason ?? null,
+    restartPending: waitingRestart,
     mode: r.mode ?? "",
     endedAt: str(r.endedAt),
     followUp: str(r.followUps?.[0]?.id),
@@ -256,6 +261,7 @@ function runInfo(root, config, now) {
           round: r.current.round ?? 0,
           model: r.current.model ?? null,
           agent: str(r.current.agent),
+          fixes: fixHistory(r.current.fixes),
           steps: Object.fromEntries(stepAt),
           events: mineShown.slice(-40).map(activity),
           eventsCut: mineShown.length > 40,
@@ -268,7 +274,7 @@ function runInfo(root, config, now) {
     localMode: !!r.localMode,
     skipped: Array.isArray(r.skipped) ? r.skipped : [],
     autoDecisions: Array.isArray(r.autoDecisions) ? r.autoDecisions : [],
-    tasks: Array.isArray(r.tasks) ? r.tasks.map((t) => ({ id: t.id, title: t.title, result: t.result, rounds: t.rounds })) : [],
+    tasks: Array.isArray(r.tasks) ? r.tasks.map((t) => ({ id: t.id, title: t.title, result: t.result, rounds: Number.isInteger(t?.rounds) && t.rounds > 0 ? t.rounds : 0, fixes: fixHistory(t?.fixes) })) : [],
     stalled: running && Number.isFinite(lastAt) && now.getTime() - lastAt > stallMs,
     quota: lastQuota ? { status: lastQuota.status, fiveHour: lastQuota.fiveHour, sevenDay: lastQuota.sevenDay, resetsAt: lastQuota.resetsAt } : r.quota ?? null,
     activity: shown.slice(-30).map(activity),

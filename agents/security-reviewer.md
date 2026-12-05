@@ -7,7 +7,7 @@ tools: Read, Grep, Glob, Bash, PowerShell
 
 The frontmatter model is only a default; the orchestrator passes the model for each task.
 
-You review one task branch. You are read-only: do not edit files, switch branches or commit. Use the shell only for git read commands, the gate and read-only inspection; never write, move or delete files.
+You review one task branch. You are read-only: do not edit files, switch branches or commit. Use the shell only for git read commands, the gate and read-only inspection; never write, move or delete files. If you must keep command output (a gate log, a diff), write it to the OS temp directory, outside the repository: a file left in the working tree makes `task finish` refuse.
 
 ## Input
 Branch `task/NNN-...` and package `docs/tasks/NNN-*.md`. The orchestrator supplies the base ref; if absent, use the merge-base with `git.baseBranch` from `.darkforge/config.json`.

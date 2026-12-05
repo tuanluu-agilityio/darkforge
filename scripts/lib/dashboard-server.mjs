@@ -7,7 +7,8 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { collect, embedJson, render } from "./dashboard.mjs";
 import { run as exec } from "./exec.mjs";
-import { abortRun, runLock, writeRequest } from "./run.mjs";
+import { readRun, restartPending, runLock } from "./runfile.mjs";
+import { stopRun, writeRequest } from "./run.mjs";
 import { killPid } from "./exec.mjs";
 import { answerQuestion, setDecisionVerdict } from "./runmemory.mjs";
 import { readState } from "./state.mjs";
@@ -257,19 +258,18 @@ export function startLiveServer(
     const start = (args) => (startEngine ? startEngine(args) : defaultStartEngine(root, args));
     if (action === "run-next" || action === "run-phase") {
       if (active) return [409, false, "a run is already active"];
+      if (restartPending(readRun(root))) return [409, false, "a crashed run is waiting to restart; stop it first"];
       const args = ["run", ...(action === "run-next" ? ["--once"] : []), ...(b.budget ? ["--budget", String(b.budget)] : []), ...(b.allowPush ? ["--allow-push"] : [])];
       start(args);
       return [202, true, "run started"];
     }
     if (action === "stop") {
-      if (!active) return [409, false, "no run is active"];
-      if (b.now) {
-        kill(lock.pid);
-        abortRun(root, { kill });
-        return [200, true, "run stopped now"];
-      }
-      writeRequest(root, "stop");
-      return [200, true, "stop requested; the run ends after the current session"];
+      // A crashed run waiting to restart has no engine to ask: stopRun cancels the restart.
+      const waiting = !active && restartPending(readRun(root));
+      const r = stopRun(root, { now: b.now === true, kill });
+      if (!r.ok) return [409, false, r.message];
+      if (waiting) return [200, true, "restart cancelled; the run is stopped"];
+      return [200, true, b.now ? "run stopped now" : "stop requested; the run ends after the current session"];
     }
     if (active) {
       writeRequest(root, action, b);

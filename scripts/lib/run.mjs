@@ -4,23 +4,30 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { findProjectRoot, loadConfig } from "./config.mjs";
 import { killPid, run as exec } from "./exec.mjs";
 import { beginTask, findPackage, finishTask, taskTokens } from "./flow.mjs";
 import { raiseTier } from "./models.mjs";
 import { parkTask } from "./task.mjs";
 import { readRecords } from "./ledger.mjs";
-import { nextTask } from "./next.mjs";
+import { nextTask, unknownDepsText } from "./next.mjs";
 import { parseBuilderReport, parseDecision, parseReviewReport } from "./report.mjs";
 import {
   addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, ensureQuestions, openQuestions, markDone, recordTaskDone, setDecisionVerdict, setNext,
 } from "./runmemory.mjs";
 import { pruneRuns, runSession as realRunSession } from "./session.mjs";
 import { readState } from "./state.mjs";
+import { DIRTY_PATHSPEC } from "./gate.mjs";
+import { sweepTemp } from "./atomic.mjs";
+import { HEARTBEAT_MS, pidAlive, readRun, restartPending, runLock, runView, writeRun } from "./runfile.mjs";
+
+export { HEARTBEAT_MS, pidAlive, readRun, runLock, runView, writeRun };
 import { phasePlans } from "./dashboard.mjs";
 
 const dfDir = (root) => path.join(root, ".darkforge");
-const runFile = (root) => path.join(dfDir(root), "run.json");
+const DARKFORGE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "darkforge.mjs");
 const requestsDir = (root) => path.join(dfDir(root), "run-requests");
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
@@ -35,56 +42,9 @@ export const STOP = {
   auth: "authentication failed",
   push: "needs push permission",
   followUp: "follow-up written",
+  disk: "disk full",
 };
 const DONE_REASONS = new Set([STOP.phaseDone, STOP.onceDone, STOP.followUp]);
-
-// ---------- run.json ----------
-
-export function readRun(root) {
-  try {
-    const v = JSON.parse(fs.readFileSync(runFile(root), "utf8"));
-    return isObj(v) ? v : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Shallow-merge `patch` into run.json and write it atomically, with a fresh heartbeat. */
-export function writeRun(root, patch, now = new Date()) {
-  const next = { ...(readRun(root) ?? {}), ...patch, heartbeat: now.toISOString() };
-  fs.mkdirSync(dfDir(root), { recursive: true });
-  const tmp = `${runFile(root)}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n");
-  fs.renameSync(tmp, runFile(root));
-  return next;
-}
-
-export function pidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e.code === "EPERM";
-  }
-}
-
-/** The engine refreshes run.json at least this often while it runs (a timer, also during long sessions). */
-export const HEARTBEAT_MS = 60_000;
-const HEARTBEAT_STALE_MS = 5 * HEARTBEAT_MS;
-
-/**
- * held: a live engine owns the run (its pid exists and its heartbeat is fresh, so a reused pid after a crash
- * or reboot is not mistaken for it); stale: run.json says running but its engine is gone.
- */
-export function runLock(root, now = Date.now()) {
-  const r = readRun(root);
-  const active = !!r && (r.status === "running" || r.status === "stopping");
-  if (!active) return { held: false, pid: null, stale: false };
-  const beat = Date.parse(r.heartbeat ?? "");
-  const alive = pidAlive(r.pid) && Number.isFinite(beat) && now - beat < HEARTBEAT_STALE_MS;
-  return { held: alive, pid: r.pid ?? null, stale: !alive };
-}
 
 /**
  * Stop a run from outside or from a signal: kill the current claude session's process tree, then mark the
@@ -95,10 +55,48 @@ export function abortRun(root, deps = {}) {
   const r = readRun(root);
   const sp = r?.current?.sessionPid;
   if (Number.isInteger(sp)) kill(sp);
-  writeRun(root, { status: "stopped", reason: STOP.owner, endedAt: new Date().toISOString() });
+  writeRun(root, { status: "stopped", reason: STOP.owner, endedAt: new Date().toISOString(), restart: null }, new Date(), { fallback: true });
 }
 
-/** Keep run files out of git even in projects initialised before 0.7.0 (local .git/info/exclude, never committed). */
+/**
+ * Stop the run (df run stop, the dashboard's Stop). A live engine gets a stop request, or with `now` is killed
+ * together with the `darkforge run` process that would restart it. A crashed run that waits to be restarted
+ * has no engine to ask: the waiting process is killed and the run marked stopped.
+ */
+export function stopRun(root, { now = false, kill = killPid } = {}) {
+  const lock = runLock(root);
+  const r = readRun(root);
+  const supervisor = Number.isInteger(r?.supervisorPid) && r.supervisorPid !== lock.pid && pidAlive(r.supervisorPid) ? r.supervisorPid : null;
+  if (lock.held) {
+    if (!now) {
+      writeRequest(root, "stop");
+      return { ok: true, message: "stop requested" };
+    }
+    if (supervisor) kill(supervisor);
+    kill(lock.pid);
+    abortRun(root, { kill });
+    return { ok: true, message: "run stopped" };
+  }
+  if (restartPending(r)) {
+    kill(r.supervisorPid);
+    abortRun(root, { kill });
+    return { ok: true, message: "run stopped (it was waiting to restart)" };
+  }
+  return { ok: false, message: "no run is active" };
+}
+
+/** Free bytes on the drive that holds the project; null when the platform cannot tell. */
+export function freeBytes(root) {
+  try {
+    const s = fs.statfsSync(root);
+    const n = Number(s.bavail) * Number(s.bsize);
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Keep run and temp files out of git even in projects initialised before they were ignored (local .git/info/exclude, never committed). */
 function ensureIgnored(root) {
   const p = exec("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: root });
   if (p.code !== 0) return;
@@ -109,7 +107,7 @@ function ensureIgnored(root) {
   } catch {
     text = "";
   }
-  const want = [".darkforge/run.json", ".darkforge/runs/", ".darkforge/run-requests/"].filter((l) => !text.split(/\r?\n/).includes(l));
+  const want = [".darkforge/run.json", ".darkforge/runs/", ".darkforge/run-requests/", ".darkforge/*.tmp"].filter((l) => !text.split(/\r?\n/).includes(l));
   if (!want.length) return;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.appendFileSync(file, `${text && !text.endsWith("\n") ? "\n" : ""}${want.join("\n")}\n`);
@@ -200,6 +198,10 @@ export function writeSummary(root, run) {
   L.push("", "## Skipped", "");
   if (!run.skipped?.length) L.push("None.");
   for (const s of run.skipped ?? []) L.push(`- ${s.task}: ${s.reason}${s.q ? ` (${s.q})` : ""}`);
+  if (run.cleaned?.length) {
+    L.push("", "## Files a read-only session left", "");
+    for (const c of run.cleaned) L.push(`- ${c.task ?? "-"} ${c.step}: ${c.paths.join(", ")} (removed or restored)`);
+  }
   if (run.localMode && run.tasks?.some((t) => t.result === "merged")) {
     L.push("", "## Not pushed (local mode)", "", `Merges stayed on the local ${run.baseBranch}. To publish them: \`git push ${run.remote} ${run.baseBranch}\``);
   }
@@ -226,6 +228,8 @@ class Halt extends Error {
     this.reason = reason;
   }
 }
+/** An error a restart cannot cure (the owner has to act): the run ends `stopped`, not `crashed`. */
+class Fatal extends Error {}
 
 const DECIDER = `You make one decision for an unattended darkforge run, on the owner's behalf, under the run policy below.
 Read only what you need (the package, the files it names, memory-bank/decisions.md). Never edit files.
@@ -241,7 +245,10 @@ Decide only when ALL hold: the choice can be undone by changing code; it stays i
 const PACKAGE_WRITER = `You write one follow-up darkforge task package for an unattended run. Load the darkforge:task-package-writing skill and follow it. Write only the two files you are told to write; never commit, branch or push.`;
 
 /**
- * Run tasks until a stop condition. opts: { once, budget, allowPush }. deps: { runSession, notify, now, pid }.
+ * Run tasks until a stop condition. opts: { once, budget, allowPush, packageOnly, supervisorPid }.
+ * deps: { runSession, notify, now, pid, kill, alive, prMerged, freeBytes, warn }.
+ * An unexpected error is recorded in run.json (status `crashed`, the reason) and rethrown; the next run
+ * continues the same run id from the open step.
  * Returns { status, reason, summaryFile }.
  */
 export async function runEngine(root, opts = {}, deps = {}) {
@@ -251,6 +258,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
   const pid = deps.pid ?? process.pid;
   const kill = deps.kill ?? killPid;
   const alive = deps.alive ?? pidAlive;
+  const free = deps.freeBytes ?? freeBytes;
+  const warn = deps.warn ?? ((s) => process.stderr.write(s));
   const prMerged = deps.prMerged ?? ((branch) => {
     const r = exec("gh", ["pr", "list", "--state", "merged", "--head", branch, "--json", "number", "--jq", "length"], { cwd: root });
     return r.code === 0 && Number(r.stdout.trim()) > 0;
@@ -265,9 +274,11 @@ export async function runEngine(root, opts = {}, deps = {}) {
   const state = readState(root);
   // Continue the task a stopped or crashed run left open, when the checkout still has it active.
   const carry = prev?.current?.task && state.task === prev.current.task ? prev.current : null;
-  const sameRun = lock.stale && prev;
+  // A run whose engine died (stale) or recorded its own crash goes on under its id, with its token count.
+  const sameRun = (lock.stale || prev?.status === "crashed") && prev;
   // A crashed engine's claude session may still be running and writing: stop it before anything else.
   if (lock.stale && Number.isInteger(prev?.current?.sessionPid) && alive(prev.current.sessionPid)) kill(prev.current.sessionPid);
+  sweepTemp(dfDir(root));
   ensureIgnored(root);
 
   const allowPush = opts.allowPush === true || config.run.allowPush === true;
@@ -280,9 +291,11 @@ export async function runEngine(root, opts = {}, deps = {}) {
   // The owner's answers, rejections and pending follow-ups, and the id counter, outlive a stopped run.
   const always = (k, empty) => (prev && prev[k] !== undefined ? prev[k] : empty);
 
-  let run = writeRun(
-    root,
-    {
+  // run.json is written only by this engine while it runs, so the copy in memory is the truth: a write that
+  // fails (another process holding the file open on Windows) is reported and made good by the next one.
+  let run = {
+    ...(prev ?? {}),
+    ...{
       id: sameRun ? prev.id : newRunId(now()),
       mode: opts.once ? "once" : "phase",
       startedAt: sameRun ? prev.startedAt : now().toISOString(),
@@ -300,23 +313,34 @@ export async function runEngine(root, opts = {}, deps = {}) {
       skipped: keep("skipped", []),
       autoDecisions: keep("autoDecisions", []),
       tasks: keep("tasks", []),
+      cleaned: keep("cleaned", []),
       questions: always("questions", []),
       answered: always("answered", []),
       answers: always("answers", {}),
       rejectNotes: always("rejectNotes", {}),
       followUps: always("followUps", []),
       lastD: always("lastD", 0),
+      supervisorPid: Number.isInteger(opts.supervisorPid) ? opts.supervisorPid : null,
+      restart: null,
     },
-    now(),
-  );
-  const save = (patch) => (run = writeRun(root, patch, now()));
-  const beat = setInterval(() => {
+  };
+  let unsaved = false;
+  const persist = (at, fallback = false) => {
     try {
-      writeRun(root, {});
-    } catch {
-      // next beat
+      run = writeRun(root, run, at, { fallback });
+      unsaved = false;
+    } catch (e) {
+      if (!unsaved) warn(`darkforge run: could not write .darkforge/run.json (${e.code ?? e.message}); the run goes on and writes it again at the next step\n`);
+      unsaved = true;
     }
-  }, HEARTBEAT_MS);
+    return run;
+  };
+  const save = (patch) => {
+    run = { ...run, ...patch };
+    return persist(now());
+  };
+  persist(now());
+  const beat = setInterval(() => persist(new Date()), HEARTBEAT_MS);
   beat.unref?.();
   // Request files are named with the wall clock (Date.now()), so compare with the wall clock too.
   const startedMs = sameRun ? Date.parse(prev.startedAt) || Date.now() : Date.now();
@@ -393,8 +417,18 @@ export async function runEngine(root, opts = {}, deps = {}) {
     commitOnBase(["memory-bank"], `docs: owner verdict on ${id}`);
   }
 
-  /** Between sessions: requests, then budget. Throws Halt to stop. */
+  const minFree = config.run.minFreeMb * 1024 * 1024;
+  /** A full drive kills node without a word: stop while the reason can still be written. */
+  const diskCheck = () => {
+    const n = minFree > 0 ? free(root) : null;
+    if (Number.isFinite(n) && n < minFree) {
+      throw new Halt(`${STOP.disk}: ${Math.floor(n / (1024 * 1024))} MB free on the project's drive, ${config.run.minFreeMb} MB needed (run.minFreeMb)`);
+    }
+  };
+
+  /** Between sessions: free space, requests, then budget. Throws Halt to stop. */
   const checkpoint = () => {
+    diskCheck();
     for (const r of takeRequests(root)) {
       if (r.action === "stop") {
         // A stop written before this run started (e.g. after stop --now killed the engine) is stale.
@@ -408,8 +442,48 @@ export async function runEngine(root, opts = {}, deps = {}) {
     if (budget > 0 && run.spent >= budget) throw new Halt(STOP.budget);
   };
 
+  /** Changed paths in the working tree (darkforge's own files excluded): path -> porcelain status. */
+  const treeState = () => {
+    const st = git1(["status", "--porcelain", "-z", "--", ...DIRTY_PATHSPEC]);
+    const out = new Map();
+    if (st.code !== 0) return null;
+    const parts = st.stdout.split("\0");
+    for (let i = 0; i < parts.length; i++) {
+      const e = parts[i];
+      if (e.length < 4) continue;
+      out.set(e.slice(3), e.slice(0, 2));
+      if (/^[RC]/.test(e)) i++; // the original path of a rename or copy follows
+    }
+    return out;
+  };
+
+  /**
+   * A read-only session (review, decide) must leave the tree as it found it, yet a reviewer once wrote its gate
+   * log into the repository and the approved task was set aside on the dirty tree. Undo only what this session
+   * changed: new untracked paths are removed, tracked files it changed are restored; anything dirty before stays.
+   */
+  const undoReadOnly = (before, o) => {
+    const after = before && treeState();
+    if (!after) return;
+    const paths = [...after].filter(([p]) => !before.has(p));
+    if (!paths.length) return;
+    for (const [p, xy] of paths) {
+      if (xy === "??") fs.rmSync(path.join(root, p), { recursive: true, force: true });
+      else if (git1(["restore", "--source=HEAD", "--staged", "--worktree", "--", p]).code !== 0) git1(["rm", "-q", "-f", "--", p]);
+    }
+    const names = paths.map(([p]) => p).sort();
+    warn(`darkforge run: the ${o.step} session of task ${o.task ?? "-"} left ${names.join(", ")} in the working tree; removed or restored\n`);
+    save({ cleaned: [...run.cleaned, { task: o.task ?? null, step: o.step, paths: names }] });
+  };
+
   const session = async (o) => {
-    const r = await runSession(root, { runId: run.id, ...o, onSpawn: (p) => save({ current: { ...(run.current ?? {}), sessionPid: p } }) });
+    const before = o.readOnly ? treeState() : null;
+    let r;
+    try {
+      r = await runSession(root, { runId: run.id, ...o, onSpawn: (p) => save({ current: { ...(run.current ?? {}), sessionPid: p } }) });
+    } finally {
+      if (before) undoReadOnly(before, o);
+    }
     if (run.current?.sessionPid !== undefined) save({ current: { ...run.current, sessionPid: null } });
     if (r.quota) save({ quota: { ...r.quota, at: now().toISOString() } });
     if (r.limitHit) throw new Halt(STOP.limit);
@@ -575,8 +649,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
     }
 
     async function review(resume = null, prompt = null) {
-      checkpoint();
+      // The step first: a stop at this checkpoint (budget, owner, full drive) must continue with the review, not implement again.
       cur({ step: "review" });
+      checkpoint();
       models.add(rev.model);
       const r = await session({
         task: id,
@@ -615,9 +690,11 @@ export async function runEngine(root, opts = {}, deps = {}) {
       const prevHead = git1(["rev-parse", "HEAD"]).stdout.trim();
       const raise = config.escalation.raiseAfterFixRounds;
       let resume = run.current?.implementerSession ?? null;
+      let raisedNow = false;
       if (round > raise && !run.current?.raised) {
         impl = { ...impl, model: raiseTier(impl.model, config) };
         resume = null;
+        raisedNow = true;
         cur({ raised: true });
       } else if (round > raise + 1 && impl.agent !== "specialist" && !run.current?.specialist) {
         impl = { agent: "specialist", model: impl.model };
@@ -625,7 +702,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
         cur({ specialist: true });
       }
       models.add(impl.model);
-      cur({ model: impl.model, agent: impl.agent });
+      // Why each round happened and who fixed it, for the dashboard and the merged task's record.
+      const fixes = [...(run.current?.fixes ?? []), { round, why: oneLine(lines[0] ?? ""), model: impl.model, raised: raisedNow }];
+      cur({ model: impl.model, agent: impl.agent, fixes });
       const prompt = `Fix these blocking defects:\n${lines.join("\n")}${resume ? "" : `\nPackage: ${pkg.rel} on branch ${branch}.`}`;
       const r = await session({ task: id, step: "fix", phase: "fix", role: impl.agent, agent: impl.agent, model: impl.model, resume: resume ?? undefined, prompt });
       cur({ implementerSession: r.sessionId ?? run.current?.implementerSession, model: impl.model });
@@ -707,7 +786,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     }
     if (!f.ok) {
       const last = f.message.split("\n").filter(Boolean).at(-1) ?? "finish refused";
-      if (readState(root).task !== id) throw new Error(`finish refused after the merge started; fix by hand: ${last}`);
+      if (readState(root).task !== id) throw new Fatal(`finish refused after the merge started; fix by hand: ${last}`);
       skipWithQuestion(id, `finish refused: ${last}`, "the owner resolves what task finish names");
       return;
     }
@@ -722,6 +801,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
           title: pkg.title,
           result,
           rounds: cRound(),
+          fixes: run.current?.fixes ?? [],
           models: [...models],
           tokens: taskTokens(root, id).total,
           howToTry: builder.howToTry,
@@ -735,6 +815,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
 
   let reason;
   try {
+    diskCheck();
     if (opts.packageOnly) {
       checkpoint();
       await processFollowUps();
@@ -763,7 +844,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
         commitOnBase(["memory-bank"], `docs: ${merged.join(", ")} merged`);
         continue;
       }
-      if (n.kind === "none") throw new Halt(STOP.nothing);
+      if (n.kind === "none") throw new Halt(n.unknownDeps?.length ? `${STOP.nothing}: ${unknownDepsText(n.unknownDeps)}` : STOP.nothing);
       const before = run.tasks.length;
       await doTask(n.id);
       if (opts.once && run.tasks.length > before) throw new Halt(STOP.onceDone);
@@ -771,7 +852,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
   } catch (e) {
     if (!(e instanceof Halt)) {
       clearInterval(beat);
-      save({ status: "stopped", reason: `error: ${e.message}`, endedAt: now().toISOString() });
+      run = { ...run, status: e instanceof Fatal ? "stopped" : "crashed", reason: `error: ${e?.message ?? e}`, endedAt: now().toISOString() };
+      persist(now(), true);
       throw e;
     }
     reason = e.reason;
@@ -783,16 +865,106 @@ export async function runEngine(root, opts = {}, deps = {}) {
     ensureQuestions(root, run.questions, run.answered);
     commitOnBase(["memory-bank"], `docs: open questions from run ${run.id}`);
   }
-  save({ status: DONE_REASONS.has(reason) ? "done" : "stopped", reason, endedAt: now().toISOString(), spent: spent() });
-  const summaryFile = writeSummary(root, run);
-  pruneRuns(root, 20);
+  run = { ...run, status: DONE_REASONS.has(reason) ? "done" : "stopped", reason, endedAt: now().toISOString(), spent: spent() };
+  persist(now(), true);
+  let summaryFile = null;
+  try {
+    summaryFile = writeSummary(root, run);
+    pruneRuns(root, 20);
+  } catch (e) {
+    // e.g. the drive is full: the reason is in run.json already
+    warn(`darkforge run: could not write the run summary (${e.code ?? e.message})\n`);
+  }
   note(`darkforge run ${run.status}`, `${reason}; tasks merged: ${run.tasks.length}; skipped: ${run.skipped.length}`);
   return { status: run.status, reason, summaryFile };
 }
 
+// ---------- supervisor ----------
+
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** "error: <message>" followed by the stack frames, for the terminal or the run log. */
+const errorText = (e) => {
+  const frames = String(e?.stack ?? "").split("\n").filter((l) => /^\s+at /.test(l));
+  return `error: ${e?.message ?? e}\n${frames.length ? frames.join("\n") + "\n" : ""}`;
+};
+/** An engine that ran this long before dying was working: the restart count starts again. */
+const HEALTHY_MS = 10 * 60_000;
+const MAX_DELAY_MS = 10 * 60_000;
+
+/**
+ * One engine in a child process (`darkforge run --no-restart ...`), so that nothing that kills it (out of
+ * memory, a full drive, a kill from outside) takes the supervisor with it. Resolves { code, pid }.
+ */
+export function spawnEngine(root, args, { stdio = "inherit", onChild = () => {} } = {}) {
+  return new Promise((resolve) => {
+    const env = { ...process.env, DARKFORGE_RUN_SUPERVISOR: String(process.pid) };
+    const child = spawn(process.execPath, [DARKFORGE, "run", "--no-restart", ...args], { cwd: root, env, stdio, windowsHide: true });
+    onChild(child);
+    child.once("error", () => resolve({ code: 1, pid: child.pid ?? 0 }));
+    child.once("exit", (code) => resolve({ code: code ?? 1, pid: child.pid ?? 0 }));
+  });
+}
+
+/**
+ * Keep a run alive: start the engine (deps.attempt() -> { code, pid }), and when it crashed (exit code 1 with
+ * run.json saying `crashed`, or still `running` under the dead engine's pid) start it again after a backoff,
+ * at most run.maxRestarts times in a row. The engine continues the same run id, so its step and the tokens
+ * already counted against the budget carry over. Any other exit is final. Returns the exit code.
+ */
+export async function superviseRun(root, deps = {}) {
+  const attempt = deps.attempt;
+  const sleep = deps.sleep ?? sleepMs;
+  const now = deps.now ?? (() => new Date());
+  const say = deps.say ?? ((s) => process.stderr.write(s));
+  const note = deps.notify ?? notify;
+  const me = deps.pid ?? process.pid;
+  const loaded = loadConfig(root);
+  const max = loaded.ok ? Math.max(0, Math.floor(loaded.config.run.maxRestarts)) : 0;
+  const delayMs = loaded.ok ? Math.max(0, loaded.config.run.restartDelaySeconds) * 1000 : 0;
+  const mark = (patch) => {
+    try {
+      writeRun(root, patch, now(), { fallback: true });
+    } catch {
+      // nothing more can be done here; the next engine start still sees the stale run
+    }
+  };
+  let inRow = 0;
+  for (;;) {
+    sweepTemp(dfDir(root));
+    const t0 = now().getTime();
+    const { code, pid } = await attempt();
+    if (code !== 1) return code;
+    const r = readRun(root);
+    const died = !!r && r.pid === pid && (r.status === "running" || r.status === "stopping") && !pidAlive(pid);
+    if (!r || r.pid !== pid || !(r.status === "crashed" || died)) return code;
+    const why =
+      r.status === "crashed" && r.reason
+        ? r.reason
+        : `engine exited without a reason (exit code ${code}); the usual causes are a kill from outside, low memory or a full drive`;
+    if (now().getTime() - t0 >= HEALTHY_MS) inRow = 0;
+    inRow += 1;
+    const endedAt = r.endedAt ?? now().toISOString();
+    if (inRow > max) {
+      const reason = max > 0 ? `${why}; gave up after ${max} restarts` : why;
+      mark({ status: "crashed", reason, endedAt, restart: null, supervisorPid: null });
+      say(`darkforge run: ${reason}\n`);
+      note("darkforge run crashed", reason);
+      return 1;
+    }
+    const wait = Math.min(delayMs * 2 ** (inRow - 1), MAX_DELAY_MS);
+    mark({ status: "crashed", reason: why, endedAt, restart: { n: inRow, max, at: new Date(now().getTime() + wait).toISOString() }, supervisorPid: me });
+    say(`darkforge run: the engine stopped unexpectedly (${why}); restart ${inRow} of ${max} in ${Math.round(wait / 1000)} s\n`);
+    await sleep(wait);
+    const again = readRun(root);
+    // Stopped by the owner, or another run started meanwhile: nothing to restart.
+    if (!again || again.status !== "crashed" || again.pid !== pid) return 2;
+  }
+}
+
 // ---------- CLI ----------
 
-const USAGE = "usage: darkforge run [--once] [--budget <tokens>] [--allow-push]\n       darkforge run --package-only\n       darkforge run stop [--now]\n       darkforge run status\n";
+const USAGE =
+  "usage: darkforge run [--once] [--budget <tokens>] [--allow-push] [--no-restart]\n       darkforge run --package-only\n       darkforge run stop [--now]\n       darkforge run status\n";
 
 export async function runCommand(args, ctx) {
   const root = findProjectRoot(ctx.cwd);
@@ -802,7 +974,7 @@ export async function runCommand(args, ctx) {
   }
   const [sub, ...rest] = args;
   if (sub === "status" && rest.length === 0) {
-    const r = readRun(root);
+    const r = runView(root);
     if (!r) {
       ctx.stdout("no run yet\n");
       return 0;
@@ -815,32 +987,88 @@ export async function runCommand(args, ctx) {
     return 0;
   }
   if (sub === "stop" && (rest.length === 0 || (rest.length === 1 && rest[0] === "--now"))) {
-    const lock = runLock(root);
-    if (!lock.held) {
-      ctx.stdout("no run is active\n");
-      return 0;
-    }
-    if (rest[0] === "--now") {
-      killPid(lock.pid);
-      abortRun(root);
-      ctx.stdout("run stopped\n");
-      return 0;
-    }
-    writeRequest(root, "stop");
-    ctx.stdout("stop requested\n");
+    ctx.stdout(`${stopRun(root, { now: rest[0] === "--now" }).message}\n`);
     return 0;
   }
   const o = {};
+  let supervised = true;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--once") o.once = true;
     else if (args[i] === "--allow-push") o.allowPush = true;
     else if (args[i] === "--package-only") o.packageOnly = true;
+    else if (args[i] === "--no-restart") supervised = false;
     else if (args[i] === "--budget" && /^\d+$/.test(args[i + 1] ?? "")) o.budget = Number(args[++i]);
     else {
       ctx.stderr(USAGE);
       return 1;
     }
   }
+  return supervised ? supervisedRun(root, args, ctx) : engineRun(root, o, ctx);
+}
+
+/** `darkforge run`: the engine in a child process, restarted when it crashes. */
+export async function supervisedRun(root, args, ctx, deps = {}) {
+  const signals = deps.signals ?? process;
+  const spawnOne = deps.spawn ?? spawnEngine;
+  const kill = deps.kill ?? killPid;
+  const platform = deps.platform ?? process.platform;
+  let child = null;
+  let wake = null;
+  let stopped = null;
+  const stopRecorded = () => abortRun(root, { kill: () => {} });
+  // Ctrl+C, a closed terminal or a kill: stop the engine and its claude session with this process.
+  const onSignal = (sig) => {
+    stopped = sig;
+    if (child && child.exitCode === null && child.signalCode === null) {
+      // A console Ctrl+C on Windows reaches the engine too, and it stops itself; any other case is passed on.
+      if (platform !== "win32") child.kill(sig);
+      else if (sig !== "SIGINT") {
+        kill(child.pid);
+        abortRun(root, { kill });
+      }
+    } else {
+      // No engine (waiting to restart, or it has just exited): mark the run stopped here.
+      stopRecorded();
+      wake?.();
+    }
+  };
+  const sigs = ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const sig of sigs) signals.on(sig, onSignal);
+  try {
+    const code = await superviseRun(root, {
+      attempt: async () => {
+        if (stopped) return { code: 2, pid: 0 };
+        const r = await spawnOne(root, args, { onChild: (c) => (child = c) });
+        child = null;
+        return stopped && r.code === 1 ? { code: 2, pid: r.pid } : r;
+      },
+      sleep: (ms) =>
+        new Promise((resolve) => {
+          // A signal that came before the wait began must not be waited out.
+          if (stopped) return resolve();
+          const timer = setTimeout(resolve, ms);
+          wake = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        }),
+      say: ctx.stderr,
+      notify: deps.notify,
+    });
+    if (!stopped) return code;
+    // The supervisor may have recorded a crash and a pending restart after the signal: the owner's stop wins.
+    const r = readRun(root);
+    if (r && (r.status === "crashed" || r.restart)) stopRecorded();
+    return stopped === "SIGINT" ? 130 : 143;
+  } finally {
+    for (const sig of sigs) signals.off(sig, onSignal);
+  }
+}
+
+/** `darkforge run --no-restart`: the engine itself. Exit code 0 done, 2 stopped, 1 crashed (reason in run.json). */
+async function engineRun(root, o, ctx) {
+  const supervisorPid = Number(process.env.DARKFORGE_RUN_SUPERVISOR);
+  if (Number.isInteger(supervisorPid) && supervisorPid > 0) o.supervisorPid = supervisorPid;
   // Ctrl+C, a closed terminal or a kill: on macOS/Linux the claude session is in its own process group and
   // would not get the signal, so stop it here before exiting.
   const onSignal = (sig) => {
@@ -850,14 +1078,34 @@ export async function runCommand(args, ctx) {
       process.exit(sig === "SIGINT" ? 130 : 143);
     }
   };
+  // An error outside the engine's own call chain (a timer, a stream) would end node with a bare stack and
+  // leave run.json saying `running`: record it like any other crash.
+  const onUncaught = (e) => {
+    try {
+      if (readRun(root)?.pid === process.pid) {
+        writeRun(root, { status: "crashed", reason: `error: ${e?.message ?? e}`, endedAt: new Date().toISOString() }, new Date(), { fallback: true });
+      }
+    } catch {
+      // the stack below is all that is left
+    }
+    ctx.stderr(errorText(e));
+    process.exit(1);
+  };
   const sigs = ["SIGINT", "SIGTERM", "SIGHUP"];
   for (const sig of sigs) process.on(sig, onSignal);
+  process.on("uncaughtException", onUncaught);
+  process.on("unhandledRejection", onUncaught);
   let r;
   try {
     r = await runEngine(root, o);
+  } catch (e) {
+    ctx.stderr(errorText(e));
+    return 1;
   } finally {
     for (const sig of sigs) process.off(sig, onSignal);
+    process.off("uncaughtException", onUncaught);
+    process.off("unhandledRejection", onUncaught);
   }
-  ctx.stdout(`run ${r.status}: ${r.reason}\nsummary: ${r.summaryFile}\n`);
+  ctx.stdout(`run ${r.status}: ${r.reason}\n${r.summaryFile ? `summary: ${r.summaryFile}\n` : ""}`);
   return DONE_REASONS.has(r.reason) ? 0 : 2;
 }

@@ -225,3 +225,46 @@ test("manual-orch: 25 orchestrator records after the review still flow into fini
   assert.equal(f.flowInto, "finish");
   assert.deepEqual(states(f), ["done", "done", "upcoming"]);
 });
+
+const withFixes = (fixes) => (root) => {
+  const file = path.join(root, ".darkforge", "run.json");
+  const r = JSON.parse(fs.readFileSync(file, "utf8"));
+  r.current.fixes = fixes;
+  fs.writeFileSync(file, JSON.stringify(r));
+};
+
+test("fix rounds carry their reasons and a raised model to the flow", (t) => {
+  const f = flowOf(t, "run-review2", withFixes([
+    { round: 1, why: "src/a.js:3 — sum('1',2) gives '12' — blocking", model: "sonnet", raised: false },
+    { round: 2, why: "gate: lint 1 error", model: "opus", raised: true },
+  ]));
+  assert.deepEqual(f.fix.history, [
+    { round: 1, why: "src/a.js:3 — sum('1',2) gives '12' — blocking", model: "sonnet", raised: false },
+    { round: 2, why: "gate: lint 1 error", model: "opus", raised: true },
+  ]);
+  assert.equal(f.fix.why, "gate: lint 1 error");
+  assert.equal(f.fix.raised, true);
+});
+
+test("fix history from run.json is untrusted: junk is dropped, long reasons are cut", (t) => {
+  const f = flowOf(t, "run-review2", withFixes([null, "x", { round: "1", why: 5 }, { round: 2, why: "y".repeat(500), model: 7, raised: "yes" }]));
+  assert.deepEqual(f.fix.history, [{ round: 2, why: "y".repeat(200), model: null, raised: false }]);
+  assert.equal(f.fix.raised, false);
+  const none = flowOf(t, "run-review2", withFixes({ not: "a list" }));
+  assert.deepEqual(none.fix.history, []);
+  assert.equal(none.fix.why, null);
+});
+
+test("a merged task keeps its fix rounds in the run data", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "df flow "));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  applyInit(root, {});
+  scenario(root, "run-review2");
+  const file = path.join(root, ".darkforge", "run.json");
+  const r = JSON.parse(fs.readFileSync(file, "utf8"));
+  r.tasks = [{ id: "T31", title: "x", result: "merged", rounds: 2, fixes: [{ round: 1, why: "a", model: "sonnet", raised: false }, { round: 2, why: "b", model: "sonnet", raised: false }] }];
+  fs.writeFileSync(file, JSON.stringify(r));
+  const t31 = collect(root).run.tasks[0];
+  assert.equal(t31.rounds, 2);
+  assert.deepEqual(t31.fixes.map((x) => x.why), ["a", "b"]);
+});

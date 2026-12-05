@@ -366,7 +366,7 @@ test("collect includes run activity without contents", (t) => {
   fs.mkdirSync(runs, { recursive: true });
   const old = new Date(Date.now() - 20 * 60_000).toISOString();
   fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({
-    id: "r1", status: "running", pid: process.pid, mode: "phase", startedAt: old, spent: 1200, budget: 5000,
+    id: "r1", status: "running", pid: process.pid, heartbeat: new Date().toISOString(), mode: "phase", startedAt: old, spent: 1200, budget: 5000,
     current: { task: "002", step: "review", round: 1 }, skipped: [{ task: "003", reason: "blocked: key", q: "Q-02" }],
     autoDecisions: [{ id: "D-001", task: "002", choice: "A", state: "pending" }], quota: { status: "allowed", fiveHour: 0.2, sevenDay: 0.5 },
   }));
@@ -489,4 +489,16 @@ test("template: a shown tooltip is refilled after each update and each tick; sta
   assert.match(t, /refreshTip\(\);\n}/, "render() ends by refilling the tooltip");
   assert.match(t, /setInterval\(\(\)=>\{paintPipe\(\);refreshTip\(\);\},3e4\)/);
   assert.match(t, /id="nextCmd"[^\n]*data-copy="c3"/);
+});
+
+test("template: the fix loop shows why, where it returns, a raised model, and the rounds of a merged task", () => {
+  const t = TPL();
+  const s = t.match(/<script>([\s\S]*)<\/script>/)[1];
+  assert.match(t, /<p class="fixwhy" id="fixWhy" hidden><\/p>/, "a line for the latest round's reason");
+  assert.match(s, /\$\("#fixWhy"\)\.textContent=/, "the reason is set as text, never as HTML");
+  assert.match(s, /det\("fix",f\.fix,[^\n]*→ Review/, "while fixing, the loop says it returns to Review");
+  assert.match(s, /det\("fix",f\.fix,[^\n]*d\.raised[^\n]*↑/, "a raised model is marked on the loop");
+  assert.match(s, /function tipItem[\s\S]*?x==="fix"[\s\S]*?history/, "the fix tooltip lists each round");
+  assert.match(s, /function tipNode[\s\S]*?runTask\(/, "a task's tooltip shows its fix rounds");
+  assert.match(s, /function drawerView[\s\S]*?runTask\([\s\S]*?esc\(x\.why\)/, "the task drawer lists the rounds' reasons, escaped");
 });

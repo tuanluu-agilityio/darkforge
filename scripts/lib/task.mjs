@@ -121,10 +121,9 @@ export function parkTask(root, id, { reason = "" } = {}) {
     const dirty = step(root, "git", ["status", "--porcelain", "--", ...DIRTY_PATHSPEC]).stdout.trim();
     if (dirty) {
       const why = String(reason).replace(/\s+/g, " ").trim().slice(0, 60) || "no reason given";
-      step(root, "git", ["add", "-A"]);
-      // Run files are local state, never committed (projects set up before 0.7.0 may not ignore them).
-      step(root, "git", ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", ".darkforge/run.json", ".darkforge/runs", ".darkforge/run-requests"]);
-      step(root, "git", ["commit", "-q", "-m", `wip: blocked (${why})`]);
+      // .darkforge/ holds local state and temp files (not every project ignores all of them): never staged here.
+      step(root, "git", ["add", "-A", "--", ".", ":(exclude).darkforge"]);
+      if (step(root, "git", ["diff", "--cached", "--name-only"]).stdout.trim()) step(root, "git", ["commit", "-q", "-m", `wip: blocked (${why})`]);
     }
     step(root, "git", ["switch", git.baseBranch]);
     writeState(root, { task: null, phase: null });
@@ -180,6 +179,12 @@ function checkPreconditions(root, git, id) {
     if (n) return { branch, alreadyMerged: n };
   }
   if (!gateFresh(root)) {
+    // Name what makes the tree dirty: "commit first" alone left owners hunting for a stray log file.
+    const dirty = step(root, "git", ["status", "--porcelain", "--", ...DIRTY_PATHSPEC]).stdout.split(/\r?\n/).filter((l) => l.trim());
+    if (dirty.length) {
+      const shown = dirty.slice(0, 10).map((l) => l.trim()).join(", ") + (dirty.length > 10 ? ` and ${dirty.length - 10} more` : "");
+      throw new Stop(`refused: the working tree is not clean, so the gate result cannot stand for this commit: ${shown}; commit or remove ${dirty.length > 1 ? "them" : "it"}, then re-run`);
+    }
     throw new Stop("refused: gate has not passed on this commit with a clean tree; run `darkforge gate` after committing");
   }
   const head = step(root, "git", ["rev-parse", "HEAD"]).stdout.trim();

@@ -74,6 +74,34 @@ test("rule 4: task row required, prefix is exact", () => {
   assert.equal(lintMemory(project({})).ok, true);
 });
 
+test("rule 5: a Depends cell of an open task may hold only task ids", () => {
+  const plan = (deps) =>
+    `# Phase 1: Core
+
+## Tasks
+
+| Task | Title | Depends | Risk |
+|---|---|---|---|
+| 001 | One | none | low |
+| 002 | Two | ${deps} | low |
+`;
+  const withPlan = (deps, progress) => {
+    const dir = project({ progress });
+    fs.mkdirSync(path.join(dir, "docs", "plans"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "docs", "plans", "phase-1-core.md"), plan(deps));
+    return dir;
+  };
+  const r = lintMemory(withPlan("001, spike S1"));
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.problems, [
+    'docs/plans/phase-1-core.md: task 002 depends on "spike", "S1", which are not task ids; the Depends column takes task ids or "none" (rule 5)',
+  ]);
+  assert.equal(lintMemory(withPlan("001")).ok, true);
+  assert.equal(lintMemory(withPlan("-")).ok, true);
+  // A task already done is history: its cell no longer blocks anything.
+  assert.equal(lintMemory(withPlan("001, spike S1", "| Task | Branch | Agent | Model | Status | Tokens |\n|---|---|---|---|---|---|\n| 002 | task/002-x | builder | sonnet | done | - |\n")).ok, true);
+});
+
 test("CLI: memory lint", async () => {
   const run = async (dir, args = ["lint"]) => {
     let out = "", err = "";

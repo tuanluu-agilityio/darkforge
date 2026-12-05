@@ -82,3 +82,10 @@ for (const n of ['builder', 'specialist', 'scaffolder']) {
     for (const s of ['`DONE`', 'BLOCKED:', 'QUESTION:', 'Decisions:', 'How to try:', '3 approaches']) assert.ok(t.includes(s), `${n} lacks ${s}`);
   });
 }
+
+test('read-only reviewers write scratch output outside the repository', () => {
+  for (const n of ['reviewer', 'security-reviewer']) {
+    const t = readFileSync(join(dir, `${n}.md`), 'utf8');
+    assert.ok(t.includes('outside the repository'), `${n}.md does not say where scratch output goes`);
+  }
+});

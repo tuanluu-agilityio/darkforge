@@ -12,6 +12,14 @@ const who = (v) => {
 };
 const int = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
 
+/** Fix rounds as run.json records them ({ round, why, model, raised }); untrusted, so junk entries are dropped. */
+export function fixHistory(v) {
+  if (!Array.isArray(v)) return [];
+  return v
+    .filter((x) => obj(x) && Number.isInteger(x.round) && x.round > 0 && typeof x.why === "string")
+    .map((x) => ({ round: x.round, why: x.why.slice(0, 200), model: str(x.model), raised: x.raised === true }));
+}
+
 export function flowModel(d = {}) {
   const state = obj(d?.state) ?? {};
   const run = obj(d?.run);
@@ -87,6 +95,10 @@ export function flowModel(d = {}) {
     const detour = (k) => (stepCount(k) > 0 ? { state: focus === k ? "current" : "done", count: stepCount(k), at: stepAt(k), who: roleOf(k) } : null);
     decide = detour("decide");
     fix = detour("fix");
+    if (fix) {
+      const history = fixHistory(cur.fixes);
+      fix = { ...fix, history, why: history.at(-1)?.why ?? null, raised: history.some((x) => x.raised) };
+    }
   } else if (mode === "manual" && int(state.round) > 0) {
     fix = { state: focus === "fix" ? "current" : "done", count: state.round, at: focus === "fix" ? str(state.since) : null, who: roleOf("fix") };
   }

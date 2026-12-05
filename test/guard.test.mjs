@@ -244,7 +244,7 @@ test("hooks.json registers model-guard in exec form and runs from a plugin root 
 
   // Simulate Claude Code: copy the plugin files under a root with a space and substitute the placeholder.
   const pluginRoot = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "darkforge plugin ")), "plug in");
-  for (const rel of ["hooks/model-guard.mjs", "scripts/lib/guard.mjs", "scripts/lib/config.mjs", "scripts/lib/models.mjs", "scripts/lib/state.mjs"]) {
+  for (const rel of ["hooks/model-guard.mjs", "scripts/lib/guard.mjs", "scripts/lib/config.mjs", "scripts/lib/models.mjs", "scripts/lib/state.mjs", "scripts/lib/atomic.mjs"]) {
     fs.mkdirSync(path.dirname(path.join(pluginRoot, rel)), { recursive: true });
     fs.copyFileSync(path.join(repo, rel), path.join(pluginRoot, rel));
   }

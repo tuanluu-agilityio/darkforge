@@ -197,6 +197,16 @@ test("finish: tokens, memory-bank commit, lint, gate, merge, ledger row", (t) =>
   assert.deepEqual(readState(root), { task: null, phase: null, lastTask: "001" });
 });
 
+test("finish: a dirty tree is refused by name, so the owner knows which file to commit or remove", (t) => {
+  const root = project(t);
+  workDone(root);
+  fs.writeFileSync(path.join(root, "gate013.log"), "scratch\n");
+  const r = finishTask(root, "001", { title: "Demo" });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /refused: the working tree is not clean, so the gate result cannot stand for this commit: \?\? gate013\.log; commit or remove it, then re-run/);
+  assert.equal(git(root, "branch", "--show-current"), "task/001-demo");
+});
+
 test("finish: failing gate stops before the merge with a fix-round hint; re-run after the fix merges", (t) => {
   const root = project(t, { gateOk: false });
   workDone(root);

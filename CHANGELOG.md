@@ -2,6 +2,31 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Unattended runs on Windows no longer die on `EPERM: operation not permitted, rename ... run.json` (or `state.json`). Replacing a state file fails for a moment while another process has it open (a dashboard or hook reading it, antivirus); the rename is now retried with a short backoff on `EPERM`, `EBUSY` and `EACCES`, and the temp file is removed when it still fails. A `run.json` write that still fails is reported and written again at the next step; it no longer ends the run.
+- Temp files of state writes (`.darkforge/*.tmp`) no longer make the working tree dirty: `init` git-ignores them, a run adds the pattern to `.git/info/exclude` in projects set up earlier, the gate's clean-tree check skips them, and a run removes those left by dead processes when it starts. Before, a leftover temp file made `task finish` refuse ("gate has not passed on this commit with a clean tree").
+- The `wip: blocked` commit of a task set aside never stages anything under `.darkforge/` (it used to commit a leftover temp file).
+- `run status` and the dashboard no longer show `running` for a run whose engine is gone: they show `stale` with the last heartbeat, or `crashed` with the reason.
+- An engine error is printed with its stack and recorded in `run.json` (status `crashed`, the reason), also when it happens outside the engine's own call chain. Before, the run could end with only `Node.js v24...` on screen and `running` in `run.json`.
+- A stop between the implementer and the review (budget, owner, full drive) continues with the review; it used to run the implementer again.
+- A `Depends` cell holding anything but task ids (for example `004, spike S1`) is named: `task next` prints `none (task 005 depends on "spike", "S1": ...)`, a run stops with `nothing runnable: ...`, and `memory lint` (so also `task finish` of the plan branch) refuses it. Before, the task could never run and nothing said why.
+
+### Added
+
+- `darkforge run` restarts a crashed engine by itself: the engine runs in a child process, and after a crash it is started again after `run.restartDelaySeconds` (default 45, doubling up to 10 minutes), at most `run.maxRestarts` times in a row (default 5). The run continues under the same id from its open step, with the tokens already spent counted against the budget. `run stop` and the dashboard's Stop cancel a pending restart; `--no-restart` runs the engine alone.
+- Stop reason `disk full`: free space on the project's drive is checked before each step, and the run stops with a clear reason below `run.minFreeMb` (default 500; 0 = no check).
+
+### Changed
+
+- An engine error ends the run with status `crashed` (was `stopped` with reason `error: ...`); only an error after the merge started, which needs the owner, still ends `stopped`. A crashed run is continued by the next `darkforge run` under the same run id, like a stale one.
+- Exit codes of `darkforge run`: 0 done, 2 stopped, 1 crashed after the restarts were used up (or refused to start).
+
+### Known issues
+
+- `dashboard --watch` reads `run.json` and `state.json` each time they change; on Windows that is enough to make a rename fail (reproduced: about one rename in four fails against a process that reads the file in a loop). The retry covers it; whether the dashboard was the reader in the reported crashes is not proven.
+- A session that changes `.darkforge/config.json` or leaves an untracked file under `.darkforge/` and is then set aside leaves that change in the working tree, where the next task refuses to start on it.
+
 ## [0.8.0] - 2026-12-03
 
 ### Changed

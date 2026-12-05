@@ -33,9 +33,34 @@ function progressRows(root) {
 }
 
 /**
+ * Dependency cells that can never be satisfied: an open task naming something that is not a task (no plan
+ * has it, progress.md has no row for it), e.g. "004, spike S1". [{ task, deps, file }], plan and table order.
+ */
+export function unknownDeps(root, plans = phasePlans(root), progress = progressRows(root)) {
+  const known = new Set([...plans.flatMap((p) => p.tasks.map((t) => t.id)), ...progress.keys()]);
+  const out = [];
+  for (const p of plans) {
+    for (const t of p.tasks) {
+      if (progress.get(t.id) === "done") continue;
+      const deps = t.deps.filter((d) => !known.has(d));
+      if (deps.length) out.push({ task: t.id, deps, file: p.file });
+    }
+  }
+  return out;
+}
+
+/** One line naming each unknown dependency and where to fix it. */
+export function unknownDepsText(list) {
+  const tasks = list.map((u) => `task ${u.task} depends on ${u.deps.map((d) => `"${d}"`).join(", ")}`).join("; ");
+  const files = [...new Set(list.map((u) => u.file))].join(", ");
+  return `${tasks}: not task ids, so these tasks can never run; fix the Depends column of ${files}`;
+}
+
+/**
  * The next runnable task of the current phase: the lowest-numbered phase plan whose P<N> row is done
  * and that has no P<N>R* row done. In table order: not done, not skipped, dependencies all done
- * ("auto-merge pending" is not done), and no "Waiting on owner" row naming it.
+ * ("auto-merge pending" is not done), and no "Waiting on owner" row naming it. When nothing can run, `none`
+ * carries the dependencies that are not task ids (unknownDeps), so the reason is not hidden.
  */
 export function nextTask(root, { skipped } = {}) {
   const skip = new Set(skipped ?? runSkipped(root));
@@ -55,7 +80,10 @@ export function nextTask(root, { skipped } = {}) {
   }
   const pending = open.filter((t) => progress.get(t.id)?.includes("pending")).map((t) => t.id);
   if (pending.length) return { kind: "waiting-merge", ids: pending };
-  return { kind: "none", skipped: open.filter((t) => skip.has(t.id)).map((t) => t.id) };
+  const none = { kind: "none", skipped: open.filter((t) => skip.has(t.id)).map((t) => t.id) };
+  const unknown = unknownDeps(root, undefined, progress).filter((u) => u.file === phase.file);
+  if (unknown.length) none.unknownDeps = unknown;
+  return none;
 }
 
 /** One line for df task next. */
@@ -63,5 +91,6 @@ export function formatNext(r) {
   if (r.kind === "task") return `task ${r.id}`;
   if (r.kind === "waiting-merge") return `waiting-merge ${r.ids.join(" ")}`;
   if (r.kind === "phase-review") return `phase-review P${r.phase}`;
+  if (r.kind === "none" && r.unknownDeps?.length) return `none (${unknownDepsText(r.unknownDeps)})`;
   return r.kind;
 }

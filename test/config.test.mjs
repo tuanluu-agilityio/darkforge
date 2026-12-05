@@ -124,6 +124,7 @@ test("config: run defaults", () => {
   assert.deepEqual(r.config.run, {
     autonomy: "decide-safe", budgetTokens: 0, sessionTimeoutMinutes: 45, stallWarnMinutes: 10, allowPush: false, allowWeb: false,
     denyRead: [], keepPlugins: ["darkforge"], sessionMaxUsd: 0, pluginDir: "", claudeCommand: "claude",
+    maxRestarts: 5, restartDelaySeconds: 45, minFreeMb: 500,
   });
 });
 

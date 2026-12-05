@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { applyInit } from "../scripts/lib/init.mjs";
-import { nextTask } from "../scripts/lib/next.mjs";
+import { nextTask, unknownDeps } from "../scripts/lib/next.mjs";
 import { main } from "../scripts/darkforge.mjs";
 
 const PLAN =
@@ -88,4 +88,43 @@ test("cli prints waiting-merge and phase-review forms", async (t) => {
 test("final #5: a second phase review (P1R2) counts as reviewed", (t) => {
   const root = project(t, { rows: { "001": "done", "002": "done", "003": "done", "004": "done", P1R2: "done" } });
   assert.deepEqual(nextTask(root), { kind: "plan" });
+});
+
+// A Depends cell holding anything but task ids (darkrec, 2026-12-05: "004, spike S1") used to make the task
+// unrunnable without a word.
+const ODD_PLAN =
+  "# Phase 1: Core\n\n## Tasks\n\n| Task | Title | Depends | Risk |\n|---|---|---|---|\n" +
+  "| 001 | One | none | low |\n| 002 | Two | 001, spike S1 | low |\n| 003 | Three | 002 | low |\n| 004 | Four | spike S2 | low |\n";
+
+test("a dependency that is not a task id is named when nothing can run", (t) => {
+  const root = project(t, { rows: { "001": "done" }, planFile: ODD_PLAN });
+  assert.deepEqual(nextTask(root), {
+    kind: "none",
+    skipped: [],
+    unknownDeps: [
+      { task: "002", deps: ["spike", "S1"], file: "docs/plans/phase-1-core.md" },
+      { task: "004", deps: ["spike", "S2"], file: "docs/plans/phase-1-core.md" },
+    ],
+  });
+  assert.deepEqual(unknownDeps(root), nextTask(root).unknownDeps);
+});
+
+test("cli: task next names the unknown dependency instead of a bare none", async (t) => {
+  const root = project(t, { rows: { "001": "done" }, planFile: ODD_PLAN });
+  let out = "";
+  await main(["task", "next"], { cwd: root, stdout: (s) => (out += s), stderr: () => {} });
+  assert.equal(
+    out,
+    'none (task 002 depends on "spike", "S1"; task 004 depends on "spike", "S2": not task ids, so these tasks can never run; fix the Depends column of docs/plans/phase-1-core.md)\n',
+  );
+});
+
+test("known dependencies are not reported: ids of this plan, of another plan, of progress.md; done tasks are left alone", (t) => {
+  const plan =
+    "# Phase 1: Core\n\n## Tasks\n\n| Task | Title | Depends | Risk |\n|---|---|---|---|\n" +
+    "| 001 | One | legacy stuff | low |\n| 002 | Two | 001, 900, P0 | low |\n| 003 | Three | 002 | low |\n";
+  const root = project(t, { rows: { "001": "done", P0: "done" }, planFile: plan });
+  fs.writeFileSync(path.join(root, "docs", "plans", "phase-2-more.md"), "# Phase 2: More\n\n## Tasks\n\n| Task | Title | Depends | Risk |\n|---|---|---|---|\n| 900 | Later | none | low |\n");
+  assert.deepEqual(unknownDeps(root), []);
+  assert.deepEqual(nextTask(root), { kind: "none", skipped: [] });
 });

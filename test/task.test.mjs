@@ -24,7 +24,7 @@ const ACTIVE = "# Active\n\n## Where we are\nx\n\n## Next\ny\n\n## Waiting on ow
 const MB_DIFF = "memory-bank/activeContext.md\nmemory-bank/progress.md\nsrc/a.rs\n";
 const URL = "https://github.com/o/r/pull/42\n";
 const STATUS =
-  "git status --porcelain -- . :(exclude).darkforge/state.json :(exclude).darkforge/gate.json :(exclude).darkforge/offsets :(exclude).darkforge/ledger.jsonl :(exclude).darkforge/run.json :(exclude).darkforge/runs :(exclude).darkforge/run-requests";
+  "git status --porcelain -- . :(exclude).darkforge/state.json :(exclude).darkforge/gate.json :(exclude).darkforge/offsets :(exclude).darkforge/ledger.jsonl :(exclude).darkforge/run.json :(exclude).darkforge/runs :(exclude).darkforge/run-requests :(exclude).darkforge/*.tmp";
 
 /** Temp project (name contains spaces) with config, memory bank and a fresh gate record. */
 function project(git = {}, { gate = true, task = "7" } = {}) {

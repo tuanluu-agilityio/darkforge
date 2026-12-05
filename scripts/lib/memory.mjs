@@ -1,8 +1,9 @@
-// Memory-bank lint: keeps activeContext.md short and current.
+// Memory-bank lint: keeps activeContext.md short and current, and phase plans runnable.
 import fs from "node:fs";
 import path from "node:path";
 import { findProjectRoot } from "./config.mjs";
 import { readState } from "./state.mjs";
+import { unknownDeps } from "./next.mjs";
 
 const MAX_LINES = 60;
 const HEADINGS = ["## Where we are", "## Next", "## Waiting on owner"];
@@ -55,6 +56,11 @@ export function lintMemory(root) {
       });
       if (!has) problems.push(`memory-bank/progress.md: no row starting with "| ${task}" (rule 4)`);
     }
+  }
+  // A Depends cell naming something that is not a task (a spike, a note) blocks its task for good.
+  for (const u of unknownDeps(root)) {
+    const names = u.deps.map((d) => `"${d}"`).join(", ");
+    problems.push(`${u.file}: task ${u.task} depends on ${names}, which ${u.deps.length > 1 ? "are not task ids" : "is not a task id"}; the Depends column takes task ids or "none" (rule 5)`);
   }
   return { ok: problems.length === 0, problems };
 }

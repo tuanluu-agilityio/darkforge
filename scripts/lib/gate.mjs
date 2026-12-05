@@ -29,6 +29,8 @@ export const DIRTY_PATHSPEC = [
   ":(exclude).darkforge/run.json",
   ":(exclude).darkforge/runs",
   ":(exclude).darkforge/run-requests",
+  // temp files of atomic writes (atomic.mjs); one can be left behind when a process is killed mid-write
+  ":(exclude).darkforge/*.tmp",
 ];
 
 /** True when the working tree has uncommitted or untracked changes, or when `git status` fails. */

@@ -2,6 +2,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { writeFileAtomic } from "./atomic.mjs";
 
 export const PHASES = ["implement", "review", "fix", "orchestrator"];
 
@@ -9,12 +10,7 @@ const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const stateFile = (root) => path.join(root, ".darkforge", "state.json");
 const defaults = () => ({ task: null, phase: null });
 
-function writeAtomic(file, value) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n");
-  fs.renameSync(tmp, file);
-}
+const writeAtomic = (file, value) => writeFileAtomic(file, JSON.stringify(value, null, 2) + "\n");
 
 function readJson(file) {
   try {

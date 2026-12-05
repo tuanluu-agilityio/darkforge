@@ -366,7 +366,7 @@ test("collect includes run activity without contents", (t) => {
   fs.mkdirSync(runs, { recursive: true });
   const old = new Date(Date.now() - 20 * 60_000).toISOString();
   fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({
-    id: "r1", status: "running", pid: process.pid, mode: "phase", startedAt: old, spent: 1200, budget: 5000,
+    id: "r1", status: "running", pid: process.pid, heartbeat: new Date().toISOString(), mode: "phase", startedAt: old, spent: 1200, budget: 5000,
     current: { task: "002", step: "review", round: 1 }, skipped: [{ task: "003", reason: "blocked: key", q: "Q-02" }],
     autoDecisions: [{ id: "D-001", task: "002", choice: "A", state: "pending" }], quota: { status: "allowed", fiveHour: 0.2, sevenDay: 0.5 },
   }));

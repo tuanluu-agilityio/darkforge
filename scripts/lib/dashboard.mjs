@@ -13,6 +13,7 @@ import { PRICES_AS_OF, costOf, modelKey, priceFor, resolvePrices } from "./price
 import { nextTask } from "./next.mjs";
 import { flowModel } from "./dashboard-flow.mjs";
 import { PHASES, readState } from "./state.mjs";
+import { restartPending, runView } from "./runfile.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (file) => {
@@ -213,6 +214,9 @@ function runInfo(root, config, now) {
     return null;
   }
   if (!r || typeof r !== "object" || typeof r.id !== "string" || !/^[A-Za-z0-9-]+$/.test(r.id)) return null;
+  // A run whose engine is gone reads `stale` with the reason; a crashed run that waits to restart says so.
+  const waitingRestart = restartPending(r);
+  r = runView(root, now.getTime(), r);
   const events = (read(path.join(root, ".darkforge", "runs", `${r.id}.jsonl`)) ?? "")
     .split(/\r?\n/)
     .filter(Boolean)
@@ -245,6 +249,7 @@ function runInfo(root, config, now) {
     id: r.id,
     status: r.status ?? "",
     reason: r.reason ?? null,
+    restartPending: waitingRestart,
     mode: r.mode ?? "",
     endedAt: str(r.endedAt),
     followUp: str(r.followUps?.[0]?.id),

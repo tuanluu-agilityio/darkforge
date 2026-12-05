@@ -24,7 +24,7 @@ UI prototype (optional): if the `grill` summary says `UI prototype recommended: 
 Copy `${CLAUDE_PLUGIN_ROOT}/templates/phase-plan.md` to `docs/plans/phase-N-<slug>.md` and fill it:
 - Goal: one paragraph, observable.
 - Review Focus: the risks a reviewer must probe, each naming the test that covers it.
-- Tasks table: id (next free number after those in `progress.md` and `docs/tasks/`, three digits), title, dependencies, risk, implementer/model and reviewer/model from the `model-routing` skill, acceptance, test names. One branch and one session per task.
+- Tasks table: id (next free number after those in `progress.md` and `docs/tasks/`, three digits), title, dependencies (task ids or `none` only: a spike or note there blocks the task for good, and `df memory lint` refuses it), risk, implementer/model and reviewer/model from the `model-routing` skill, acceptance, test names. One branch and one session per task.
 - Exit checklist: keep the template items; add phase-specific ones.
 
 ## 4. Stress test

@@ -412,7 +412,8 @@ function paintHead(){
   $("#snap").hidden=LIVE;
   $("#snap").textContent=V("Snapshot ","Ảnh chụp ")+fmtTime(DATA.generatedAt);
   const ctl=$("#runCtl");if(!LIVE||!ctl.firstChild)return;
-  const on=running();
+  /* a crashed run that waits to restart can be stopped, and nothing else started, like a running one */
+  const on=running()||!!DATA.run?.restartPending;
   ctl.querySelectorAll("[data-act]").forEach(b=>b.disabled=b.dataset.act==="stop"?!on:on);
   /* both start buttons are the primary call whenever no run is going */
   ctl.querySelectorAll('[data-act^="run-"]').forEach(b=>b.classList.toggle("pri",!on));

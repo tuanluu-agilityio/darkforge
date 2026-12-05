@@ -400,3 +400,30 @@ test("final #12: stop with now kills the run and marks it stopped", async (t) =>
   assert.deepEqual(killed, [process.pid, 77]);
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, ".darkforge", "run.json"), "utf8")).status, "stopped");
 });
+
+test("a crashed run waiting to restart: a new run is refused, Stop cancels the restart", async (t) => {
+  const killed = [];
+  const { root, s, started } = await control(t, { kill: (p) => killed.push(p) });
+  const waiting = { id: "r1", status: "crashed", reason: "error: boom", pid: 999999, supervisorPid: process.pid, restart: { n: 1, max: 5, at: new Date().toISOString() }, heartbeat: new Date().toISOString() };
+  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify(waiting));
+  assert.equal((await post(s, "run-next", {})).status, 409);
+  assert.deepEqual(started, []);
+  const r = await post(s, "stop", {});
+  assert.equal(r.status, 200, r.body);
+  assert.deepEqual(killed, [process.pid]);
+  const run = JSON.parse(fs.readFileSync(path.join(root, ".darkforge", "run.json"), "utf8"));
+  assert.equal(run.status, "stopped");
+  assert.equal(run.reason, "stopped by owner");
+  assert.equal(run.restart, null);
+  // A crashed run nobody will restart can be started again from the page.
+  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ ...waiting, supervisorPid: 999999 }));
+  assert.equal((await post(s, "run-next", {})).status, 202);
+});
+
+test("stop with now also kills the process that would restart the engine", async (t) => {
+  const killed = [];
+  const { root, s } = await control(t, { kill: (p) => killed.push(p) });
+  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ id: "r1", status: "running", pid: process.pid, supervisorPid: process.ppid, heartbeat: new Date().toISOString() }));
+  assert.equal((await post(s, "stop", { now: true })).status, 200);
+  assert.deepEqual(killed, [process.ppid, process.pid]);
+});

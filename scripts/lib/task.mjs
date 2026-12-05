@@ -121,10 +121,9 @@ export function parkTask(root, id, { reason = "" } = {}) {
     const dirty = step(root, "git", ["status", "--porcelain", "--", ...DIRTY_PATHSPEC]).stdout.trim();
     if (dirty) {
       const why = String(reason).replace(/\s+/g, " ").trim().slice(0, 60) || "no reason given";
-      step(root, "git", ["add", "-A"]);
-      // Run files are local state, never committed (projects set up before 0.7.0 may not ignore them).
-      step(root, "git", ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", ".darkforge/run.json", ".darkforge/runs", ".darkforge/run-requests"]);
-      step(root, "git", ["commit", "-q", "-m", `wip: blocked (${why})`]);
+      // .darkforge/ holds local state and temp files (not every project ignores all of them): never staged here.
+      step(root, "git", ["add", "-A", "--", ".", ":(exclude).darkforge"]);
+      if (step(root, "git", ["diff", "--cached", "--name-only"]).stdout.trim()) step(root, "git", ["commit", "-q", "-m", `wip: blocked (${why})`]);
     }
     step(root, "git", ["switch", git.baseBranch]);
     writeState(root, { task: null, phase: null });

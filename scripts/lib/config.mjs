@@ -33,6 +33,9 @@ export const DEFAULT_CONFIG = {
     sessionMaxUsd: 0,
     pluginDir: "",
     claudeCommand: "claude",
+    maxRestarts: 5,
+    restartDelaySeconds: 45,
+    minFreeMb: 500,
   },
 };
 

@@ -71,3 +71,17 @@ test("decision without DECIDED is needs-owner", () => {
   assert.deepEqual(parseDecision("I think A is best"), { kind: "needs-owner", what: "decision report unreadable" });
   assert.deepEqual(parseDecision("DECIDED: A\n(no reason)"), { kind: "needs-owner", what: "decision report unreadable" });
 });
+
+test("reviewer ESCALATE: security line is returned and never read as a defect", () => {
+  const r = parseReviewReport("APPROVED\nESCALATE: security - parses an uploaded file name into a path\nsrc/a.ts:3 - naming - should-fix\nALL CHECKS PASSED");
+  assert.equal(r.approved, true);
+  assert.equal(r.escalate, "parses an uploaded file name into a path");
+  assert.equal(r.shouldFix.length, 1);
+  const c = parseReviewReport("CHANGES REQUIRED\n**ESCALATE: security** - a blocking call on user input; should-fix later\n- src/a.ts:4 - crash - blocking\nCHECK FAILED");
+  assert.equal(c.escalate, "a blocking call on user input; should-fix later");
+  assert.deepEqual(c.blocking, ["- src/a.ts:4 - crash - blocking"]);
+  assert.deepEqual(c.shouldFix, []);
+  assert.equal(parseReviewReport("APPROVED\nESCALATE: security\nALL CHECKS PASSED").escalate, "security surface");
+  assert.equal(parseReviewReport("APPROVED\nALL CHECKS PASSED").escalate, "");
+  assert.equal(parseReviewReport("Looks fine to me").escalate, "");
+});

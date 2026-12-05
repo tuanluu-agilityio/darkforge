@@ -43,18 +43,27 @@ export function parseBuilderReport(text) {
   };
 }
 
-/** Reviewer: first line APPROVED or CHANGES REQUIRED; defect lines name blocking or should-fix; last line the gate. */
+// `ESCALATE: security - <what the diff touches>`, with or without list or emphasis marks around it.
+const ESCALATE = /^[\s>*_`-]*ESCALATE:\s*security\b[\s:*_`—–-]*(.*)$/i;
+
+/**
+ * Reviewer: first line APPROVED or CHANGES REQUIRED; defect lines name blocking or should-fix; last line the gate.
+ * `escalate` is what an `ESCALATE: security` line says the diff touches ("" when there is none); that line is never a defect.
+ */
 export function parseReviewReport(text) {
   const first = firstLine(text);
   const body = lines(text).map((l) => l.trim()).filter(Boolean);
   const gateLine = body.length > 1 ? body.at(-1) : "";
-  const blocking = body.slice(1).filter((l) => /\bblocking\b/i.test(l));
-  const shouldFix = body.slice(1).filter((l) => /\bshould-fix\b/i.test(l) && !/\bblocking\b/i.test(l));
-  if (/^APPROVED\b/.test(first)) return { approved: true, blocking: [], shouldFix, gateLine };
+  const flag = body.slice(1).map((l) => l.match(ESCALATE)).find(Boolean);
+  const escalate = flag ? flag[1].trim() || "security surface" : "";
+  const defects = body.slice(1).filter((l) => !ESCALATE.test(l));
+  const blocking = defects.filter((l) => /\bblocking\b/i.test(l));
+  const shouldFix = defects.filter((l) => /\bshould-fix\b/i.test(l) && !/\bblocking\b/i.test(l));
+  if (/^APPROVED\b/.test(first)) return { approved: true, blocking: [], shouldFix, gateLine, escalate };
   if (/^CHANGES REQUIRED\b/.test(first)) {
-    return { approved: false, blocking: blocking.length ? blocking : ["reviewer asked for changes without a blocking defect line"], shouldFix, gateLine };
+    return { approved: false, blocking: blocking.length ? blocking : ["reviewer asked for changes without a blocking defect line"], shouldFix, gateLine, escalate };
   }
-  return { approved: false, blocking: ["reviewer report unreadable"], shouldFix: [], gateLine };
+  return { approved: false, blocking: ["reviewer report unreadable"], shouldFix: [], gateLine, escalate: "" };
 }
 
 /** Decision session: DECIDED: <choice> with Reason/Alternatives/Assumptions, or NEEDS OWNER: <what>. */

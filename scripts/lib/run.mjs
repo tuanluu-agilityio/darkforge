@@ -673,9 +673,15 @@ export async function runEngine(root, opts = {}, deps = {}) {
         });
         cur({ reviewerSession: again.sessionId ?? run.current?.reviewerSession });
         if (again.timedOut) return { approved: false, blocking: [], shouldFix: [], gateLine: "", timedOut: true };
-        return parseReviewReport(again.reportText);
+        return flagged(parseReviewReport(again.reportText));
       }
-      return parseReviewReport(r.reportText);
+      return flagged(parseReviewReport(r.reportText));
+    }
+
+    /** Keep a reviewer's `ESCALATE: security` note with the task: a re-review after a fix round does not repeat it. */
+    function flagged(rv) {
+      if (rv.escalate && !run.current?.escalate) cur({ escalate: oneLine(rv.escalate) });
+      return rv;
     }
 
     /** One fix round with these lines, then a re-review. Returns the review, or null when the task was skipped. */
@@ -772,6 +778,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
     });
     usedD(appendDecisions(root, id, builder.decisions, now(), run.lastD));
     if (rv) appendBacklog(root, rv.shouldFix.map((l) => `${l} (task ${id})`));
+    // The run does not dispatch a security review itself: the owner sees the flag in the backlog and decides.
+    if (run.current?.escalate) appendBacklog(root, [`security review suggested by the reviewer: ${run.current.escalate} (task ${id})`]);
     cur({ recorded: true });
     }
     let f = finishTask(root, id, { title: pkg.title, noPush: localMode });

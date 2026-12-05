@@ -1002,38 +1002,45 @@ export async function runCommand(args, ctx) {
 }
 
 /** `darkforge run`: the engine in a child process, restarted when it crashes. */
-async function supervisedRun(root, args, ctx) {
+export async function supervisedRun(root, args, ctx, deps = {}) {
+  const signals = deps.signals ?? process;
+  const spawnOne = deps.spawn ?? spawnEngine;
+  const kill = deps.kill ?? killPid;
+  const platform = deps.platform ?? process.platform;
   let child = null;
   let wake = null;
   let stopped = null;
+  const stopRecorded = () => abortRun(root, { kill: () => {} });
   // Ctrl+C, a closed terminal or a kill: stop the engine and its claude session with this process.
   const onSignal = (sig) => {
     stopped = sig;
     if (child && child.exitCode === null && child.signalCode === null) {
       // A console Ctrl+C on Windows reaches the engine too, and it stops itself; any other case is passed on.
-      if (process.platform !== "win32") child.kill(sig);
+      if (platform !== "win32") child.kill(sig);
       else if (sig !== "SIGINT") {
-        killPid(child.pid);
-        abortRun(root);
+        kill(child.pid);
+        abortRun(root, { kill });
       }
     } else {
-      // Waiting to restart: there is no engine, so mark the run stopped here.
-      abortRun(root);
+      // No engine (waiting to restart, or it has just exited): mark the run stopped here.
+      stopRecorded();
       wake?.();
     }
   };
   const sigs = ["SIGINT", "SIGTERM", "SIGHUP"];
-  for (const sig of sigs) process.on(sig, onSignal);
+  for (const sig of sigs) signals.on(sig, onSignal);
   try {
     const code = await superviseRun(root, {
       attempt: async () => {
         if (stopped) return { code: 2, pid: 0 };
-        const r = await spawnEngine(root, args, { onChild: (c) => (child = c) });
+        const r = await spawnOne(root, args, { onChild: (c) => (child = c) });
         child = null;
         return stopped && r.code === 1 ? { code: 2, pid: r.pid } : r;
       },
       sleep: (ms) =>
         new Promise((resolve) => {
+          // A signal that came before the wait began must not be waited out.
+          if (stopped) return resolve();
           const timer = setTimeout(resolve, ms);
           wake = () => {
             clearTimeout(timer);
@@ -1041,10 +1048,15 @@ async function supervisedRun(root, args, ctx) {
           };
         }),
       say: ctx.stderr,
+      notify: deps.notify,
     });
-    return stopped ? (stopped === "SIGINT" ? 130 : 143) : code;
+    if (!stopped) return code;
+    // The supervisor may have recorded a crash and a pending restart after the signal: the owner's stop wins.
+    const r = readRun(root);
+    if (r && (r.status === "crashed" || r.restart)) stopRecorded();
+    return stopped === "SIGINT" ? 130 : 143;
   } finally {
-    for (const sig of sigs) process.off(sig, onSignal);
+    for (const sig of sigs) signals.off(sig, onSignal);
   }
 }
 

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-05
+
 ### Fixed
 
 - Unattended runs on Windows no longer die on `EPERM: operation not permitted, rename ... run.json` (or `state.json`). Replacing a state file fails for a moment while another process has it open (a dashboard or hook reading it, antivirus); the rename is now retried with a short backoff on `EPERM`, `EBUSY` and `EACCES`, and the temp file is removed when it still fails. A `run.json` write that still fails is reported and written again at the next step; it no longer ends the run.
@@ -18,6 +20,7 @@
 ### Added
 
 - `darkforge run` restarts a crashed engine by itself: the engine runs in a child process, and after a crash it is started again after `run.restartDelaySeconds` (default 45, doubling up to 10 minutes), at most `run.maxRestarts` times in a row (default 5). The run continues under the same id from its open step, with the tokens already spent counted against the budget. `run stop` and the dashboard's Stop cancel a pending restart; `--no-restart` runs the engine alone.
+- Dashboard: the fix loop says why it ran. Under the task pipeline, a line gives the latest round, its model and the first blocking line it was sent to fix; the `Fix ×N` chip shows `↑ <model>` once the implementer was raised and `→ Review` while it runs; its tooltip lists every round. A merged or set-aside task's fix rounds and their reasons stay in its tooltip and detail drawer. The run records each round in `run.json` (`current.fixes`, and `fixes` on each task).
 - Stop reason `disk full`: free space on the project's drive is checked before each step, and the run stops with a clear reason below `run.minFreeMb` (default 500; 0 = no check).
 
 ### Changed

@@ -725,3 +725,30 @@ test("nothing runnable names a dependency that is not a task id", async (t) => {
   assert.match(d.notes[0].body, /task 002 depends on "spike", "S1"/);
   assert.match(fs.readFileSync(r.summaryFile, "utf8"), /Reason: nothing runnable: task 002 depends on "spike", "S1"/);
 });
+
+test("each fix round is recorded with its reason and model, and kept with the merged task", async (t) => {
+  const root = project(t);
+  let reviews = 0;
+  const seen = [];
+  const s = sessions((o) => {
+    if (o.step === "fix") seen.push(readRun(root).current.fixes);
+    return o.step === "review" ? { reportText: ++reviews === 1 ? CHANGES : APPROVED } : {};
+  });
+  await runEngine(root, { once: true }, deps(s));
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].length, 1);
+  assert.deepEqual({ ...seen[0][0], why: undefined }, { round: 1, why: undefined, model: "sonnet", raised: false });
+  assert.match(seen[0][0].why, /src\/one\.js:3/);
+  assert.deepEqual(readRun(root).tasks[0].fixes, seen[0]);
+});
+
+test("a raised model is marked on its fix round", async (t) => {
+  const root = project(t);
+  let last = null;
+  const s = sessions((o) => {
+    if (o.step === "fix") last = readRun(root).current.fixes;
+    return o.step === "review" ? { reportText: CHANGES } : {};
+  });
+  await runEngine(root, {}, deps(s));
+  assert.deepEqual(last.map((f) => [f.round, f.model, f.raised]), [[1, "sonnet", false], [2, "sonnet", false], [3, "opus", true]]);
+});

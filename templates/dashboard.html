@@ -100,10 +100,12 @@ p{margin:0}
 .conn .clab{position:absolute;top:8px;left:50%;transform:translateX(-50%);font:11px var(--mono);color:var(--acc);white-space:nowrap}
 .conn .loop{position:absolute;bottom:10px;left:50%;transform:translateX(-50%)}
 .conn.c0{flex-basis:56px}
+@media(min-width:761px){.conn:has(>.loop:not([hidden])){flex-basis:220px}}
 .dimmed .step,.dimmed .conn{opacity:.45}
 .pmsg{display:block;width:100%;text-align:left;padding:16px 18px;border-radius:12px;border:1px solid var(--line);background:var(--s1);color:var(--mut);font:inherit}
 button.pmsg{cursor:pointer;color:var(--ink);border-color:var(--acc)}
 .glow{box-shadow:0 0 0 1px var(--acc),0 0 16px -4px var(--acc)}
+.fixwhy{margin:14px 0 0 4px;font:13px var(--mono);color:var(--acc)}
 .activity{margin:14px 0 0 4px;font:13px var(--mono);color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tip{position:fixed;z-index:40;max-width:300px;white-space:pre-line;background:var(--s2);border:1px solid var(--line2);border-radius:10px;padding:8px 11px;font-size:12px;line-height:1.5;color:var(--mut);box-shadow:0 12px 32px rgba(0,0,0,.55);pointer-events:none}
 @keyframes glow{0%,100%{box-shadow:0 0 0 1px var(--acc),0 0 12px -4px var(--acc)}50%{box-shadow:0 0 0 1px var(--acc),0 0 26px 0 var(--acc)}}
@@ -248,7 +250,7 @@ footer{border-top:1px solid var(--line);padding:20px 0 32px;color:var(--dim);fon
 <main class="wrap">
   <div class="warnbox" id="failBanner" role="alert" hidden></div>
   <section class="railsec" aria-label="Phase"><div class="rail" id="rail"></div><p class="quiet" id="quiet"><span id="quietT"></span><button class="rchip" id="runChip" data-chip="run" hidden></button></p></section>
-  <section class="task" aria-label="Task"><div class="ptitle" id="ptitle"><span class="up" id="pUp"></span><b id="pTask"></b><span id="pTitle"></span><small id="pMeta"></small></div><div id="pipe"></div><p class="activity" id="activity" hidden></p><div class="cmd nxcmd" id="nextCmd" hidden><code id="c3">/darkforge:next-task</code><button class="copy" data-copy="c3">Copy</button></div></section>
+  <section class="task" aria-label="Task"><div class="ptitle" id="ptitle"><span class="up" id="pUp"></span><b id="pTask"></b><span id="pTitle"></span><small id="pMeta"></small></div><div id="pipe"></div><p class="fixwhy" id="fixWhy" hidden></p><p class="activity" id="activity" hidden></p><div class="cmd nxcmd" id="nextCmd" hidden><code id="c3">/darkforge:next-task</code><button class="copy" data-copy="c3">Copy</button></div></section>
   <section class="cards" aria-label="Cards">
     <section class="card" id="cWait" aria-labelledby="cWaitH"><h2 id="cWaitH"></h2><div class="qs" id="wList"></div><p class="empty" id="wEmpty" hidden></p></section>
     <section class="card" id="cNext" aria-labelledby="cNextH"><h2 id="cNextH" data-t="next"></h2><div id="whereBox"><h3 class="sub" data-t="where"></h3><pre class="txt" id="whereTxt"></pre></div><pre class="txt" id="nextTxt"></pre><div class="cmd"><code id="c1">/clear</code><button class="copy" data-copy="c1">Copy</button></div><div class="cmd"><code id="c2"></code><button class="copy" data-copy="c2">Copy</button></div></section>
@@ -523,9 +525,9 @@ function paintPipe(){
       if(foc)b.setAttribute("aria-current","step");else b.removeAttribute("aria-current");
       b.setAttribute("aria-label",[STEP_NAME[it.key],it.state==="done"?L("done"):it.state==="current"?L("run"):L("todo"),b.children[1].textContent,b.children[2].textContent].filter(Boolean).join(", "));
     });
-    const det=(key,d,txt)=>{const b=box.querySelector(`[data-item="${key}"]`);b.hidden=!d;if(!d)return;const foc=f.focus===key;b.className=(key==="fix"?"loop ":"detour ")+(foc?"current"+gl:"done");b.textContent=txt(d,foc)+(foc?" · "+(f.stalled?stallTxt():minTxt(mins(d.at))):"");if(foc)b.setAttribute("aria-current","step");else b.removeAttribute("aria-current");};
+    const det=(key,d,txt)=>{const b=box.querySelector(`[data-item="${key}"]`);b.hidden=!d;if(!d)return;const foc=f.focus===key;b.className=(key==="fix"?"loop ":"detour ")+(foc?"current"+gl:"done");b.textContent=txt(d,foc)+(foc&&key!=="fix"?" · "+(f.stalled?stallTxt():minTxt(mins(d.at))):"");if(foc)b.setAttribute("aria-current","step");else b.removeAttribute("aria-current");};
     det("decide",f.decide,(d,foc)=>`${foc?"●":"╰ ✓"} Decide (${d.count})`);
-    det("fix",f.fix,d=>`⟲ Fix ×${d.count}`);
+    det("fix",f.fix,(d,foc)=>`⟲ Fix ×${d.count}`+(d.raised?` · ↑ ${(d.history||[]).filter(x=>x.raised).at(-1)?.model||V("model raised","nâng model")}`:"")+(foc?" → Review":""));
     box.querySelectorAll(".conn").forEach(c=>{
       const x=c.dataset.into,it=(f.items||[]).find(i=>i.key===x),fl=f.flowInto===x||f.focus===x;
       c.className="conn"+(x==="implement"?" c0":"")+(fl?" flow":it&&(it.state==="done"||it.state==="current")?" ok":"");
@@ -533,6 +535,10 @@ function paintPipe(){
       c.querySelector(".clab").textContent=f.flowInto===x?L("mainSession"):"";
     });
   }
+  /* why the latest fix round ran (the first blocking line it was given); text only */
+  const fh=want==="steps"&&mode==="run"?(f.fix?.history||[]):[],fl=fh.at(-1);
+  $("#fixWhy").hidden=!fl;
+  $("#fixWhy").textContent=fl?`⟲ ${V("round","vòng")} ${fl.round} · ${fl.model||"—"}${fl.raised?" ↑":""}: ${fl.why}`:"";
   /* latest activity of the current task (during a package step the run's current task is the previous one, so none); a new line fades in */
   const a=$("#activity"),last=DATA.run?.current?.last;
   const txt=mode==="run"&&last?"↳ "+(last.kind==="tool"?[last.tool,last.target].filter(Boolean).join(" "):last.firstLine||(last.kind==="result"?(last.ok?"ok":"failed"):"")):mode==="next"?(LIVE?V("↳ start it with Next task above","↳ bắt đầu bằng nút Task tiếp theo ở trên"):V("↳ start it with:","↳ bắt đầu bằng:")):"";
@@ -548,11 +554,13 @@ function tipKind(kd){
   if(kd==="plan")return [V("Plan","Kế hoạch")+` · ${V("Phase","Phase")} ${p.n}: ${p.title}`,p.file,`${p.tasks.length} ${V("tasks","task")}`];
   return [V("Phase review","Review phase"),p.reviewed?V("done","đã xong"):V("not yet · /darkforge:phase-review","chưa · /darkforge:phase-review")];
 }
+/* the last run's record of a task (merged or set aside): its fix rounds outlive the pipeline */
+const runTask=id=>(DATA.run?.tasks||[]).find(y=>y&&y.id===id)||null;
 function tipNode(x){
   const p=phase();if(!p)return null;
   const t=p.tasks.find(y=>y.id===x);if(!t)return null;
-  const b=tok(t.id),c=cost?own(cost.byTask,t.id):null;
-  return [`${t.id} · ${t.title}`,`${L(nodeStatus(x))} · ${V("risk","rủi ro")} ${t.risk||"-"}`,`${t.implementer} → ${t.reviewer}`,b?`${k(b.total)} ${V("tokens","token")}${c?" · "+fmtUsd(c.usd):""}`:V("no tokens yet","chưa có token"),t.blockedBy.length?V("blocked by ","bị chặn bởi ")+t.blockedBy.join(", "):""];
+  const b=tok(t.id),c=cost?own(cost.byTask,t.id):null,rt=runTask(t.id);
+  return [`${t.id} · ${t.title}`,rt&&rt.rounds>0?`${V("fix rounds","vòng fix")}: ${rt.rounds}`:"",`${L(nodeStatus(x))} · ${V("risk","rủi ro")} ${t.risk||"-"}`,`${t.implementer} → ${t.reviewer}`,b?`${k(b.total)} ${V("tokens","token")}${c?" · "+fmtUsd(c.usd):""}`:V("no tokens yet","chưa có token"),t.blockedBy.length?V("blocked by ","bị chặn bởi ")+t.blockedBy.join(", "):""];
 }
 function tipItem(x){
   const f=DATA.flow||{};
@@ -565,7 +573,8 @@ function tipItem(x){
   const dur=isNaN(s)?"—":f.focus===x?minTxt(mins(it.at)):nx?minTxt(Math.round((nx-s)/6e4)):"—";
   const b=f.task?tok(f.task):null;
   const tk=x==="decide"||x==="finish"?V("counted as main session","tính vào phiên chính")+(b?` (${k(b.orchestrator)})`:""):b?`${k(b[x])} ${V("tokens","token")}`:"—";
-  return [STEP_NAME[x]+(x==="fix"&&it?` ×${it.count}`:""),`agent: ${w?.agent||"—"}`,`model: ${w?.model||"—"}`,`${V("start","bắt đầu")}: ${fmtTime(it?.at)}`,`${V("duration","thời lượng")}: ${dur}`,`${V("tokens","token")}: ${tk}`];
+  const rounds=x==="fix"?(it?.history||[]).map(h=>`${V("round","vòng")} ${h.round} · ${h.model||"—"}${h.raised?" ↑":""}: ${h.why}`):[];
+  return [STEP_NAME[x]+(x==="fix"&&it?` ×${it.count}`:""),...rounds,`agent: ${w?.agent||"—"}`,`model: ${w?.model||"—"}`,`${V("start","bắt đầu")}: ${fmtTime(it?.at)}`,`${V("duration","thời lượng")}: ${dur}`,`${V("tokens","token")}: ${tk}`];
 }
 const tip=$("#tip");
 let tipEl=null;
@@ -658,7 +667,7 @@ function drawerView(d){
   const p=phase(),f=DATA.flow||{},r=DATA.run;
   if(d.kind==="task"){
     const t=p&&p.tasks.find(x=>x.id===d.key);if(!t)return null;
-    const b=tok(t.id),tl=[].concat(own(led.timeline,t.id)||[]).filter(x=>x&&typeof x==="object"),st=nodeStatus(t.id);
+    const b=tok(t.id),tl=[].concat(own(led.timeline,t.id)||[]).filter(x=>x&&typeof x==="object"),st=nodeStatus(t.id),rt=runTask(t.id);
     const bar=b?`<div class="stack" title="${PH.map(x=>x+" "+k(b[x]||0)).join(", ")}">${PH.map(x=>b[x]&&b.total?`<i style="width:${(b[x]/b.total*100).toFixed(1)}%;background:${COL[x]}"></i>`:"").join("")}</div><div class="legend">${PH.map(x=>`<span><i style="background:${COL[x]}"></i>${x} ${k(b[x]||0)}</span>`).join("")}</div><p class="note">${V("total","tổng")} ${k(b.total)}${cost?" · "+usd(own(cost.byTask,t.id)):""}</p>`:`<p class="empty">${V("No tokens yet.","Chưa có token.")}</p>`;
     return {h:`${t.id} · ${t.title}`,b:dl([
       [V("Status","Trạng thái"),`<span class="st ${esc(st)}"><i></i>${L(st)}</span>`],
@@ -666,6 +675,7 @@ function drawerView(d){
       [V("Acceptance","Tiêu chí"),esc(t.acceptance||"—")],
       [V("Tests","Test"),`<code>${esc(t.tests||"—")}</code>`],
       [V("Depends on","Phụ thuộc"),t.deps.length?esc(t.deps.join(", ")):"—"],
+      rt&&rt.rounds>0&&[V("Fix rounds","Vòng fix"),`${rt.rounds}${rt.fixes.length?`<ul class="list">${rt.fixes.map(x=>`<li><span class="mono">${V("round","vòng")} ${x.round} · ${esc(x.model||"—")}${x.raised?" ↑":""}</span><span>${esc(x.why)}</span></li>`).join("")}</ul>`:""}`],
       t.blockedBy.length&&[V("Blocked by","Bị chặn bởi"),`<span style="color:var(--err)">${esc(t.blockedBy.join(", "))}</span>`],
     ])+`<div>${sub(V("Tokens by step","Token theo bước"))}${bar}</div><div>${sub(V("Ledger records","Bản ghi ledger"))}${tl.length?`<ul class="list">${tl.map(x=>`<li><span class="mono">${esc(fmtTime(x.at))}</span><span>${esc(x.phase)} · ${esc(x.model)} · ${k(x.total||0)}</span></li>`).join("")}</ul>`:`<p class="empty">${V("No ledger records yet.","Chưa có bản ghi ledger.")}</p>`}</div>`};
   }

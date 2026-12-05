@@ -11,7 +11,7 @@ import { blockingQuestions } from "./flow.mjs";
 import { readRecords } from "./ledger.mjs";
 import { PRICES_AS_OF, costOf, modelKey, priceFor, resolvePrices } from "./prices.mjs";
 import { nextTask } from "./next.mjs";
-import { flowModel } from "./dashboard-flow.mjs";
+import { fixHistory, flowModel } from "./dashboard-flow.mjs";
 import { PHASES, readState } from "./state.mjs";
 import { restartPending, runView } from "./runfile.mjs";
 
@@ -261,6 +261,7 @@ function runInfo(root, config, now) {
           round: r.current.round ?? 0,
           model: r.current.model ?? null,
           agent: str(r.current.agent),
+          fixes: fixHistory(r.current.fixes),
           steps: Object.fromEntries(stepAt),
           events: mineShown.slice(-40).map(activity),
           eventsCut: mineShown.length > 40,
@@ -273,7 +274,7 @@ function runInfo(root, config, now) {
     localMode: !!r.localMode,
     skipped: Array.isArray(r.skipped) ? r.skipped : [],
     autoDecisions: Array.isArray(r.autoDecisions) ? r.autoDecisions : [],
-    tasks: Array.isArray(r.tasks) ? r.tasks.map((t) => ({ id: t.id, title: t.title, result: t.result, rounds: t.rounds })) : [],
+    tasks: Array.isArray(r.tasks) ? r.tasks.map((t) => ({ id: t.id, title: t.title, result: t.result, rounds: Number.isInteger(t?.rounds) && t.rounds > 0 ? t.rounds : 0, fixes: fixHistory(t?.fixes) })) : [],
     stalled: running && Number.isFinite(lastAt) && now.getTime() - lastAt > stallMs,
     quota: lastQuota ? { status: lastQuota.status, fiveHour: lastQuota.fiveHour, sevenDay: lastQuota.sevenDay, resetsAt: lastQuota.resetsAt } : r.quota ?? null,
     activity: shown.slice(-30).map(activity),

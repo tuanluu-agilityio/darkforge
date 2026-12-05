@@ -690,9 +690,11 @@ export async function runEngine(root, opts = {}, deps = {}) {
       const prevHead = git1(["rev-parse", "HEAD"]).stdout.trim();
       const raise = config.escalation.raiseAfterFixRounds;
       let resume = run.current?.implementerSession ?? null;
+      let raisedNow = false;
       if (round > raise && !run.current?.raised) {
         impl = { ...impl, model: raiseTier(impl.model, config) };
         resume = null;
+        raisedNow = true;
         cur({ raised: true });
       } else if (round > raise + 1 && impl.agent !== "specialist" && !run.current?.specialist) {
         impl = { agent: "specialist", model: impl.model };
@@ -700,7 +702,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
         cur({ specialist: true });
       }
       models.add(impl.model);
-      cur({ model: impl.model, agent: impl.agent });
+      // Why each round happened and who fixed it, for the dashboard and the merged task's record.
+      const fixes = [...(run.current?.fixes ?? []), { round, why: oneLine(lines[0] ?? ""), model: impl.model, raised: raisedNow }];
+      cur({ model: impl.model, agent: impl.agent, fixes });
       const prompt = `Fix these blocking defects:\n${lines.join("\n")}${resume ? "" : `\nPackage: ${pkg.rel} on branch ${branch}.`}`;
       const r = await session({ task: id, step: "fix", phase: "fix", role: impl.agent, agent: impl.agent, model: impl.model, resume: resume ?? undefined, prompt });
       cur({ implementerSession: r.sessionId ?? run.current?.implementerSession, model: impl.model });
@@ -797,6 +801,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
           title: pkg.title,
           result,
           rounds: cRound(),
+          fixes: run.current?.fixes ?? [],
           models: [...models],
           tokens: taskTokens(root, id).total,
           howToTry: builder.howToTry,

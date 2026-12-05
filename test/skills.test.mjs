@@ -154,3 +154,18 @@ test('init, plan-phase, status and next-task point the owner at the live dashboa
     assert.ok(t.includes('plugin path written out'), `${n} does not ask for the plugin path written out`);
   }
 });
+
+test('security escalation: next-task hands an ESCALATE: security report to model-routing, which dispatches the security reviewer', () => {
+  const n = read('next-task');
+  assert.ok(n.includes('ESCALATE: security'), 'next-task does not react to the escalate line');
+  assert.ok(n.includes('Security escalation'), 'next-task does not name the model-routing section');
+  const m = read('model-routing');
+  for (const s of ['## Security escalation', 'ESCALATE: security', 'darkforge:security-reviewer', 'routing.high.reviewer.model', 'Security-only review', 'Once per task']) {
+    assert.ok(m.includes(s), `model-routing lacks "${s}"`);
+  }
+});
+
+test('phase-review: the whole-phase prompt asks for a cross-task security sweep', () => {
+  const t = read('phase-review');
+  for (const s of ['security across tasks', 'untrusted input', 'secrets']) assert.ok(t.includes(s), `phase-review lacks "${s}"`);
+});

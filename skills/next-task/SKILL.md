@@ -26,6 +26,7 @@ First report line `CHANGES REQUIRED` with a `blocking` defect:
 3. Count the round; apply the escalation rules of `model-routing` (raise one tier after `escalation.raiseAfterFixRounds`, ask the owner with `AskUserQuestion` after `escalation.askOwnerAfterFixRounds`).
 
 `should-fix` items alone do not block: note them for the backlog.
+A review report with `ESCALATE: security`: once `APPROVED`, apply `model-routing` § Security escalation.
 
 ## 5. Memory bank
 After `APPROVED`, edit in one message:

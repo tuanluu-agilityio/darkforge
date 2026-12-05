@@ -27,4 +27,7 @@ Count fix rounds per task (a round = defects sent to the implementer, then a re-
 - After `escalation.askOwnerAfterFixRounds` failed rounds: stop. Give the owner the open defects and the options (raise the model, change the package, take it over) and wait.
 - No higher allowed tier: ask the owner instead of raising.
 
+## Security escalation
+A review report whose second line is `ESCALATE: security - ...` (never from `security-reviewer` itself) means the task touches a security surface its risk did not predict. Once that reviewer reports `APPROVED`, dispatch `darkforge:security-reviewer` with `routing.high.reviewer.model`: `Security-only review of branch task/NNN-<slug> against docs/tasks/NNN-<slug>.md. Base ref: <base>. The general review is done: apply only your Security additions and run the gate once.` Its `blocking` defects go through fix rounds with it as the re-checker; `should-fix` items go to the backlog. Once per task.
+
 Record the model actually used (all of them, if escalated) in the task's `progress.md` row.

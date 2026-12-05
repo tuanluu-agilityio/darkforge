@@ -22,7 +22,8 @@ Branch `task/NNN-...` and package `docs/tasks/NNN-*.md`. The orchestrator suppli
 ## Security additions
 - Load any project skill the package names before reviewing.
 - If the project has a threat model or security docs (look under `docs/security/`), read them and map each finding to the project's threat IDs.
-- Check the generic list only where relevant: input bounds; secrets or user content in logs or errors; authorization enforced at the data layer; unsafe parsing of untrusted input; deletion completeness (copies, indexes, caches).
+- Check the generic list only where relevant: input bounds; injection (shell, SQL, path traversal, templates); unsafe parsing or deserialization of untrusted input; authentication and sessions; authorization enforced at the data layer; secrets or user content in logs, errors or the diff; weak or home-made crypto; requests to user-supplied URLs; new dependencies (source, pinned version); deletion completeness (copies, indexes, caches).
+- A security-only dispatch: the general review is done; skip Method step 4 and apply this section.
 
 ## Report
 First line: `APPROVED` or `CHANGES REQUIRED`.

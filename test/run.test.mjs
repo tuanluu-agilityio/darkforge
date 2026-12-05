@@ -752,3 +752,21 @@ test("a raised model is marked on its fix round", async (t) => {
   await runEngine(root, {}, deps(s));
   assert.deepEqual(last.map((f) => [f.round, f.model, f.raised]), [[1, "sonnet", false], [2, "sonnet", false], [3, "opus", true]]);
 });
+
+test("a reviewer's ESCALATE: security line lands in the backlog, with no extra session", async (t) => {
+  const root = project(t);
+  let reviews = 0;
+  const flagged = CHANGES.replace("\n", "\nESCALATE: security - builds a file path from user input\n");
+  const s = sessions((o) => (o.step === "review" ? { reportText: ++reviews === 1 ? flagged : APPROVED } : {}));
+  const r = await runEngine(root, { once: true }, deps(s));
+  assert.equal(r.reason, "task done (once)");
+  assert.deepEqual(s.lines(), ["implement 001", "review 001", "fix 001", "review 001"]);
+  assert.doesNotMatch(s.calls[2].prompt, /ESCALATE/);
+  assert.match(mbText(root, "backlog.md"), /\n- security review suggested by the reviewer: builds a file path from user input \(task 001\)\n/);
+});
+
+test("no ESCALATE line, no security entry in the backlog", async (t) => {
+  const root = project(t);
+  await runEngine(root, { once: true }, deps(sessions()));
+  assert.doesNotMatch(mbText(root, "backlog.md"), /security review/);
+});

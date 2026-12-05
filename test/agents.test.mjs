@@ -36,7 +36,7 @@ for (const n of NAMES) {
     for (const w of ['fable', 'dark clipboard', 'darkshot', 'clipboard', 'cargo']) {
       assert.ok(!t.includes(w), `${n} contains "${w}"`);
     }
-    assert.ok(Buffer.byteLength(t) <= 2560, `${n} is ${Buffer.byteLength(t)} bytes`);
+    assert.ok(Buffer.byteLength(t) <= 2816, `${n} is ${Buffer.byteLength(t)} bytes`);
   });
 }
 
@@ -88,4 +88,26 @@ test('read-only reviewers write scratch output outside the repository', () => {
     const t = readFileSync(join(dir, `${n}.md`), 'utf8');
     assert.ok(t.includes('outside the repository'), `${n}.md does not say where scratch output goes`);
   }
+});
+
+for (const n of ['builder', 'specialist', 'scaffolder']) {
+  test(`${n}: security rule for untrusted input, secrets and permissions`, () => {
+    const t = readFileSync(join(dir, `${n}.md`), 'utf8');
+    for (const s of ['Security:', 'untrusted input', 'shell, SQL', 'secrets', 'permissions']) assert.ok(t.includes(s), `${n} lacks "${s}"`);
+  });
+}
+
+test('reviewer: security trigger escalates on the second report line, without the word blocking', () => {
+  const t = readFileSync(join(dir, 'reviewer.md'), 'utf8');
+  for (const s of ['## Security trigger', 'ESCALATE: security', 'Second line', 'untrusted input', 'new dependency']) assert.ok(t.includes(s), `reviewer lacks "${s}"`);
+  const line = t.split(/\r?\n/).find((l) => l.includes('ESCALATE: security'));
+  assert.ok(!/\bblocking\b/i.test(line), 'the escalate line must not read as a blocking defect to parseReviewReport');
+});
+
+test('security-reviewer: wider checklist and a security-only pass', () => {
+  const t = readFileSync(join(dir, 'security-reviewer.md'), 'utf8');
+  for (const s of ['injection', 'path traversal', 'deserialization', 'authentication', 'crypto', 'user-supplied URLs', 'new dependencies', 'security-only']) {
+    assert.ok(t.includes(s), `security-reviewer lacks "${s}"`);
+  }
+  assert.ok(!t.includes('ESCALATE: security'), 'the security reviewer does not escalate to itself');
 });

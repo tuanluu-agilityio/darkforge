@@ -12,6 +12,9 @@
 - A stop between the implementer and the review (budget, owner, full drive) continues with the review; it used to run the implementer again.
 - A `Depends` cell holding anything but task ids (for example `004, spike S1`) is named: `task next` prints `none (task 005 depends on "spike", "S1": ...)`, a run stops with `nothing runnable: ...`, and `memory lint` (so also `task finish` of the plan branch) refuses it. Before, the task could never run and nothing said why.
 
+- A file a read-only session (review, decide) leaves in the working tree no longer sets an approved task aside: the run removes the untracked paths that session created and restores the tracked files it changed, leaves alone anything that was dirty before it, and lists what it cleaned in the run summary. Reviewers are told to write scratch output to the OS temp directory. Before, a reviewer's `gate013.log` in the repository root made `task finish` refuse and was committed in `wip: blocked`.
+- `task finish` / `task merge` name the files that make the tree dirty (`refused: the working tree is not clean ...: ?? gate013.log; commit or remove it, then re-run`).
+
 ### Added
 
 - `darkforge run` restarts a crashed engine by itself: the engine runs in a child process, and after a crash it is started again after `run.restartDelaySeconds` (default 45, doubling up to 10 minutes), at most `run.maxRestarts` times in a row (default 5). The run continues under the same id from its open step, with the tokens already spent counted against the budget. `run stop` and the dashboard's Stop cancel a pending restart; `--no-restart` runs the engine alone.

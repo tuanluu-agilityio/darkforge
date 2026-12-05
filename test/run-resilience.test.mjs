@@ -569,3 +569,44 @@ test("freeBytes reads the free space of the project's drive", (t) => {
   const n = freeBytes(project(t));
   assert.ok(Number.isFinite(n) && n > 0, String(n));
 });
+
+// ---------- 6. files left by read-only sessions ----------
+
+test("a file a review session writes into the repository is removed, a tracked file it changes is restored, and the task merges", async (t) => {
+  const root = project(t);
+  const claude = fs.readFileSync(path.join(root, "CLAUDE.md"), "utf8");
+  const s = sessions((o, _n, r) => {
+    if (o.step !== "review") return {};
+    fs.writeFileSync(path.join(r, "gate013.log"), "gate output\n");
+    fs.mkdirSync(path.join(r, "tmp-review"), { recursive: true });
+    fs.writeFileSync(path.join(r, "tmp-review", "diff.txt"), "x\n");
+    fs.appendFileSync(path.join(r, "CLAUDE.md"), "scribble\n");
+    return {};
+  });
+  const r = await runEngine(root, { once: true }, deps(s));
+  assert.equal(r.reason, "task done (once)");
+  assert.equal(readRun(root).tasks[0].result, "merged");
+  assert.equal(fs.existsSync(path.join(root, "gate013.log")), false);
+  assert.equal(fs.existsSync(path.join(root, "tmp-review")), false);
+  // git may check the file out again with CRLF (core.autocrlf on Windows).
+  const lf = (s) => s.replace(/\r\n/g, "\n");
+  assert.equal(lf(fs.readFileSync(path.join(root, "CLAUDE.md"), "utf8")), lf(claude));
+  assert.deepEqual(readRun(root).cleaned, [{ task: "001", step: "review", paths: ["CLAUDE.md", "gate013.log", "tmp-review/"] }]);
+  assert.match(fs.readFileSync(r.summaryFile, "utf8"), /## Files a read-only session left\n\n- 001 review: CLAUDE.md, gate013\.log, tmp-review\/ \(removed or restored\)/);
+});
+
+test("cleanup after a read-only session leaves alone what was there before it", async (t) => {
+  const root = project(t, { run: { autonomy: "ask" } });
+  const s = sessions((o, _n, r) => {
+    if (o.step === "implement") fs.writeFileSync(path.join(r, "notes.txt"), "the builder forgot to commit this\n");
+    if (o.step === "review") fs.writeFileSync(path.join(r, "gate013.log"), "gate output\n");
+    return {};
+  });
+  await runEngine(root, {}, deps(s));
+  // notes.txt makes the tree dirty, so finish refuses and the task is set aside with it in the wip commit.
+  const files = git(root, "show", "--name-only", "--format=", "task/001-one").split(/\r?\n/).filter(Boolean);
+  assert.ok(files.includes("notes.txt"), files.join(", "));
+  assert.ok(!files.includes("gate013.log"), files.join(", "));
+  assert.deepEqual(readRun(root).cleaned, [{ task: "001", step: "review", paths: ["gate013.log"] }]);
+  assert.match(readRun(root).skipped[0].reason, /notes\.txt/);
+});

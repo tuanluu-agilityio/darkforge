@@ -450,7 +450,8 @@ test("merge refused: stale gate (other HEAD, no gate.json, dirty tree)", () => {
     const f = fake({ [PRECHECKS.at(-1)]: { stdout: MB_DIFF }, ...resp });
     const r = mergeTask(root, "7", { title: "T" });
     assert.equal(r.ok, false);
-    assert.match(r.message, /gate has not passed on this commit/);
+    // A dirty tree is refused by name; the other cases keep the plain message.
+    assert.match(r.message, resp[STATUS] ? /the working tree is not clean, so the gate result cannot stand for this commit: \?\? new\.txt/ : /gate has not passed on this commit/);
     assert.ok(noPushOrGh(f.lines()), f.lines().join("\n"));
     assert.ok(!f.lines().some((l) => l.startsWith("git diff")));
     assert.equal(readState(root).task, "7");

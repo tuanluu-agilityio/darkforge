@@ -14,4 +14,3 @@ Deferred findings. Items marked (T<N>) come from the 0.1.0 build review.
 - (T10) builder/scaffolder/specialist share steps (3 places to fix); "model is a default" line costs tokens
 - (T11) phase-review third-review id detection relies on P<N>R2 progress row
 - dashboard --open on Windows: explorer.exe treats a comma as a separator, so a path with a comma may not open (fails safely; the path is printed).
-- (run, seen 2026-12-05 in darkrec with 0.8.0) A reviewer session wrote a scratch file (`gate013.log`) into the repository root; `task finish` then refused on the dirty tree, the engine committed the file in `wip: blocked` and set the approved task aside. Fix ideas: tell reviewers (read-only agents) to write scratch output outside the repository; before refusing, `task finish` lists the untracked files it found; the wip commit stages only tracked changes.

@@ -19,6 +19,7 @@ import {
 } from "./runmemory.mjs";
 import { pruneRuns, runSession as realRunSession } from "./session.mjs";
 import { readState } from "./state.mjs";
+import { DIRTY_PATHSPEC } from "./gate.mjs";
 import { sweepTemp } from "./atomic.mjs";
 import { HEARTBEAT_MS, pidAlive, readRun, restartPending, runLock, runView, writeRun } from "./runfile.mjs";
 
@@ -197,6 +198,10 @@ export function writeSummary(root, run) {
   L.push("", "## Skipped", "");
   if (!run.skipped?.length) L.push("None.");
   for (const s of run.skipped ?? []) L.push(`- ${s.task}: ${s.reason}${s.q ? ` (${s.q})` : ""}`);
+  if (run.cleaned?.length) {
+    L.push("", "## Files a read-only session left", "");
+    for (const c of run.cleaned) L.push(`- ${c.task ?? "-"} ${c.step}: ${c.paths.join(", ")} (removed or restored)`);
+  }
   if (run.localMode && run.tasks?.some((t) => t.result === "merged")) {
     L.push("", "## Not pushed (local mode)", "", `Merges stayed on the local ${run.baseBranch}. To publish them: \`git push ${run.remote} ${run.baseBranch}\``);
   }
@@ -308,6 +313,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
       skipped: keep("skipped", []),
       autoDecisions: keep("autoDecisions", []),
       tasks: keep("tasks", []),
+      cleaned: keep("cleaned", []),
       questions: always("questions", []),
       answered: always("answered", []),
       answers: always("answers", {}),
@@ -436,8 +442,48 @@ export async function runEngine(root, opts = {}, deps = {}) {
     if (budget > 0 && run.spent >= budget) throw new Halt(STOP.budget);
   };
 
+  /** Changed paths in the working tree (darkforge's own files excluded): path -> porcelain status. */
+  const treeState = () => {
+    const st = git1(["status", "--porcelain", "-z", "--", ...DIRTY_PATHSPEC]);
+    const out = new Map();
+    if (st.code !== 0) return null;
+    const parts = st.stdout.split("\0");
+    for (let i = 0; i < parts.length; i++) {
+      const e = parts[i];
+      if (e.length < 4) continue;
+      out.set(e.slice(3), e.slice(0, 2));
+      if (/^[RC]/.test(e)) i++; // the original path of a rename or copy follows
+    }
+    return out;
+  };
+
+  /**
+   * A read-only session (review, decide) must leave the tree as it found it, yet a reviewer once wrote its gate
+   * log into the repository and the approved task was set aside on the dirty tree. Undo only what this session
+   * changed: new untracked paths are removed, tracked files it changed are restored; anything dirty before stays.
+   */
+  const undoReadOnly = (before, o) => {
+    const after = before && treeState();
+    if (!after) return;
+    const paths = [...after].filter(([p]) => !before.has(p));
+    if (!paths.length) return;
+    for (const [p, xy] of paths) {
+      if (xy === "??") fs.rmSync(path.join(root, p), { recursive: true, force: true });
+      else if (git1(["restore", "--source=HEAD", "--staged", "--worktree", "--", p]).code !== 0) git1(["rm", "-q", "-f", "--", p]);
+    }
+    const names = paths.map(([p]) => p).sort();
+    warn(`darkforge run: the ${o.step} session of task ${o.task ?? "-"} left ${names.join(", ")} in the working tree; removed or restored\n`);
+    save({ cleaned: [...run.cleaned, { task: o.task ?? null, step: o.step, paths: names }] });
+  };
+
   const session = async (o) => {
-    const r = await runSession(root, { runId: run.id, ...o, onSpawn: (p) => save({ current: { ...(run.current ?? {}), sessionPid: p } }) });
+    const before = o.readOnly ? treeState() : null;
+    let r;
+    try {
+      r = await runSession(root, { runId: run.id, ...o, onSpawn: (p) => save({ current: { ...(run.current ?? {}), sessionPid: p } }) });
+    } finally {
+      if (before) undoReadOnly(before, o);
+    }
     if (run.current?.sessionPid !== undefined) save({ current: { ...run.current, sessionPid: null } });
     if (r.quota) save({ quota: { ...r.quota, at: now().toISOString() } });
     if (r.limitHit) throw new Halt(STOP.limit);

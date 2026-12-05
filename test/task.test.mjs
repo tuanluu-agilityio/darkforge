@@ -241,13 +241,42 @@ const sequence = (...seq) => {
   return () => seq[Math.min(i++, seq.length - 1)];
 };
 
-test("merge with PR + watch: 'no required checks' (stderr) -> merge at once, no retry", () => {
-  const root = project({ requiredChecks: ["ci"] });
-  const f = prFake({ [CHECKS]: { code: 1, stderr: "no required checks reported on the 'task/7-add-thing' branch" } });
+const NO_REQUIRED = { code: 1, stderr: "no required checks reported on the 'task/7-add-thing' branch" };
+const ALL_CHECKS = "gh pr checks 42 --watch";
+
+test("merge with PR + watch: 'no required checks' (stderr), none declared -> merge at once, no retry", () => {
+  const root = project({});
+  const f = prFake({ [CHECKS]: NO_REQUIRED });
   assert.equal(mergeTask(root, "7", { title: "T" }).ok, true);
   assert.equal(f.lines().filter((l) => l === CHECKS).length, 1);
+  assert.ok(!f.lines().includes(ALL_CHECKS));
   assert.deepEqual(sleeps, []);
   assert.ok(f.lines().includes(MERGE));
+});
+
+test("merge with PR + watch: 'no required checks' but config declares checks -> waits for every check, then merges", () => {
+  const root = project({ requiredChecks: ["ci"] });
+  const f = prFake({ [CHECKS]: NO_REQUIRED, [ALL_CHECKS]: { code: 0, stdout: "ci pass" } });
+  assert.equal(mergeTask(root, "7", { title: "T" }).ok, true);
+  assert.equal(f.lines()[f.lines().indexOf(MERGE) - 1], ALL_CHECKS);
+});
+
+test("merge with PR + watch: 'no required checks', declared checks fail -> no merge", () => {
+  const root = project({ requiredChecks: ["ci"] });
+  const f = prFake({ [CHECKS]: NO_REQUIRED, [ALL_CHECKS]: { code: 1, stdout: "ci fail" } });
+  const r = mergeTask(root, "7", { title: "T" });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /checks did not pass for PR #42; not merged/);
+  assert.ok(!f.lines().includes(MERGE));
+});
+
+test("merge with PR + watch: 'no required checks', declared checks never report -> no merge", () => {
+  const root = project({ requiredChecks: ["ci"] });
+  const f = prFake({ [CHECKS]: NO_REQUIRED, [ALL_CHECKS]: NO_CHECKS });
+  const r = mergeTask(root, "7", { title: "T" });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /expected required checks: ci; not merged/);
+  assert.ok(!f.lines().includes(MERGE));
 });
 
 test("merge with PR + watch: 'no checks reported' then checks pass -> retry, merge", () => {

@@ -210,12 +210,33 @@ function gateRun(exe, args, file, edit) {
 }
 const hasMarker = (r) => r.stdout.split(/\r?\n/).some((l) => l.trim() === "ALL CHECKS PASSED");
 
+/** The skeleton with every placeholder step replaced by a command that passes. */
+const configured = (t) =>
+  t.replace(/^step (\w+) not_configured$/gm, "step $1 true").replace(/^Invoke-Step '(\w+)' \{ Skip-Unconfigured \}$/gm, "Invoke-Step '$1' { $true | Out-Null }");
+
+test("check.sh skeleton as written: GATE_NOT_CONFIGURED, no marker, non-zero", { skip: !hasBash && "bash not available" }, () => {
+  const r = gateRun("bash", [], "check.sh", (t) => t + "\n");
+  assert.notEqual(r.status, 0);
+  assert.equal(hasMarker(r), false);
+  assert.match(r.stdout, /GATE_NOT_CONFIGURED/);
+  const one = gateRun("bash", [], "check.sh", (t) => configured(t).replace("step lint true", "step lint not_configured"));
+  assert.notEqual(one.status, 0);
+  assert.equal(hasMarker(one), false);
+});
+
+test("check.ps1 skeleton as written: GATE_NOT_CONFIGURED, no marker, non-zero", { skip: !psExe && "powershell not available" }, () => {
+  const r = gateRun(psExe, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"], "check.ps1", (t) => t + "\n");
+  assert.notEqual(r.status, 0);
+  assert.equal(hasMarker(r), false);
+  assert.match(r.stdout, /GATE_NOT_CONFIGURED/);
+});
+
 test("check.sh skeleton: failing step -> no marker, non-zero, names the step", { skip: !hasBash && "bash not available" }, () => {
-  const bad = gateRun("bash", [], "check.sh", (t) => t.replace("step build true", "step build false"));
+  const bad = gateRun("bash", [], "check.sh", (t) => configured(t).replace("step build true", "step build false"));
   assert.notEqual(bad.status, 0);
   assert.equal(hasMarker(bad), false);
   assert.match(bad.stdout, /CHECK FAILED: build/);
-  const good = gateRun("bash", [], "check.sh", (t) => t + "\n");
+  const good = gateRun("bash", [], "check.sh", configured);
   assert.equal(good.status, 0);
   assert.equal(hasMarker(good), true);
 });
@@ -223,13 +244,13 @@ test("check.sh skeleton: failing step -> no marker, non-zero, names the step", {
 test("check.ps1 skeleton: failing native step -> no marker, non-zero", { skip: !psExe && "powershell not available" }, () => {
   const args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"];
   const failing = process.platform === "win32" ? "{ cmd /c exit 3 }" : "{ sh -c 'exit 3' }";
-  const bad = gateRun(psExe, args, "check.ps1", (t) => t.replace("Invoke-Step 'build' { $true | Out-Null }", `Invoke-Step 'build' ${failing}`));
+  const bad = gateRun(psExe, args, "check.ps1", (t) => configured(t).replace("Invoke-Step 'build' { $true | Out-Null }", `Invoke-Step 'build' ${failing}`));
   assert.notEqual(bad.status, 0);
   assert.equal(hasMarker(bad), false);
-  const thrown = gateRun(psExe, args, "check.ps1", (t) => t.replace("Invoke-Step 'build' { $true | Out-Null }", "Invoke-Step 'build' { throw 'x' }"));
+  const thrown = gateRun(psExe, args, "check.ps1", (t) => configured(t).replace("Invoke-Step 'build' { $true | Out-Null }", "Invoke-Step 'build' { throw 'x' }"));
   assert.notEqual(thrown.status, 0);
   assert.equal(hasMarker(thrown), false);
-  const good = gateRun(psExe, args, "check.ps1", (t) => t + "\n");
+  const good = gateRun(psExe, args, "check.ps1", configured);
   assert.equal(good.status, 0);
   assert.equal(hasMarker(good), true);
 });

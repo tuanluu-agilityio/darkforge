@@ -19,6 +19,9 @@ Branch `task/NNN-...` and package `docs/tasks/NNN-*.md`. The orchestrator suppli
 4. Check, most important first: constraint violations; correctness and unhandled edge cases; tests exist exactly as the package specifies and none are weakened or skipped; "Interfaces" match exactly; scope (nothing beyond the package, no unlisted files without a reason); the phase plan's Review Focus lines for this task; product code does not import, ship or copy files from `docs/prototypes/` or spike snippets without the package's tests covering them.
 5. No style or naming nits.
 
+## Security trigger
+If the diff touches untrusted input, authentication or permissions, secrets, file paths, shell or SQL commands, deserialization or a new dependency: check it for injection, missing validation, leaked secrets and missing authorization, and report `ESCALATE: security - <what the diff touches>`. Second line of the report, whatever the verdict; omit it otherwise.
+
 ## Report
 First line: `APPROVED` or `CHANGES REQUIRED`.
 Each defect: `file:line`, the trigger (concrete input or situation), severity `blocking` or `should-fix`. Only `blocking` stops the merge.

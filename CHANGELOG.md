@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- Security review reaches tasks whose risk was rated too low. The `reviewer` checks a short security list when the diff touches untrusted input, authentication or permissions, secrets, file paths, shell or SQL commands, deserialization or a new dependency, and puts `ESCALATE: security` on the second line of its report; `next-task` then dispatches the `security-reviewer` for a security-only pass once the review is approved (`model-routing` § Security escalation). Unattended runs (`df run`) do not act on the line yet.
+- `builder`, `specialist` and `scaffolder` carry a security rule: validate untrusted input, never join it into shell, SQL or file paths, keep secrets out of logs, errors and commits, enforce permissions at the data.
+- The `security-reviewer` checklist also covers injection, deserialization, authentication and sessions, crypto, requests to user-supplied URLs and new dependencies; the phase review prompt asks for a cross-task security sweep.
+
+### Changed
+
+- Agent file size budget raised from 2560 to 2816 bytes to make room for the security rule.
+
 ## [0.9.0] - 2026-12-05
 
 ### Fixed

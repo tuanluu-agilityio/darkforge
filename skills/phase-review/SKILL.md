@@ -17,7 +17,7 @@ The review's records are merged like a task, and its tokens land under its id. I
 ## 3. Review
 Apply `model-routing` for the `high` risk reviewer tier: use `routing.high.reviewer.model`. Dispatch `darkforge:security-reviewer` (read-only, tool-restricted) with that `model` explicitly and this prompt:
 
-`Read-only whole-phase review of phase N. Plan: docs/plans/phase-N-<slug>.md. Packages: docs/tasks/<ids>. Base ref: <base>. Report APPROVED or CHANGES REQUIRED with file:line defects. Check: interface contracts that drifted between tasks; constraint bypasses (constraintsPath); Review Focus items without a test that proves them; claims in docs or reports not backed by a test or command output. Do not edit files. Run the gate once; its result is your last line.`
+`Read-only whole-phase review of phase N. Plan: docs/plans/phase-N-<slug>.md. Packages: docs/tasks/<ids>. Base ref: <base>. Report APPROVED or CHANGES REQUIRED with file:line defects. Check: interface contracts that drifted between tasks; constraint bypasses (constraintsPath); Review Focus items without a test that proves them; claims in docs or reports not backed by a test or command output; security across tasks (untrusted input reaching a shell, SQL or file-path sink in another task's code, authorization gaps between tasks, secrets in the diff). Do not edit files. Run the gate once; its result is your last line.`
 
 `<base>` is the commit that landed the phase plan: `git log -1 --format=%H --grep "P<N>-plan" --grep "Phase N plan"`. If none is found, ask the owner for it.
 

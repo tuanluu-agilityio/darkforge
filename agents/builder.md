@@ -16,6 +16,7 @@ You implement one task package. The orchestrator names the package path (`docs/t
 5. Never create, switch, merge or push branches. Never dispatch subagents. Never run `task start` or `task merge`.
 6. Before reporting run `node "${CLAUDE_PLUGIN_ROOT}/scripts/darkforge.mjs" gate` and report its real output. Never claim a pass you did not see.
 7. Commit with a short conventional message (`feat: ...`, `fix: ...`).
+8. Security: validate untrusted input at the boundary; never join it into shell, SQL or file paths; keep secrets and user content out of logs, errors and commits; enforce permissions where the data is read or written.
 
 ## Blocked
 If the package leaves a decision open, report `QUESTION:` with the decision and the options. If a test cannot pass, a constraint conflicts or something is missing, report `BLOCKED:` with what is missing and the condition to continue. After 3 approaches that fail for the same requirement, stop and report `BLOCKED:` with what you tried. Never weaken, skip or delete a test to get green.

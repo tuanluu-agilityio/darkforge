@@ -20,6 +20,7 @@ You implement one task package. The orchestrator names the package path (`docs/t
 9. Keep unsafe or FFI code minimal and state its invariants in a comment next to it.
 10. Release every resource (handles, locks, files, processes) on every path, including errors.
 11. When dispatched to review: follow the reviewer method (`${CLAUDE_PLUGIN_ROOT}/agents/reviewer.md`) and stay read-only.
+12. Security: validate untrusted input at the boundary; never join it into shell, SQL or file paths; keep secrets and user content out of logs, errors and commits; enforce permissions where the data is read or written.
 
 ## Blocked
 If the package leaves a decision open, report `QUESTION:` with the decision and the options. If a test cannot pass, a constraint conflicts or something is missing, report `BLOCKED:` with what is missing and the condition to continue. After 3 approaches that fail for the same requirement, stop and report `BLOCKED:` with what you tried. Never weaken, skip or delete a test to get green.

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-05
+
 ### Added
 
 - Security review reaches tasks whose risk was rated too low. The `reviewer` checks a short security list when the diff touches untrusted input, authentication or permissions, secrets, file paths, shell or SQL commands, deserialization or a new dependency, and puts `ESCALATE: security` on the second line of its report; `next-task` then dispatches the `security-reviewer` for a security-only pass once the review is approved (`model-routing` § Security escalation). An unattended run (`df run`) does not dispatch that pass: it writes `security review suggested by the reviewer: ... (task NNN)` to `memory-bank/backlog.md`, where the dashboard's backlog shows it, and the owner decides.

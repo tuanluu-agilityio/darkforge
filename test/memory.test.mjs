@@ -161,3 +161,22 @@ test("CLI: memory lint", async () => {
   assert.match(r.err, /darkforge/);
   assert.equal((await run(bare, ["bogus"])).code, 1);
 });
+
+const RULE7_SPEC = (auto) => `# Spec\n\n## Requirements\n\n| ID | Requirement | Auto checks | Manual checks |\n|---|---|---|---|\n| R1 | Add | ${auto} | by eye |\n`;
+
+test("rule 7: spec and roadmap problems are reported", () => {
+  const dir = project();
+  fs.mkdirSync(path.join(dir, "docs"));
+  fs.writeFileSync(path.join(dir, "docs", "spec.md"), RULE7_SPEC("-"));
+  fs.writeFileSync(path.join(dir, "docs", "roadmap.md"), "# Roadmap\n\n## Phase 1: A\n\nScope: R1\nDepends: none\n");
+  assert.deepEqual(lintMemory(dir).problems, ["docs/spec.md: requirement R1 has no auto acceptance check; every requirement needs at least one test or command (rule 7)"]);
+  fs.writeFileSync(path.join(dir, "docs", "spec.md"), RULE7_SPEC("add_test"));
+  assert.deepEqual(lintMemory(dir).problems, []);
+});
+
+test("rule 7: nothing to check without docs/spec.md", () => {
+  const dir = project();
+  fs.mkdirSync(path.join(dir, "docs"));
+  fs.writeFileSync(path.join(dir, "docs", "roadmap.md"), "# Roadmap\n\n## Phase 1: A\n\nScope: R1\nDepends: 7\n");
+  assert.deepEqual(lintMemory(dir), { ok: true, problems: [] });
+});

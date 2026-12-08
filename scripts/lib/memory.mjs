@@ -4,6 +4,7 @@ import path from "node:path";
 import { findProjectRoot } from "./config.mjs";
 import { readState } from "./state.mjs";
 import { falseReview, unknownDeps } from "./next.mjs";
+import { lintProject } from "./project.mjs";
 
 const MAX_LINES = 60;
 const HEADINGS = ["## Where we are", "## Next", "## Waiting on owner"];
@@ -69,6 +70,8 @@ export function lintMemory(root) {
       `${r.file}: phase ${r.phase} has open tasks (${r.open.join(", ")}) but review ${r.review} is recorded as done; record a review that added fix tasks as "changes required" in memory-bank/progress.md, or mark the tasks done if they are (rule 6)`,
     );
   }
+  // The whole-project documents (docs/spec.md, docs/roadmap.md), when the project has both.
+  for (const p of lintProject(root)) problems.push(`${p} (rule 7)`);
   return { ok: problems.length === 0, problems };
 }
 

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { parseSpec, parseRoadmap } from "../scripts/lib/project.mjs";
+import { lintProjectText, parseSpec, parseRoadmap } from "../scripts/lib/project.mjs";
 
 const SPEC = `# Spec: Demo
 
@@ -105,4 +105,48 @@ test("templates parse to an example with no rights errors", () => {
   assert.deepEqual(parseSpec(read("spec.md")).rightsErrors, []);
   assert.equal(parseSpec(read("spec.md")).requirements.length, 1);
   assert.equal(parseRoadmap(read("roadmap.md")).length, 1);
+});
+
+const GOOD_ROADMAP = ROADMAP.replace("Depends: Phase 1, spike S1", "Depends: Phase 1");
+const GOOD_SPEC = SPEC.replace("| R3 | Sync | - | - |", "| R3 | Sync | - | - |\n| R4 | Export | export_test | - |");
+
+test("lintProjectText: a consistent spec and roadmap have no problems", () => {
+  assert.deepEqual(lintProjectText(GOOD_SPEC, GOOD_ROADMAP), []);
+});
+
+test("lintProjectText: each inconsistency is named", () => {
+  const p = (spec, roadmap) => lintProjectText(spec, roadmap);
+  assert.deepEqual(p(GOOD_SPEC.replace("| R2 | Delete a note | notes_delete_test | - |", "| R2 | Delete a note | - | by eye |"), GOOD_ROADMAP),
+    ["docs/spec.md: requirement R2 has no auto acceptance check; every requirement needs at least one test or command"]);
+  assert.deepEqual(p(GOOD_SPEC, GOOD_ROADMAP.replace("Scope: R1, R2", "Scope: R1")),
+    ['docs/roadmap.md: requirement R2 is in no phase and not under "Out of scope" in docs/spec.md']);
+  assert.deepEqual(p(GOOD_SPEC, GOOD_ROADMAP.replace("Scope: R4", "Scope: R4, R1")),
+    ["docs/roadmap.md: requirement R1 is in phase 1 and phase 3; a requirement belongs to one phase"]);
+  assert.deepEqual(p(GOOD_SPEC, GOOD_ROADMAP.replace("Scope: R4", "Scope: R4, R3")),
+    ['docs/roadmap.md: requirement R3 is in phase 3 and under "Out of scope" in docs/spec.md']);
+  assert.deepEqual(p(GOOD_SPEC, GOOD_ROADMAP.replace("Scope: R4", "Scope: R4, R77")),
+    ["docs/roadmap.md: phase 3 scope names R77, which docs/spec.md does not define"]);
+  assert.deepEqual(p(GOOD_SPEC, ROADMAP),
+    ['docs/roadmap.md: phase 3 depends on "spike S1", which is not a phase of this roadmap']);
+  assert.deepEqual(p(GOOD_SPEC, GOOD_ROADMAP.replace("Depends: none", "Depends: 3")),
+    ["docs/roadmap.md: phases 1 -> 3 -> 1 depend on each other"]);
+  assert.deepEqual(p(GOOD_SPEC, GOOD_ROADMAP.replace("Depends: Phase 1", "Depends: 3")),
+    ['docs/roadmap.md: phase 3 depends on "3", which is not a phase of this roadmap']);
+  assert.deepEqual(p(GOOD_SPEC.replace("| R2 |", "| R1 |"), GOOD_ROADMAP.replace("Scope: R1, R2", "Scope: R1")),
+    ["docs/spec.md: requirement R1 is listed twice"]);
+  assert.deepEqual(p(GOOD_SPEC, GOOD_ROADMAP.replace("## Phase 3: Export", "## Phase 1: Export").replace("Depends: Phase 1", "Depends: none")),
+    ["docs/roadmap.md: phase 1 is defined twice"]);
+});
+
+test("lintProjectText: a phase that does not exist and a cycle of three are named once", () => {
+  assert.deepEqual(lintProjectText(GOOD_SPEC, GOOD_ROADMAP.replace("Depends: Phase 1", "Depends: P1, 9")),
+    ['docs/roadmap.md: phase 3 depends on "9", which is not a phase of this roadmap']);
+  const three = GOOD_ROADMAP.replace("Depends: none", "Depends: 3").replace("Depends: Phase 1", "Depends: 2") + "\n## Phase 2: Middle\n\nDepends: 1\n";
+  assert.deepEqual(lintProjectText(GOOD_SPEC, three), ["docs/roadmap.md: phases 1 -> 3 -> 2 -> 1 depend on each other"]);
+});
+
+test("lintProjectText: a spec with no readable requirement, or an id that is not R<number>, is a problem", () => {
+  assert.deepEqual(lintProjectText("# Spec\n", "# Roadmap\n"), ['docs/spec.md: no requirement found in the table under "## Requirements"']);
+  assert.deepEqual(lintProjectText(GOOD_SPEC.replace("| R4 |", "| REQ4 |"), GOOD_ROADMAP.replace("Scope: R4", "Scope: REQ4")),
+    ['docs/spec.md: requirement id "REQ4" is not R<number>']);
 });

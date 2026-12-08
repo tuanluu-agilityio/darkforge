@@ -105,3 +105,79 @@ export function readProject(root) {
   const roadmap = read(root, ROADMAP_PATH);
   return spec === null || roadmap === null ? null : { spec: parseSpec(spec), roadmap: parseRoadmap(roadmap) };
 }
+
+/** Problems that make the spec and the roadmap disagree with each other or with themselves. */
+export function lintProjectText(specText, roadmapText) {
+  return lintParsed(parseSpec(specText), parseRoadmap(roadmapText));
+}
+
+/** The same for a project; [] when it has no spec or no roadmap. */
+export function lintProject(root) {
+  const p = readProject(root);
+  return p ? lintParsed(p.spec, p.roadmap) : [];
+}
+
+function lintParsed(spec, roadmap) {
+  const problems = [];
+  const out = new Set(spec.outOfScope);
+  const defined = new Set();
+  if (!spec.requirements.length) problems.push(`${SPEC_PATH}: no requirement found in the table under "## Requirements"`);
+  for (const r of spec.requirements) {
+    if (defined.has(r.id)) {
+      problems.push(`${SPEC_PATH}: requirement ${r.id} is listed twice`);
+      continue;
+    }
+    defined.add(r.id);
+    if (!/^R\d+$/.test(r.id)) problems.push(`${SPEC_PATH}: requirement id "${r.id}" is not R<number>`);
+    if (!r.auto.length && !out.has(r.id)) {
+      problems.push(`${SPEC_PATH}: requirement ${r.id} has no auto acceptance check; every requirement needs at least one test or command`);
+    }
+  }
+
+  const numbers = new Set();
+  const placed = new Map(); // requirement id -> phase number
+  for (const p of roadmap) {
+    if (numbers.has(p.n)) problems.push(`${ROADMAP_PATH}: phase ${p.n} is defined twice`);
+    numbers.add(p.n);
+    for (const id of new Set(p.scope)) {
+      if (placed.has(id)) problems.push(`${ROADMAP_PATH}: requirement ${id} is in phase ${placed.get(id)} and phase ${p.n}; a requirement belongs to one phase`);
+      else placed.set(id, p.n);
+      if (out.has(id)) problems.push(`${ROADMAP_PATH}: requirement ${id} is in phase ${p.n} and under "Out of scope" in ${SPEC_PATH}`);
+      else if (!defined.has(id)) problems.push(`${ROADMAP_PATH}: phase ${p.n} scope names ${id}, which ${SPEC_PATH} does not define`);
+    }
+  }
+  for (const id of defined) {
+    if (!placed.has(id) && !out.has(id)) problems.push(`${ROADMAP_PATH}: requirement ${id} is in no phase and not under "Out of scope" in ${SPEC_PATH}`);
+  }
+
+  for (const p of roadmap) {
+    for (const token of p.dependsRaw) {
+      const n = phaseNumber(token);
+      if (n === null || n === p.n || !numbers.has(n)) problems.push(`${ROADMAP_PATH}: phase ${p.n} depends on "${token}", which is not a phase of this roadmap`);
+    }
+  }
+  for (const cycle of cycles(roadmap)) problems.push(`${ROADMAP_PATH}: phases ${cycle.join(" -> ")} depend on each other`);
+  return problems;
+}
+
+/** Dependency cycles, each starting (and ending) at its lowest phase number; at most one per lowest phase. */
+function cycles(roadmap) {
+  const deps = new Map(roadmap.map((p) => [p.n, p.depends.filter((d) => d !== p.n)]));
+  const found = [];
+  for (const start of [...deps.keys()].sort((a, b) => a - b)) {
+    const seen = new Set();
+    const walk = (n, trail) => {
+      for (const d of deps.get(n) ?? []) {
+        if (d === start) return [...trail, d];
+        if (d < start || seen.has(d)) continue;
+        seen.add(d);
+        const hit = walk(d, [...trail, d]);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const hit = walk(start, [start]);
+    if (hit) found.push(hit);
+  }
+  return found;
+}

@@ -76,7 +76,7 @@ const highestId = (root, prefix, files) => maxId([...files.map((f) => read(file(
  * Text of a session, for a record the run writes, with every Q-NN put another way (`question NN`): the id in a decision
  * row would close that question, and in the question table count as one more open question.
  */
-export const withoutQuestionIds = (text, prefix = "") => String(text ?? "").replace(/\bQ-(\d+)\b/g, `question ${prefix}$1`);
+export const withoutQuestionIds = (text) => String(text ?? "").replace(/\bQ-(\d+)\b/g, "question $1");
 
 /**
  * Question ids that the lines of a decisions.md (or archived rows) answer: every id they name. An automatic decision,

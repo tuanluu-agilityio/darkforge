@@ -612,8 +612,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
    */
   function askOwner(id, reason, condition, max = 200) {
     parkActive("waiting on owner", (m) => new Error(m));
-    // "Q100", not "100": a bare number in a question's row would count as a task it blocks.
-    const [asked, until] = [reason, condition].map((s) => oneLine(withoutQuestionIds(s, "Q"), max));
+    const [asked, until] = [reason, condition].map((s) => oneLine(withoutQuestionIds(s), max));
     const q = addQuestion(root, { text: asked, blocks: id, condition: until }, now());
     setNext(root, [...run.skipped.map((x) => x.task), id]);
     commitOnBase(["memory-bank"], `docs: ${q} waiting on owner (task ${id})`);
@@ -874,7 +873,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
       questions: run.questions,
       drop: run.answered,
     });
-    usedD(appendDecisions(root, id, builder.decisions.map((d) => withoutQuestionIds(d)), now(), run.lastD));
+    usedD(appendDecisions(root, id, builder.decisions.map(withoutQuestionIds), now(), run.lastD));
     if (rv) appendBacklog(root, rv.shouldFix.map((l) => `${l} (task ${id})`));
     // The run does not dispatch a security review itself: the owner sees the flag in the backlog and decides.
     if (run.current?.escalate) appendBacklog(root, [`security review suggested by the reviewer: ${run.current.escalate} (task ${id})`]);

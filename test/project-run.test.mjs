@@ -951,7 +951,7 @@ test("plan: a restructure may drop a Blocked by only when its question is answer
       return { reportText: "RESTRUCTURE: unblock" };
     });
     await plan(root, s);
-    if (open) assert.match(questions(root).at(-1), /phase 2 must stay blocked by question Q05.*\| P1 \|$/);
+    if (open) assert.match(questions(root).at(-1), /phase 2 must stay blocked by question 05.*\| P1 \|$/);
     assert.equal(read(root, "docs/roadmap.md").includes("Q-05"), open);
   }
 });
@@ -1084,9 +1084,20 @@ test("a question whose text names other questions and is asked by the run: no li
   const s = planners((o) => (o.task === "001" ? { reportText: "BLOCKED: see Q-100" } : undefined));
   assert.equal((await plan(root, s)).reason, "waiting on owner: Q-101");
   assert.deepEqual(s.lines, ["implement 001", "implement 100", "review 100"]);
-  assert.match(questions(root)[0], /^\| Q-101 \| blocked: see question Q100; continue when/);
-  assert.match(readRun(root).questions[0].text, /see question Q100;/);
+  assert.match(questions(root)[0], /^\| Q-101 \| blocked: see question 100; continue when/);
+  assert.match(readRun(root).questions[0].text, /see question 100;/);
   assert.deepEqual(lintMemory(root).problems, []);
+});
+
+test("plan: a task named in the text of another phase's question is not blocked; its Blocks cell blocks", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none", 3: "none" }, planned: {} });
+  const s = planners((o) => {
+    if (o.task === "P1" && o.step === "manager") return { reportText: `QUESTION: ${"x".repeat(250)} or split task 005 in two` };
+    return o.step === "decide" ? { reportText: "NEEDS OWNER: yours" } : undefined;
+  });
+  assert.equal((await plan(root, s)).reason, "waiting on owner: Q-01");
+  assert.match(questions(root)[0], /split task 005 in two/);
+  assert.deepEqual(s.lines.slice(-2), ["implement 005", "review 005"]);
 });
 
 test("plan: a memory-lint problem stops the run by name; no manager session is spent on it", async (t) => {
@@ -1129,7 +1140,7 @@ test("plan: a restructure may not take a requirement from a phase that waits on 
     return { reportText: "RESTRUCTURE: one phase is enough" };
   });
   assert.equal((await plan(root, s)).reason, "waiting on owner: Q-01, Q-02");
-  assert.match(questions(root)[1], /phase 1 waits on question Q01; its Scope may not change.*\| P2 \|$/);
+  assert.match(questions(root)[1], /phase 1 waits on question 01; its Scope may not change.*\| P2 \|$/);
   assert.equal(read(root, "docs/roadmap.md"), roadmapText(phases));
 });
 

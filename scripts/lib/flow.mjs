@@ -84,7 +84,10 @@ export function checkPackage(root, id, config) {
   return { ...h, slug: pkg.slug };
 }
 
-/** Open questions under "## Waiting on owner" whose row names the task id. */
+/**
+ * Open questions under "## Waiting on owner" that block the task. In a table whose last column is Blocks only that cell
+ * counts: a question's text may name any task. Any other line counts as a whole.
+ */
 export function blockingQuestions(root, id) {
   const text = read(path.join(root, "memory-bank", "activeContext.md"));
   if (text === null) return [];
@@ -95,11 +98,17 @@ export function blockingQuestions(root, id) {
   if (end < 0) end = lines.length;
   const idRe = new RegExp(`(^|[^A-Za-z0-9])${escapeRe(id)}([^A-Za-z0-9]|$)`);
   const out = [];
-  for (const l of lines.slice(start + 1, end)) {
+  const rows = lines.slice(start + 1, end).map((l) => l.trim());
+  const isRow = (l) => /^\|.*\|$/.test(l);
+  let hasBlocks = false;
+  for (const [i, l] of rows.entries()) {
+    if (!isRow(l)) hasBlocks = false;
+    else if (/^\|[\s:|-]+\|$/.test(rows[i + 1] ?? "")) hasBlocks = /\|\s*blocks\s*\|$/i.test(l);
     const q = l.match(/\bQ-\d+\b/);
     if (!q) continue;
+    const where = hasBlocks ? l.split("|").at(-2) : l;
     // Drop every question id first, so "see Q-001" never reads as task 001.
-    if (idRe.test(l.replace(/\bQ-\d+\b/g, ""))) out.push(q[0]);
+    if (idRe.test(where.replace(/\bQ-\d+\b/g, ""))) out.push(q[0]);
   }
   return out;
 }

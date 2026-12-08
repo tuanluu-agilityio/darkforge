@@ -6,6 +6,9 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { resetRunner } from "../scripts/lib/exec.mjs";
 import { applyInit } from "../scripts/lib/init.mjs";
+import { beginTask } from "../scripts/lib/flow.mjs";
+import { nextTask } from "../scripts/lib/next.mjs";
+import { addQuestion } from "../scripts/lib/runmemory.mjs";
 import { appendRecord } from "../scripts/lib/ledger.mjs";
 import { readRun, runEngine, runLock, writeRun } from "../scripts/lib/run.mjs";
 import { main } from "../scripts/darkforge.mjs";
@@ -769,4 +772,22 @@ test("no ESCALATE line, no security entry in the backlog", async (t) => {
   const root = project(t);
   await runEngine(root, { once: true }, deps(sessions()));
   assert.doesNotMatch(mbText(root, "backlog.md"), /security review/);
+});
+
+test("a plain run, task next and task begin: the Blocks cell blocks its task, a number in the question's text does not", async (t) => {
+  const root = project(t);
+  const file = path.join(root, "docs", "plans", "phase-1-core.md");
+  fs.writeFileSync(file, PLAN.replace("| Two | 001 |", "| Two | none |"));
+  addQuestion(root, { text: "split task 002 in two", blocks: "001", condition: "answered" });
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "question");
+  assert.deepEqual(nextTask(root), { kind: "task", id: "002" });
+  assert.match(beginTask(root, "001").message, /task 001 is blocked by Q-01/);
+  const steps = [];
+  const runSession = async (_r, o) => {
+    steps.push(`${o.step} ${o.task}`);
+    return { code: 0, timedOut: false, sessionId: "s", usage: null, limitHit: false, authError: false, quota: null, reportText: o.step === "review" ? "APPROVED\nALL CHECKS PASSED" : "DONE\nDecisions: none\nHow to try: x" };
+  };
+  const r = await runEngine(root, {}, { runSession, notify: () => {}, warn: () => {}, pid: process.pid });
+  assert.deepEqual([r.reason, steps], ["nothing runnable", ["implement 002", "review 002"]]);
 });

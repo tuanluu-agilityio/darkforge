@@ -10,7 +10,7 @@ user-invocable: true
 
 ## 1. Context
 Read `memory-bank/activeContext.md`, `memory-bank/progress.md`, the constraints file (`constraintsPath`) and the names of `docs/plans/phase-*.md`. Phase N = highest existing + 1 unless the owner names one. Agree a short slug.
-Input: if `superpowers` in the config is `auto` and `docs/superpowers/plans/` has a plan for this phase (ask the owner which one if unsure), that file is the input. Otherwise the input is the owner's requirements.
+Input: if `superpowers` in the config is `auto` and `docs/superpowers/plans/` has a plan for this phase (ask the owner which one if unsure), that file is the input. Otherwise the input is the owner's requirements. When `docs/roadmap.md` exists, the input for phase N is its `## Phase N` section and the requirements it names in `docs/spec.md`; ask the owner only what those do not settle, and take N from the roadmap (first unplanned section whose Depends are reviewed).
 
 ## 2. Branch
 Planning is merged like a task, so the plan reaches the base branch that task branches start from.

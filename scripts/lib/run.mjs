@@ -218,7 +218,8 @@ export function writeSummary(root, run) {
     for (const c of list) {
       const files = c.paths.length ? [`${c.paths.join(", ")} (${c.keptIn ? `moved to ${c.keptIn}` : "removed or restored"})`] : [];
       const commits = c.commits?.length ? [`commits kept as ${c.commits.join(", ")}`] : [];
-      L.push(`- ${c.task ?? "-"} ${c.step}: ${[...files, ...commits].join("; ")}`);
+      const branches = c.branches?.length ? [`branches put back: ${c.branches.join(", ")}`] : [];
+      L.push(`- ${c.task ?? "-"} ${c.step}: ${[...files, ...commits, ...branches].join("; ")}`);
     }
   }
   if (run.localMode && run.tasks?.some((t) => t.result === "merged")) {
@@ -343,6 +344,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
       followUps: always("followUps", []),
       lastD: always("lastD", 0),
       phases: always("phases", {}),
+      // The owner's verdicts on decisions whose row is not on the base yet: [{ id, verdict, note }].
+      verdicts: always("verdicts", []),
       // PRs left to auto-merge: [{ id, branch, head }].
       pending: always("pending", []),
       supervisorPid: Number.isInteger(opts.supervisorPid) ? opts.supervisorPid : null,
@@ -425,13 +428,18 @@ export async function runEngine(root, opts = {}, deps = {}) {
     const src = decisionSource(id);
     const entry = run.autoDecisions.find((d) => d.id === id);
     const task = entry?.task ?? src?.task ?? null;
+    const autoDecisions = run.autoDecisions.map((d) => (d.id === id ? { ...d, state: verdict === "approve" ? "confirmed" : "rejected" } : d));
+    const patch = { autoDecisions, verdicts: run.verdicts.filter((v) => v.id !== id) };
+    // The row is on a branch that is parked or whose PR waits: applyVerdicts does the rest once it is on the base.
+    if (!src) {
+      save({ ...patch, verdicts: [...patch.verdicts, { id, verdict, note: why }] });
+      return;
+    }
     try {
       setDecisionVerdict(root, id, verdict, why);
     } catch {
-      // the row is not in this checkout (it stays pending there); run.json keeps the verdict
+      // settled before
     }
-    const autoDecisions = run.autoDecisions.map((d) => (d.id === id ? { ...d, state: verdict === "approve" ? "confirmed" : "rejected" } : d));
-    const patch = { autoDecisions };
     if (verdict === "reject" && task) {
       const text = `Owner rejected ${id}: ${why || "(no note)"}`;
       // While its PR waits to merge, the task itself is finished.
@@ -444,6 +452,11 @@ export async function runEngine(root, opts = {}, deps = {}) {
     save(patch);
     commitOnBase(["memory-bank"], `docs: owner verdict on ${id}`);
   }
+
+  const applyVerdicts = () => {
+    if (!run.verdicts.length || !onBase()) return;
+    for (const v of run.verdicts) if (decisionSource(v.id)) applyDecision(v);
+  };
 
   const minFree = config.run.minFreeMb * 1024 * 1024;
   /** A full drive kills node without a word: stop while the reason can still be written. */
@@ -606,6 +619,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
   const skipPlain = (task, reason) => save({ skipped: [...run.skipped, { task, reason: oneLine(reason), q: null }], current: null });
 
   async function processFollowUps() {
+    applyVerdicts();
     while (run.followUps.length && onBase()) {
       checkpoint();
       const [f, ...rest] = run.followUps;
@@ -980,8 +994,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
       if (n.kind !== "task" && onBase() && settlePending()) continue;
       if (n.kind === "plan" || n.kind === "phase-review") throw new Halt(STOP.phaseDone);
       if (n.kind === "waiting-merge") {
-        const waiting = run.pending.map((pr) => pr.id);
-        if (!onBase() || !settleRows(n.ids.filter((x) => !waiting.includes(x)))) throw new Halt(STOP.waitingMerge);
+        // Without a row on the base only the PR itself can tell (settlePending above).
+        const rows = progressRows(root);
+        if (!onBase() || !settleRows(n.ids.filter((x) => rows.has(x)))) throw new Halt(STOP.waitingMerge);
         continue;
       }
       if (n.kind === "none") throw new Halt(n.unknownDeps?.length ? `${STOP.nothing}: ${unknownDepsText(n.unknownDeps)}` : STOP.nothing);

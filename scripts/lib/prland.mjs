@@ -87,6 +87,7 @@ export function prLanding({ root, git, shared, git1, currentBranch, commitOnBase
     }
     if (!merged.length) return false;
     updateBase();
+    save({ pending: getRun().pending.filter((pr) => !merged.includes(pr.id)) });
     markDone(root, merged);
     commitOnBase(["memory-bank"], `docs: ${merged.join(", ")} merged`);
     return true;

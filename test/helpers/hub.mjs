@@ -38,7 +38,8 @@ const packageText = (id) => `# Task ${id}: T${id}\n\nAgent: builder · Model: so
  *   `gh pr list --state merged`); the next lookup finds it merged;
  * - config: merged over the project's config (`git` and `run` one level deep);
  * - files: { path: text }, written last, before the first commit.
- * Returns the working repository and `log`, every command line the code under test ran. Call resetRunner() after each test.
+ * Returns the working repository, `log` (every command line the code under test ran) and updateBranch(n), GitHub's
+ * "Update branch" on an open PR: a merge of the base that only the remote branch has. Call resetRunner() after each test.
  */
 export function hub(t, { tasks = ["001", "002"], squash = false, queuePolls = 0, config = {}, files = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "df hub "));
@@ -134,5 +135,14 @@ export function hub(t, { tasks = ["001", "002"], squash = false, queuePolls = 0,
     const r = spawnSync(cmd, args, { cwd: opts.cwd, input: opts.input, env: opts.env, encoding: "utf8", shell: !!opts.shell, windowsHide: true });
     return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
   });
-  return { root, log };
+  function updateBranch(n) {
+    const pr = prs.find((p) => p.n === String(n));
+    git(server, "fetch", "-q", "origin");
+    git(server, "checkout", "-q", "--detach", pr.head);
+    git(server, "commit", "-q", "--allow-empty", "-m", "base moved");
+    git(server, "merge", "-q", "--no-ff", "-m", `Merge branch '${pr.base}' into ${pr.branch}`, `origin/${pr.base}`);
+    pr.head = git(server, "rev-parse", "HEAD");
+    git(server, "push", "-q", "origin", `HEAD:refs/heads/${pr.branch}`);
+  }
+  return { root, log, updateBranch };
 }

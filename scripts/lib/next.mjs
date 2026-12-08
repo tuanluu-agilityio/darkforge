@@ -24,8 +24,16 @@ export function runSkipped(root) {
   }
 }
 
-/** A PR { branch, head } is waited for while its local branch is as it was pushed: deleting or changing the branch gives it up. */
-export const prOpen = (root, { branch, head }) => exec("git", ["rev-parse", "--verify", "-q", `refs/heads/${branch}`], { cwd: root }).stdout.trim() === head;
+/**
+ * A PR { branch, head } is waited for while its local branch is as it was pushed, by the run (`head`) or later by the
+ * owner (the remote branch): deleting the branch or committing to it gives the PR up.
+ */
+export function prOpen(root, { branch, head }) {
+  const refs = exec("git", ["for-each-ref", "--format=%(objectname) %(refname)", `refs/heads/${branch}`, `refs/remotes/*/${branch}`], { cwd: root }).stdout;
+  const tips = refs.split(/\r?\n/).filter(Boolean).map((l) => l.split(" "));
+  const tip = tips.find(([, ref]) => ref === `refs/heads/${branch}`)?.[0];
+  return !!tip && (tip === head || tips.some(([sha, ref]) => sha === tip && ref.startsWith("refs/remotes/")));
+}
 
 /** Ids of tasks whose PR a run left to auto-merge (run.json `pending`): their rows reach the base only with the merge. */
 function runPending(root) {

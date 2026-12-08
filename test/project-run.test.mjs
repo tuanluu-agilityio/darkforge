@@ -501,3 +501,173 @@ test("--all: pending rows of a plan on the base, left by the manual flow, are se
   assert.equal(r.reason, "project done");
   assert.deepEqual(asked, ["task/P1-plan", "task/P1-plan"]);
 });
+
+// ---------- verdicts on decisions that are still on a PR branch ----------
+
+/** 001 asks, the run decides D-001; its PR waits. */
+const deciding = () =>
+  sessions((o) => {
+    if (o.step === "decide") return { reportText: "DECIDED: blue\nReason: spec\nAlternatives: red\nAssumptions: none" };
+    if (o.step === "implement" && o.task === "001" && !o.prompt.startsWith("Owner policy")) return { reportText: "QUESTION: which colour" };
+    return {};
+  });
+const decisionRow = (root) => git(root, "show", "main:memory-bank/decisions.md").split("\n").filter((l) => l.startsWith("| D-001 |"));
+
+for (const mode of ["--all", "plain"]) {
+  for (const when of ["during the wait", "before the next run"]) {
+    for (const verdict of ["approve", "reject"]) {
+      if (mode === "plain" && when === "during the wait") continue;
+      test(`${mode}: ${verdict} of a decision whose PR waits, ${when}, reaches decisions.md${verdict === "reject" ? " and makes one follow-up" : ""}`, async (t) => {
+        const { root } = autoHub(t, { tasks: { "001": "none" }, queuePolls: 5, squash: true, config: { run: { mergeWaitMinutes: 1 } } });
+        const s = deciding();
+        const opts = { all: mode === "--all" };
+        let sent = false;
+        const send = () => {
+          if (!sent) writeRequest(root, "decision", { id: "D-001", verdict, note: "use red" });
+          sent = true;
+        };
+        const d = deps(s, fakeSteps(), { sleep: async () => void (when === "during the wait" && send()) });
+        assert.equal((await runEngine(root, opts, d)).reason, "waiting for PR merge");
+        send();
+        for (let i = 0; i < 8 && (await runEngine(root, opts, d)).reason === "waiting for PR merge"; i++);
+        assert.equal(readRun(root).status, "done", readRun(root).reason);
+        assert.equal(decisionRow(root).length, 1);
+        assert.match(decisionRow(root)[0], verdict === "approve" ? /\(auto, confirmed\)/ : /\(auto, rejected: use red\)/);
+        assert.equal(s.lines.filter((l) => l.startsWith("package")).length, verdict === "reject" ? 1 : 0);
+        assert.deepEqual(readRun(root).verdicts, []);
+      });
+    }
+  }
+}
+
+// ---------- a PR branch that moved on GitHub ----------
+
+for (const squash of [false, true]) {
+  for (const mode of ["--all", "plain"]) {
+    test(`${mode}, ${squash ? "squash" : "merge"}: a PR updated on GitHub is seen as merged`, async (t) => {
+      const { root, updateBranch } = autoHub(t, { tasks: { "001": "none" }, queuePolls: 4, squash, config: { run: { mergeWaitMinutes: 1 } } });
+      const opts = { all: mode === "--all" };
+      const s = sessions();
+      assert.equal((await runEngine(root, opts, deps(s))).reason, "waiting for PR merge");
+      updateBranch(1);
+      for (let i = 0; i < 6 && (await runEngine(root, opts, deps(s))).reason === "waiting for PR merge"; i++);
+      assert.equal(readRun(root).status, "done", readRun(root).reason);
+      assert.deepEqual(s.lines, ["implement 001", "review 001"]);
+      assert.match(git(root, "show", "main:memory-bank/progress.md"), /^\| 001 \|.*\| done \|/m);
+      assert.equal(git(root, "branch", "--list", "task/*"), "");
+    });
+  }
+}
+
+test("--all: the owner pulled the updated PR branch: the run goes on waiting and does not build the task again", async (t) => {
+  const { root, updateBranch } = autoHub(t, { tasks: { "001": "none" }, queuePolls: 4, config: { run: { mergeWaitMinutes: 1 } } });
+  const s = sessions();
+  await all(root, deps(s));
+  updateBranch(1);
+  git(root, "fetch", "-q", "origin");
+  git(root, "branch", "-f", "task/001-t001", "origin/task/001-t001");
+  for (let i = 0; i < 6 && (await all(root, deps(s))).reason === "waiting for PR merge"; i++);
+  assert.equal(readRun(root).reason, "project done");
+  assert.deepEqual(s.lines, ["implement 001", "review 001"]);
+  assert.equal(git(root, "branch", "--list", "task/*"), "");
+});
+
+test("the row on the remote base is enough; a local branch with commits of its own is kept", async (t) => {
+  const { root } = autoHub(t, { tasks: { "001": "none" }, queuePolls: 1000, squash: true, config: { run: { mergeWaitMinutes: 0 } } });
+  const s = sessions();
+  await all(root, deps(s));
+  // Someone landed the work without this PR (a squash by hand); the owner has a further commit on the branch.
+  git(root, "switch", "-q", "-c", "other", "origin/main");
+  git(root, "merge", "-q", "--squash", "task/001-t001");
+  git(root, "commit", "-q", "-m", "by hand");
+  git(root, "push", "-q", "origin", "other:main");
+  git(root, "switch", "-q", "task/001-t001");
+  put(root, "mine.js", "1\n");
+  commit(root, "mine");
+  git(root, "switch", "-q", "main");
+  assert.equal((await all(root, deps(s))).reason, "project done");
+  assert.deepEqual(s.lines, ["implement 001", "review 001"]);
+  assert.equal(git(root, "log", "-1", "--format=%s", "task/001-t001"), "mine");
+});
+
+// ---------- allowed paths and the owner's work ----------
+
+const DIRTY = (r) => {
+  put(r, "owner.txt", "mine\n");
+  put(r, "staged.txt", "staged\n");
+  git(r, "add", "staged.txt");
+  put(r, "staged.txt", "staged, then edited\n");
+  fs.appendFileSync(path.join(r, "CLAUDE.md"), "my note\n");
+  fs.rmSync(path.join(r, "check.js"));
+  put(r, "docs/plans/draft.md", "draft\n");
+};
+function dirtyIsBack(root, draft) {
+  assert.equal(read(root, "owner.txt"), "mine\n");
+  assert.equal(read(root, "staged.txt"), "staged, then edited\n");
+  assert.equal(git(root, "show", ":staged.txt"), "staged");
+  assert.match(read(root, "CLAUDE.md"), /my note\n$/);
+  assert.equal(exists(root, "check.js"), false);
+  assert.equal(read(root, "docs/plans/draft.md"), draft);
+}
+
+test("allow: what a session does to files that were dirty before is copied, undone and reported", async (t) => {
+  const { root, cleaned, stray } = await limited(
+    t,
+    (r) => {
+      put(r, "owner.txt", "theirs\n");
+      fs.rmSync(path.join(r, "staged.txt"));
+      fs.appendFileSync(path.join(r, "CLAUDE.md"), "scribble\n");
+      put(r, "check.js", "new\n");
+      put(r, "docs/plans/draft.md", "better draft\n");
+    },
+    DIRTY,
+  );
+  dirtyIsBack(root, "better draft\n");
+  assert.deepEqual(cleaned.paths, ["CLAUDE.md", "check.js", "owner.txt", "staged.txt"]);
+  assert.equal(stray("owner.txt"), "theirs\n");
+  assert.equal(stray("check.js"), "new\n");
+  assert.match(stray("CLAUDE.md"), /scribble\n$/);
+});
+
+test("allow: files that were dirty before are back after the session committed them and left for another branch", async (t) => {
+  const { root } = await limited(
+    t,
+    (r) => {
+      put(r, "docs/plans/draft.md", "better draft\n");
+      commit(r, "everything");
+      git(r, "switch", "-q", "main");
+    },
+    DIRTY,
+  );
+  dirtyIsBack(root, "better draft\n");
+});
+
+test("allow: files that were dirty before are back after a stash", async (t) => {
+  const { root } = await limited(t, (r) => void git(r, "stash", "-u", "-q") , (r) => put(r, "owner.txt", "mine\n"));
+  assert.equal(read(root, "owner.txt"), "mine\n");
+});
+
+test("allow: a branch the session only looked at keeps the commit the owner made on it elsewhere; a deleted branch is back", async (t) => {
+  const { root, cleaned } = await limited(
+    t,
+    (r) => {
+      const wt = path.join(r, "..", `${path.basename(r)} wt`);
+      git(r, "worktree", "add", "-q", wt, "owner");
+      put(wt, "own.js", "1\n");
+      commit(wt, "owner's work");
+      git(r, "worktree", "remove", "--force", wt);
+      git(r, "switch", "-q", "owner");
+      git(r, "reset", "-q", "--hard");
+      git(r, "switch", "-q", "-c", "side", "main");
+      git(r, "merge", "-q", "owner");
+      git(r, "branch", "-q", "-D", "parked");
+      git(r, "switch", "-q", "rewound");
+      git(r, "reset", "-q", "--hard", "HEAD~1");
+      git(r, "switch", "-q", "task/P1-plan");
+    },
+    (r) => ["owner", "parked", "rewound"].forEach((b) => git(r, "branch", b, "main")),
+  );
+  assert.equal(git(root, "log", "-1", "--format=%s", "owner"), "owner's work");
+  for (const b of ["parked", "rewound"]) assert.equal(git(root, "rev-parse", b), git(root, "rev-parse", "main"));
+  assert.deepEqual(cleaned.branches, ["parked", "rewound"]);
+});

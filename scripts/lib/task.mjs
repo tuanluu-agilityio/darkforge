@@ -199,11 +199,16 @@ function prNumber(r) {
   return null;
 }
 
-/** Number of a merged PR from `branch` into the base whose head is `sha` (a value, or a function read only when there are PRs); else null. */
-function mergedPr(root, git, branch, sha) {
+/** The merged PRs from `branch` into the base: [number, head][]. */
+function mergedPrs(root, git, branch) {
   const list = run("gh", ["pr", "list", "--head", branch, "--base", git.baseBranch, "--state", "merged", "--json", "number,headRefOid", "--jq", '.[] | "\\(.number) \\(.headRefOid)"'], { cwd: root });
-  if (list.code !== 0) return null;
-  const prs = list.stdout.split(/\r?\n/).map((l) => l.trim().split(/\s+/)).filter(([n, sha]) => /^\d+$/.test(n ?? "") && sha);
+  if (list.code !== 0) return [];
+  return list.stdout.split(/\r?\n/).map((l) => l.trim().split(/\s+/)).filter(([n, sha]) => /^\d+$/.test(n ?? "") && sha);
+}
+
+/** Number of the one whose head is `sha` (a value, or a function read only when there are PRs); else null. */
+function mergedPr(root, git, branch, sha) {
+  const prs = mergedPrs(root, git, branch);
   if (!prs.length) return null;
   const head = typeof sha === "function" ? sha() : sha;
   return prs.find(([, s]) => s === head)?.[0] ?? null;
@@ -312,18 +317,41 @@ function cleanupAfterMerge(root, git, id, branch, n, landed) {
   return { ok: true, message: `PR #${n} merged into ${base}; on ${base}, up to date` };
 }
 
+const contains = (root, commit, part) => run("git", ["merge-base", "--is-ancestor", part, commit], { cwd: root }).code === 0;
+
+/** The merged PR of `branch` with this head, or with a later one that contains it ("Update branch" on GitHub): [number, head]. */
+function mergedWith(root, git, branch, head) {
+  const prs = mergedPrs(root, git, branch);
+  const later = ([, sha]) => {
+    // After a squash the later head is on no branch; GitHub still hands it out by its id.
+    if (run("git", ["cat-file", "-e", `${sha}^{commit}`], { cwd: root }).code !== 0) run("git", ["fetch", "--quiet", git.remote, sha], { cwd: root });
+    return contains(root, sha, head);
+  };
+  return prs.find(([, sha]) => sha === head) ?? prs.find(later) ?? null;
+}
+
+/** Whether the remote base has the task's row: it gets there only with the task's work. A reused id has older rows. */
+function rowLanded(root, git, id) {
+  if (Object.hasOwn(REUSED_IDS, id) || run("git", ["fetch", "--quiet", git.remote, git.baseBranch], { cwd: root }).code !== 0) return false;
+  const progress = run("git", ["show", `${git.remote}/${git.baseBranch}:memory-bank/progress.md`], { cwd: root }).stdout;
+  // A plain run writes the row as "auto-merge pending".
+  return progress.split(/\r?\n/).map((l) => l.split("|")).some((c) => c[1]?.trim() === id && /^\s*(done|.*pending.*)\s*$/i.test(c[5] ?? ""));
+}
+
 /**
- * The local cleanup for a PR that was left to auto-merge or to a merge queue: null while no PR of `branch` with this
- * `head` has merged, else { ok, message }. A branch that has moved on since is kept.
+ * The local cleanup for a PR that was left to auto-merge or to a merge queue: null while the work of `branch` at
+ * `head` has not landed, else { ok, message }. A local branch with commits that did not land is kept.
  */
 export function landPr(root, { id, branch, head }) {
   let n = null;
   try {
     const git = config(root);
-    n = mergedPr(root, git, branch, head);
-    if (!n) return null;
+    const pr = mergedWith(root, git, branch, head);
+    if (!pr && !rowLanded(root, git, id)) return null;
+    n = pr?.[0] ?? "(unknown)";
     const tip = run("git", ["rev-parse", "--verify", "-q", `refs/heads/${branch}`], { cwd: root }).stdout.trim();
-    return cleanupAfterMerge(root, git, id, tip === head ? branch : null, n, head);
+    const whole = tip && (tip === pr?.[1] || contains(root, pr?.[1] ?? `${git.remote}/${git.baseBranch}`, tip));
+    return cleanupAfterMerge(root, git, id, whole ? branch : null, n, pr?.[1] ?? head);
   } catch (e) {
     if (e instanceof Stop) return fail(`${n ? `PR #${n} merged, but local cleanup failed:\n` : ""}${e.message}`);
     throw e;

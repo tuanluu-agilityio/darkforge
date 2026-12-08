@@ -102,6 +102,35 @@ test("rule 5: a Depends cell of an open task may hold only task ids", () => {
   assert.equal(lintMemory(withPlan("001, spike S1", "| Task | Branch | Agent | Model | Status | Tokens |\n|---|---|---|---|---|---|\n| 002 | task/002-x | builder | sonnet | done | - |\n")).ok, true);
 });
 
+// Rule 6: the record the phase-review skill used to write (a review "done" while a fix task is open).
+const HEAD6 = "| Task | Branch | Agent | Model | Status | Tokens |\n|---|---|---|---|---|---|\n";
+const row = (id, status) => `| ${id} | task/${id}-x | builder | sonnet | ${status} | - |\n`;
+const PLAN6 = "# Phase 1: Core\n\n## Tasks\n\n| Task | Title | Depends | Risk |\n|---|---|---|---|\n| 001 | One | none | low |\n| 002 | Two | 001 | low |\n";
+function planned(progress) {
+  const dir = project({ progress: HEAD6 + progress });
+  fs.mkdirSync(path.join(dir, "docs", "plans"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "docs", "plans", "phase-1-core.md"), PLAN6);
+  return dir;
+}
+
+test("rule 6: a done review over an open task is refused", () => {
+  const r = lintMemory(planned(row("P1", "done") + row("001", "done") + row("P1R", "done")));
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.problems, [
+    'docs/plans/phase-1-core.md: phase 1 has open tasks (002) but review P1R is recorded as done; record a review that found blocking defects as "changes required" in memory-bank/progress.md, or mark the tasks done if they are (rule 6)',
+  ]);
+});
+
+test("rule 6 does not fire: all tasks done, failed review, or no review row", () => {
+  for (const progress of [
+    row("P1", "done") + row("001", "done") + row("002", "done") + row("P1R", "done"),
+    row("P1", "done") + row("001", "done") + row("P1R", "changes required"),
+    row("P1", "done") + row("001", "done"),
+  ]) {
+    assert.deepEqual(lintMemory(planned(progress)).problems, []);
+  }
+});
+
 test("CLI: memory lint", async () => {
   const run = async (dir, args = ["lint"]) => {
     let out = "", err = "";

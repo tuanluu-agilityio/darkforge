@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { findProjectRoot } from "./config.mjs";
 import { readState } from "./state.mjs";
-import { unknownDeps } from "./next.mjs";
+import { falseReviews, unknownDeps } from "./next.mjs";
 
 const MAX_LINES = 60;
 const HEADINGS = ["## Where we are", "## Next", "## Waiting on owner"];
@@ -61,6 +61,12 @@ export function lintMemory(root) {
   for (const u of unknownDeps(root)) {
     const names = u.deps.map((d) => `"${d}"`).join(", ");
     problems.push(`${u.file}: task ${u.task} depends on ${names}, which ${u.deps.length > 1 ? "are not task ids" : "is not a task id"}; the Depends column takes task ids or "none" (rule 5)`);
+  }
+  // A review that found blocking defects adds fix tasks; recorded as done it would hide them from "next task".
+  for (const r of falseReviews(root)) {
+    problems.push(
+      `${r.file}: phase ${r.phase} has open tasks (${r.open.join(", ")}) but review ${r.review} is recorded as done; record a review that found blocking defects as "changes required" in memory-bank/progress.md, or mark the tasks done if they are (rule 6)`,
+    );
   }
   return { ok: problems.length === 0, problems };
 }

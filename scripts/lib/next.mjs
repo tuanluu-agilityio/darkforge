@@ -57,6 +57,21 @@ export function unknownDepsText(list) {
 }
 
 /**
+ * Phases recorded as reviewed while a task of their plan is still open: the record a review that found
+ * blocking defects must not leave (its fix tasks would never be picked). [{ phase, review, open, file }], plan order.
+ */
+export function falseReviews(root, plans = phasePlans(root), progress = progressRows(root)) {
+  const out = [];
+  for (const p of plans) {
+    const review = [...progress].find(([id, s]) => new RegExp(`^P${p.n}R\\d*$`, "i").test(id) && s === "done")?.[0];
+    if (!review) continue;
+    const open = p.tasks.filter((t) => progress.get(t.id) !== "done").map((t) => t.id);
+    if (open.length) out.push({ phase: p.n, review, open, file: p.file });
+  }
+  return out;
+}
+
+/**
  * The next runnable task of the current phase: the lowest-numbered phase plan whose P<N> row is done
  * and that has no P<N>R* row done. In table order: not done, not skipped, dependencies all done
  * ("auto-merge pending" is not done), and no "Waiting on owner" row naming it. When nothing can run, `none`

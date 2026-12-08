@@ -37,13 +37,14 @@ function sectionLines(text, heading) {
   return ls.slice(start + 1, end);
 }
 
-/** Open questions under `## Waiting on owner`: [{ id, text, blocks }]. */
-export function openQuestions(root) {
-  return sectionLines(read(file(root, "activeContext.md")), "## Waiting on owner")
+/** Open questions under `## Waiting on owner` in the text of an activeContext.md: [{ id, text, blocks }]. */
+export function parseQuestions(text) {
+  return sectionLines(text, "## Waiting on owner")
     .map((l) => l.trim().match(/^\|\s*(Q-\d+)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|$/))
     .filter(Boolean)
     .map((m) => ({ id: m[1], text: m[2], blocks: m[3] }));
 }
+export const openQuestions = (root) => parseQuestions(read(file(root, "activeContext.md")));
 
 const isPlaceholder = (l) => /^\s*(none|-)\.?\s*$/i.test(l);
 const isTableLine = (l) => /^\s*\|.*\|\s*$/.test(l);

@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { carryLocal, mergeMemory } from "./basesync.mjs";
 import { findProjectRoot, loadConfig } from "./config.mjs";
 import { killPid, run as exec } from "./exec.mjs";
 import { beginTask, findPackage, finishTask, taskTokens } from "./flow.mjs";
@@ -528,38 +529,6 @@ export async function runEngine(root, opts = {}, deps = {}) {
     });
   }
 
-  /**
-   * Bring the base into a parked branch. memory-bank conflicts resolve to the base side, except decisions.md and
-   * backlog.md, which keep both sides' lines. A conflict anywhere else aborts: code is never resolved silently.
-   */
-  function updateFromBase() {
-    const m = git1(["merge", "--no-edit", base]);
-    if (m.code === 0) return true;
-    const conflicted = git1(["diff", "--name-only", "--diff-filter=U"]).stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    if (!conflicted.length || conflicted.some((p) => !p.startsWith("memory-bank/"))) {
-      git1(["merge", "--abort"]);
-      return false;
-    }
-    for (const p of conflicted) {
-      const ours = git1(["show", `:2:${p}`]).stdout.split(/\r?\n/);
-      const theirs = git1(["show", `:3:${p}`]).stdout.split(/\r?\n/);
-      const union = /(decisions|backlog)\.md$/.test(p);
-      let lines = theirs;
-      if (union) {
-        const seen = new Set(theirs);
-        lines = [...theirs.filter((l, i) => !(i === theirs.length - 1 && l === "")), ...ours.filter((l) => l !== "" && !seen.has(l)), ""];
-      }
-      fs.writeFileSync(path.join(root, p), lines.join("\n"));
-      git1(["add", "--", p]);
-    }
-    const c = git1(["commit", "--no-edit", "-q"]);
-    if (c.code !== 0) {
-      git1(["merge", "--abort"]);
-      return false;
-    }
-    return true;
-  }
-
   const skipPlain = (task, reason) => save({ skipped: [...run.skipped, { task, reason: oneLine(reason), q: null }], current: null });
 
   async function processFollowUps() {
@@ -602,10 +571,15 @@ export async function runEngine(root, opts = {}, deps = {}) {
     const branch = `task/${id}-${pkg.slug}`;
     // A parked branch: bring in what the base gained meanwhile (answers, merged tasks); base wins memory-bank conflicts.
     if (!wasActive && /resumed/.test(b.message)) {
-      if (!updateFromBase()) {
+      if (!mergeMemory(root, base)) {
         skipWithQuestion(id, `could not update the parked branch from ${base}: a conflict outside memory-bank/`, `the owner merges ${base} into ${branch} by hand`);
         return;
       }
+    }
+    // Records committed on the local base (questions, answers, follow-up packages) reach the remote with this task.
+    if (!wasActive && git.remote && !localMode && !carryLocal(root, git.remote, git.baseBranch)) {
+      skipWithQuestion(id, `could not bring the records of the local ${git.baseBranch} into ${branch}: a conflict outside memory-bank/`, `the owner merges the local ${git.baseBranch} into ${branch} by hand`);
+      return;
     }
     const st = readState(root);
     const rev = st.reviewer;

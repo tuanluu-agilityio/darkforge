@@ -1,6 +1,7 @@
 // Task start and merge: the git/gh sequence around one task branch.
 // merge is the last safety net before code lands on the base branch: every precondition is
 // checked before any push, PR or merge command, and any failing step stops the sequence.
+import { syncBase } from "./basesync.mjs";
 import { findProjectRoot, loadConfig } from "./config.mjs";
 import { run } from "./exec.mjs";
 import { DIRTY_PATHSPEC, gateFresh } from "./gate.mjs";
@@ -299,12 +300,13 @@ function deleteMerged(root, branch) {
   return del.code === 0 ? "" : `; could not delete branch ${branch}: ${output(del) || `exit ${del.code}`}`;
 }
 
-/** After the PR merged: clear the task, switch to the updated base and drop the local task branch. */
-function cleanupAfterMerge(root, git, id, branch, n) {
+/** After the PR merged with head `landed`: clear the task, switch to the updated base and drop the local task branch. */
+function cleanupAfterMerge(root, git, id, branch, n, landed) {
   const base = git.baseBranch;
   writeState(root, { task: null, phase: null, lastTask: id });
   step(root, "git", ["switch", base]);
-  step(root, "git", ["pull", "--ff-only", git.remote, base]);
+  const synced = syncBase(root, git.remote, base, { landed });
+  if (!synced.ok) throw new Stop(synced.message);
   // gh pr merge --delete-branch may already have removed the local branch.
   if (step(root, "git", ["branch", "--list", branch]).stdout.trim()) step(root, "git", ["branch", "-D", branch]);
   return { ok: true, message: `PR #${n} merged into ${base}; on ${base}, up to date` };
@@ -324,7 +326,7 @@ export function mergeTask(root, id, { title, noPush = false } = {}) {
     const base = git.baseBranch;
     if (alreadyMerged) {
       merged = alreadyMerged;
-      return cleanupAfterMerge(root, git, id, branch, alreadyMerged);
+      return cleanupAfterMerge(root, git, id, branch, alreadyMerged, `refs/heads/${branch}`);
     }
 
     if (!git.prFlow || !git.remote) {
@@ -387,7 +389,7 @@ export function mergeTask(root, id, { title, noPush = false } = {}) {
       );
     }
     merged = n;
-    return cleanupAfterMerge(root, git, id, branch, n);
+    return cleanupAfterMerge(root, git, id, branch, n, head);
   } catch (e) {
     if (!(e instanceof Stop)) throw e;
     return fail(merged ? `PR #${merged} merged, but local cleanup failed:\n${e.message}` : e.message);

@@ -80,8 +80,28 @@ function validId(id) {
   if (typeof id !== "string" || !ID_RE.test(id)) throw new Stop(`invalid id "${id ?? ""}": use letters and digits only`);
 }
 
-/** Create task/<id>-<slug> from the (remote) base branch and mark the task active. */
-export function startTask(root, id, slug, { noPush = false } = {}) {
+/** Ids used again for every project plan and approval, with the slug of their branch. */
+export const REUSED_IDS = { P0: "plan", P0A: "approve" };
+
+/**
+ * What to do with the existing local branch of a reused id: "fresh" (its work is on the base: start again from
+ * there) or "continue" (it may hold unmerged or uncommitted work). An empty branch counts as fresh when clean.
+ */
+function reusedBranch(root, git, branch, from, dirty) {
+  const ref = `refs/heads/${branch}`;
+  // Squash and rebase merges leave the branch off the base's history: ask for a merged PR with exactly this head.
+  if (git.prFlow && git.remote && mergedPr(root, git, branch, step(root, "git", ["rev-parse", ref]).stdout.trim())) return "fresh";
+  const onBase = run("git", ["merge-base", "--is-ancestor", ref, from], { cwd: root }).code === 0;
+  const current = step(root, "git", ["branch", "--show-current"]).stdout.trim() === branch;
+  return onBase && !(current && dirty) ? "fresh" : "continue";
+}
+
+/**
+ * Create task/<id>-<slug> from the (remote) base branch and mark the task active. The branch of a reused id
+ * (REUSED_IDS) may already exist: merged, it is started again from the base; unmerged, it is continued,
+ * or refused with `resume: false`.
+ */
+export function startTask(root, id, slug, { noPush = false, resume = true } = {}) {
   try {
     validId(id);
     if (typeof slug !== "string" || !SLUG_RE.test(slug)) {
@@ -89,18 +109,41 @@ export function startTask(root, id, slug, { noPush = false } = {}) {
     }
     const git = config(root, { noPush });
     const branch = `task/${id}-${slug}`;
+    const reused = Object.hasOwn(REUSED_IDS, id) && REUSED_IDS[id] === slug;
 
     const status = step(root, "git", ["status", "--porcelain", "--", ...DIRTY_PATHSPEC]);
-    if (status.stdout.trim()) throw new Stop(`working tree has uncommitted changes; commit or stash them first:\n${status.stdout.trimEnd()}`);
+    const dirty = status.stdout.trim() !== "";
+    const needClean = () => {
+      if (dirty) throw new Stop(`working tree has uncommitted changes; commit or stash them first:\n${status.stdout.trimEnd()}`);
+    };
+    if (!reused) needClean();
 
     if (git.remote) step(root, "git", ["fetch", "--prune", git.remote]);
     const local = step(root, "git", ["branch", "--list", `task/${id}-*`]).stdout.trim();
     const remote = git.remote ? step(root, "git", ["branch", "-r", "--list", `${git.remote}/task/${id}-*`]).stdout.trim() : "";
     const existing = [local, remote].filter(Boolean).join("\n");
-    if (existing) throw new Stop(`task ${id} already exists:\n${existing}`);
-
     const from = git.remote ? `${git.remote}/${git.baseBranch}` : git.baseBranch;
-    step(root, "git", ["switch", "-c", branch, from]);
+    const found = reused && local.replace(/^[*+]\s+/, "") === branch ? reusedBranch(root, git, branch, from, dirty) : null;
+    if (found === "continue" && resume) {
+      // Uncommitted work is kept when it is already on this branch.
+      if (step(root, "git", ["branch", "--show-current"]).stdout.trim() !== branch) {
+        needClean();
+        step(root, "git", ["switch", branch]);
+      }
+      writeState(root, { task: id, phase: "implement", lastTask: null });
+      return { ok: true, message: `continued on ${branch} (not merged yet); task ${id} phase implement` };
+    }
+    if (existing && !(found === "fresh" && !remote)) {
+      const hint =
+        found === "continue"
+          ? `\nit is not merged: continue it with "darkforge task start ${id} ${slug}", then "darkforge task finish ${id}"`
+          : found === "fresh"
+            ? "\nits work is merged: delete the remote branch, then re-run"
+            : "";
+      throw new Stop(`task ${id} already exists:\n${existing}${hint}`);
+    }
+    needClean();
+    step(root, "git", ["switch", found ? "-C" : "-c", branch, from]);
     writeState(root, { task: id, phase: "implement", lastTask: null });
     return { ok: true, message: `on ${branch} (from ${from}); task ${id} phase implement` };
   } catch (e) {
@@ -155,17 +198,21 @@ function prNumber(r) {
   return null;
 }
 
-/** Number of a merged PR from `branch` into the base whose head is the current, clean HEAD; else null. */
-function mergedPrForHead(root, git, branch) {
+/** Number of a merged PR from `branch` into the base whose head is `sha` (a value, or a function read only when there are PRs); else null. */
+function mergedPr(root, git, branch, sha) {
   const list = run("gh", ["pr", "list", "--head", branch, "--base", git.baseBranch, "--state", "merged", "--json", "number,headRefOid", "--jq", '.[] | "\\(.number) \\(.headRefOid)"'], { cwd: root });
   if (list.code !== 0) return null;
   const prs = list.stdout.split(/\r?\n/).map((l) => l.trim().split(/\s+/)).filter(([n, sha]) => /^\d+$/.test(n ?? "") && sha);
   if (!prs.length) return null;
-  const head = step(root, "git", ["rev-parse", "HEAD"]).stdout.trim();
-  const match = prs.find(([, sha]) => sha === head);
-  if (!match) return null;
-  const dirty = step(root, "git", ["status", "--porcelain", "--", ...DIRTY_PATHSPEC]).stdout.trim();
-  return dirty ? null : match[0];
+  const head = typeof sha === "function" ? sha() : sha;
+  return prs.find(([, s]) => s === head)?.[0] ?? null;
+}
+
+/** The same for the current HEAD, only when the tree is clean. */
+function mergedPrForHead(root, git, branch) {
+  const n = mergedPr(root, git, branch, () => step(root, "git", ["rev-parse", "HEAD"]).stdout.trim());
+  if (!n) return null;
+  return step(root, "git", ["status", "--porcelain", "--", ...DIRTY_PATHSPEC]).stdout.trim() ? null : n;
 }
 
 /** Refuse unless all merge preconditions hold. Returns the branch name and the gated full SHA. */

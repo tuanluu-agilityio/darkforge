@@ -77,7 +77,7 @@ Every requirement needs at least one automated check (a named test or a command)
 
 Nothing enforces the approval yet: running every phase unattended from one approval (`df run --all`) comes in a later release. Until then, plan and run each phase as usual.
 
-`darkforge memory lint` checks the two documents when both exist (rule 7): every requirement has an automated check and is in exactly one phase or out of scope, and phase dependencies exist and have no cycle. Rule 6 refuses to record a phase review as `done` while a task of that phase is open; a review that added fix tasks is `changes required`.
+`darkforge memory lint` checks the two documents (rule 7): every requirement has an automated check and is in exactly one phase or out of scope, and every phase has a `Depends:` line whose phases exist and form no cycle. A `docs/spec.md` of your own, without the `Auto checks` column, is left alone. Rule 6 refuses to record a phase review as `done` while a task of that phase is open; a review that added fix tasks is `changes required`.
 
 ## Running a phase unattended
 

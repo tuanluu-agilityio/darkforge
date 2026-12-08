@@ -198,3 +198,7 @@ test('plan-project: interview, documents, prototype, spikes, approval, in that o
 test('plan-phase: a roadmap section is the input when the project has a roadmap', () => {
   assert.ok(read('plan-phase').includes('docs/roadmap.md'));
 });
+
+test('plan-project: a re-run keeps built phases, a foreign spec is asked about, stashed and constraint files are staged', () => {
+  has('plan-project', ['built ones included', '`Auto checks` column', 'continued on', 'the constraints file if it changed', 'plus `docs/superpowers/`']);
+});

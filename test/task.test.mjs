@@ -641,6 +641,25 @@ test("a phase plan branch may still not change the approval or the config", () =
   assert.match(mergeTask(root, "P3", { title: "T" }).message, /also changed: \.darkforge\/approval\.json$/);
 });
 
+test("start P0: a local branch whose squash-merged PR had this head is replaced, an unmerged one is continued", () => {
+  const list = MERGED_LIST.replace("task/7-add-thing", "task/P0-plan");
+  const start = (merged) => {
+    const root = project({}, { task: null });
+    const f = fake({
+      "git branch --show-current": { stdout: "main\n" },
+      "git branch --list task/P0-*": { stdout: "  task/P0-plan\n" },
+      "git rev-parse refs/heads/task/P0-plan": { stdout: HEAD + "\n" },
+      "git merge-base --is-ancestor refs/heads/task/P0-plan origin/main": { code: 1 },
+      [list]: { stdout: merged },
+    });
+    const r = startTask(root, "P0", "plan");
+    assert.equal(r.ok, true, r.message);
+    return f.lines().at(-1);
+  };
+  assert.equal(start(`41 ${HEAD}\n`), "git switch -C task/P0-plan origin/main");
+  assert.equal(start("41 ffffffffffffffffffffffffffffffffffffffff\n"), "git switch task/P0-plan");
+});
+
 // ---------- CLI ----------
 
 test("CLI: task start / merge dispatch and usage errors", async () => {

@@ -4,6 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { finishTask } from "../scripts/lib/flow.mjs";
+import { readState, writeState } from "../scripts/lib/state.mjs";
+import { startTask } from "../scripts/lib/task.mjs";
 import { applyRights, approvalStatus, approveProject, lintProjectText, parseRoadmap, parseSpec, specHash, writeApproval } from "../scripts/lib/project.mjs";
 
 const SPEC = `# Spec: Demo
@@ -364,4 +367,70 @@ test("approveProject on an unmerged approval branch says how to finish it, not t
   writeApproval(root);
   commitAll(root, "docs: project approval A1");
   refuses(root, /^refused: approval A1 is not merged into main yet; run darkforge task finish P0A --title "Project approval"/);
+});
+
+test("lintProjectText: every phase needs exactly one readable Depends line", () => {
+  const want = ['docs/roadmap.md: phase 3 needs exactly one "Depends:" line with phase numbers or none'];
+  for (const l of ["", "Depends on: 9\n", "**Depends:** 9\n", "Depends:\n", "Depends: none\nDepends: 1\n"]) {
+    assert.deepEqual(lintProjectText(GOOD_SPEC, GOOD_ROADMAP.replace("Depends: Phase 1\n", l)), want, JSON.stringify(l));
+  }
+});
+
+test("task start P0 continues an unfinished planning branch, with its uncommitted work and a lost state", (t) => {
+  const root = gitProject(t);
+  assert.equal(startTask(root, "P0", "plan").ok, true);
+  fs.appendFileSync(path.join(root, "docs", "spec.md"), "\nanswer 1\n");
+  writeState(root, { task: null, phase: null });
+  const here = startTask(root, "P0", "plan");
+  assert.equal(here.ok, true, here.message);
+  assert.match(here.message, /^continued on task\/P0-plan/);
+  assert.equal(readState(root).task, "P0");
+  assert.match(git(root, "status", "--porcelain"), /docs\/spec\.md/);
+
+  commitAll(root, "interview so far");
+  git(root, "switch", "-q", "main");
+  writeState(root, { task: null, phase: null });
+  const back = startTask(root, "P0", "plan");
+  assert.equal(back.ok, true, back.message);
+  assert.equal(git(root, "branch", "--show-current"), "task/P0-plan");
+  assert.equal(git(root, "log", "-1", "--format=%s"), "interview so far");
+});
+
+test("task start P0 starts afresh from the base when the old branch is merged", (t) => {
+  const root = gitProject(t);
+  startTask(root, "P0", "plan");
+  fs.appendFileSync(path.join(root, "docs", "spec.md"), "\nv1\n");
+  commitAll(root, "plan 1");
+  git(root, "switch", "-q", "main");
+  git(root, "merge", "-q", "--no-ff", "-m", "merge", "task/P0-plan");
+  const r = startTask(root, "P0", "plan");
+  assert.equal(r.ok, true, r.message);
+  assert.equal(git(root, "branch", "--show-current"), "task/P0-plan");
+  assert.equal(git(root, "rev-parse", "HEAD"), git(root, "rev-parse", "main"));
+});
+
+test("other task ids still refuse an existing branch", (t) => {
+  const root = gitProject(t);
+  startTask(root, "7", "plan");
+  git(root, "switch", "-q", "main");
+  assert.match(startTask(root, "7", "plan").message, /^task 7 already exists/);
+});
+
+test("approveProject never reuses an unmerged approval branch; task start continues it", (t) => {
+  const root = gitProject(t);
+  startTask(root, "P0A", "approve");
+  fs.writeFileSync(path.join(root, "docs", "note.md"), "x");
+  commitAll(root, "old approval work");
+  git(root, "switch", "-q", "main");
+  writeState(root, { task: null, phase: null });
+  const r = approveProject(root);
+  assert.equal(r.ok, false);
+  assert.match(r.message, /task P0A already exists[^]*darkforge task start P0A approve/);
+  assert.equal(git(root, "branch", "--show-current"), "main");
+  assert.equal(approvalStatus(root).state, "none");
+
+  git(root, "switch", "-q", "task/P0A-approve");
+  assert.match(finishTask(root, "P0A", { title: "T" }).message, /run task start P0A approve first/);
+  assert.equal(startTask(root, "P0A", "approve").ok, true);
+  assert.equal(readState(root).task, "P0A");
 });

@@ -180,3 +180,19 @@ test("rule 7: nothing to check without docs/spec.md", () => {
   fs.writeFileSync(path.join(dir, "docs", "roadmap.md"), "# Roadmap\n\n## Phase 1: A\n\nScope: R1\nDepends: 7\n");
   assert.deepEqual(lintMemory(dir), { ok: true, problems: [] });
 });
+
+test("rule 7: a project's own docs/spec.md and docs/roadmap.md, not written by darkforge, are left alone", () => {
+  const write = (dir) => {
+    fs.mkdirSync(path.join(dir, "docs"));
+    fs.writeFileSync(path.join(dir, "docs", "spec.md"), "# Our spec\n\n## Requirements\n\n| ID | Text |\n|---|---|\n| FR-1 | fast |\n");
+    fs.writeFileSync(path.join(dir, "docs", "roadmap.md"), "# Roadmap\n\n- Q3: ship\n");
+    return dir;
+  };
+  assert.deepEqual(lintMemory(write(project())).problems, []);
+  // While planning the project, or once it is approved, the files are darkforge's: a damaged table is named.
+  const planning = write(project({ task: "P0", progress: "| P0 | done |\n" }));
+  assert.ok(lintMemory(planning).problems.some((p) => p.endsWith("(rule 7)")));
+  const approved = write(project());
+  fs.writeFileSync(path.join(approved, ".darkforge", "approval.json"), "{}");
+  assert.ok(lintMemory(approved).problems.some((p) => p.endsWith("(rule 7)")));
+});

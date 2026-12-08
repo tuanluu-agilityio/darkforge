@@ -71,17 +71,19 @@ export function parseSpec(text) {
   return { requirements, outOfScope, ...parseRights(section(text, "## Decision rights")) };
 }
 
-/** docs/roadmap.md: its phases in file order. */
+/** docs/roadmap.md: its phases in file order. `dependsRaw` is null without exactly one `Depends:` line that has a value. */
 export function parseRoadmap(text) {
   const phases = [];
   let phase = null;
   let inAcceptance = false;
+  let dependsLines = 0;
   for (const line of text.split(/\r?\n/)) {
     if (/^#{1,2} /.test(line)) {
       const m = line.match(/^## Phase (\d+):\s*(.*?)\s*$/);
-      phase = m ? { n: Number(m[1]), name: m[2], scope: [], depends: [], dependsRaw: [], blockedBy: [], estimate: null, acceptance: [] } : null;
+      phase = m ? { n: Number(m[1]), name: m[2], scope: [], depends: [], dependsRaw: null, blockedBy: [], estimate: null, acceptance: [] } : null;
       if (phase) phases.push(phase);
       inAcceptance = false;
+      dependsLines = 0;
       continue;
     }
     if (!phase || !line.trim()) continue;
@@ -96,8 +98,8 @@ export function parseRoadmap(text) {
     if (field?.[1] === "Blocked by") phase.blockedBy = list(field[2], ",");
     if (field?.[1] === "Estimate") phase.estimate = digits(field[2]);
     if (field?.[1] === "Depends") {
-      phase.dependsRaw = list(field[2], ",");
-      phase.depends = phase.dependsRaw.map(phaseNumber).filter((n) => n !== null);
+      phase.dependsRaw = ++dependsLines === 1 && field[2] ? list(field[2], ",") : null;
+      phase.depends = (phase.dependsRaw ?? []).map(phaseNumber).filter((n) => n !== null);
     }
   }
   return phases;
@@ -125,6 +127,15 @@ export function lintProjectText(specText, roadmapText) {
 export function lintProject(root) {
   const p = readProject(root);
   return p ? lintParsed(p.spec, p.roadmap) : [];
+}
+
+/**
+ * Whether docs/spec.md is darkforge's: many projects have files of that name of their own, which memory lint must
+ * leave alone. It is when its table has the template's "Auto checks" column, once there is an approval, and while
+ * the project is being planned or approved.
+ */
+export function hasProjectDocs(root, task) {
+  return ["P0", "P0A"].includes(task) || fs.existsSync(path.join(root, APPROVAL_PATH)) || /^\s*\|.*\|\s*Auto checks\s*\|/im.test(read(root, SPEC_PATH) ?? "");
 }
 
 function lintParsed(spec, roadmap) {
@@ -161,7 +172,8 @@ function lintParsed(spec, roadmap) {
   }
 
   for (const p of roadmap) {
-    for (const token of p.dependsRaw) {
+    if (!p.dependsRaw) problems.push(`${ROADMAP_PATH}: phase ${p.n} needs exactly one "Depends:" line with phase numbers or none`);
+    for (const token of p.dependsRaw ?? []) {
       const n = phaseNumber(token);
       if (n === null || n === p.n || !numbers.has(n)) problems.push(`${ROADMAP_PATH}: phase ${p.n} depends on "${token}", which is not a phase of this roadmap`);
     }
@@ -304,7 +316,8 @@ export function approveProject(root, { start = startTask, finish = finishTask, n
     }
   }
 
-  const started = start(root, APPROVE_ID, APPROVE_SLUG);
+  // An unmerged approval branch may hold an older spec: never build this approval on it.
+  const started = start(root, APPROVE_ID, APPROVE_SLUG, { resume: false });
   if (!started.ok) return started;
   const at = now();
   const approval = writeApproval(root, at);

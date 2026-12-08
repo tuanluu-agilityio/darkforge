@@ -178,3 +178,44 @@ test("checks: R1.1 does not match R1.10, repeats of one result count once, near 
   assert.equal(parseChecks("CHECK R1.1 FAIL - a\nCHECK R1.1 NOT RUN - b", ["R1.1"]).failed[0].why, "reported twice");
   assert.deepEqual(parseChecks("", []), { passed: [], failed: [] });
 });
+
+test("checks: a PASS with anything but a separator after it is not a pass", () => {
+  for (const tail of ["PASS (partial)", "PASS/FAIL", "PASS, but flaky", "PASS? unsure", "PASS|FAIL|NOT RUN", "PASS but slow"]) {
+    const r = parseChecks(`CHECK R1.1 ${tail}`, ["R1.1"]);
+    assert.deepEqual(r, { passed: [], failed: [{ key: "R1.1", why: tail }] }, tail);
+  }
+  for (const line of ["CHECK R1.1 PASS", "CHECK R1.1 PASS.", "**CHECK R1.1 PASS**", "`CHECK R1.1 PASS`.", "CHECK R1.1 PASS - ok", "CHECK R1.1 PASS: ok", "CHECK R1.1 PASS \u2014 ok"]) {
+    assert.deepEqual(parseChecks(line, ["R1.1"]).passed, ["R1.1"], line);
+  }
+});
+
+test("checks: fenced examples never beat real lines; an all-fenced list is read; an unclosed fence hides nothing", () => {
+  const ex = "Format:\n```\nCHECK R1.1 PASS - example\n```\nCHECK R1.1 FAIL - real\n";
+  assert.deepEqual(parseChecks(ex, ["R1.1"]).failed, [{ key: "R1.1", why: "real" }]);
+  const ex2 = "```\nCHECK R1.1 FAIL - quoted\n```\nCHECK R1.1 PASS - real\n";
+  assert.deepEqual(parseChecks(ex2, ["R1.1"]), { passed: ["R1.1"], failed: [] });
+  const all = "Results:\n```text\nCHECK R1.1 PASS - ok\nCHECK R1.2 FAIL - bad\n```\n";
+  assert.deepEqual(parseChecks(all, ["R1.1", "R1.2"]), { passed: ["R1.1"], failed: [{ key: "R1.2", why: "bad" }] });
+  const open = "```\nCHECK R1.1 FAIL - broke\n";
+  assert.deepEqual(parseChecks(open, ["R1.1"]).failed, [{ key: "R1.1", why: "broke" }]);
+  const open2 = "CHECK R1.1 PASS - a\n```\nCHECK R1.2 FAIL - b\n";
+  assert.deepEqual(parseChecks(open2, ["R1.1", "R1.2"]).failed, [{ key: "R1.2", why: "b" }]);
+  const unknownOutside = "CHECK R9.9 PASS - x\n```\nCHECK R1.1 PASS - y\n```\n";
+  assert.deepEqual(parseChecks(unknownOutside, ["R1.1"]).passed, ["R1.1"]);
+});
+
+test("chief: defects heading variants, other headings exact", () => {
+  const a = ["CONTINUE\n## Defects found\n- a.mjs:1 blocking", "CONTINUE\n### Open defects\n- a.mjs:1 blocking", "CONTINUE\n**Defects:**\n- a.mjs:1 blocking", "CONTINUE\n**Open DEFECT**\n- a.mjs:1 blocking"];
+  for (const t of a) assert.deepEqual(parseChief(t, ["CONTINUE"]).defects, ["a.mjs:1 blocking"], t);
+  assert.deepEqual(parseChief("CONTINUE\n## No defects\n", ["CONTINUE"]).defects, []);
+  const b = parseChief("CONTINUE\n**Brief:**\nDo x\n### Log\n- l\n# Handoff:\nkeep\n## Notes\nmore\n", ["CONTINUE"]);
+  assert.deepEqual([b.brief, b.log, b.handoff], ["Do x", ["l"], "keep\n## Notes\nmore"]);
+  assert.equal(parseChief("CONTINUE\n## Handoff\nx\n## Brief notes\ny\n", ["CONTINUE"]).handoff, "x\n## Brief notes\ny");
+});
+
+test("chief: none in other forms and fence lines are not defects; prose stays", () => {
+  const body = ["**None**", "None found.", "(none)", "No open defects.", "- none", "No defects", "```", "~~~text"].join("\n");
+  assert.deepEqual(parseChief(`CONTINUE\n## Defects\n${body}\n`, ["CONTINUE"]).defects, []);
+  const r = parseChief("CONTINUE\n## Defects\nNone of the tests run\n```\nsrc/a.mjs:2 blocking\n```\n", ["CONTINUE"]);
+  assert.deepEqual(r.defects, ["None of the tests run", "src/a.mjs:2 blocking"]);
+});

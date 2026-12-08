@@ -94,7 +94,12 @@ export function parseDecision(text) {
 
 const SEPARATOR = /^[\s:\u2014\u2013-]+/;
 const EMPHASIS = /[*_`]+/g;
-const isNone = (s) => /^(none|-|n\/a)\.?$/i.test(s);
+const FENCE = /^\s*(?:```|~~~)/;
+// A whole line that only says there is nothing: "none", "**None**", "None found.", "(none)", "No open defects."
+const isNone = (s) => {
+  const t = s.replace(EMPHASIS, "").replace(/^\(\s*|\s*\)$/g, "").trim();
+  return /^(?:(?:none|n\/a|nothing|-)(?:\s+(?:found|reported|open|identified))?|no\s+(?:open\s+|known\s+|blocking\s+)?defects?(?:\s+(?:found|reported))?)\.?$/i.test(t);
+};
 
 /** Manager: first line `PLANNED:`, `QUESTION:` or `BLOCKED:`; anything else is `unknown`. */
 export function parseManager(text) {
@@ -108,15 +113,25 @@ export function parseManager(text) {
 
 const escapeRe = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** The text under each `## Brief|Log|Handoff|Defects` heading, up to the next of those headings. */
+/** The section a heading line opens: any heading level or a whole-line bold, a trailing colon allowed. */
+function sectionOf(line) {
+  const m = line.match(/^\s*(?:#{1,6}\s*(.*?)|\*\*(.*?)\*\*:?)\s*$/);
+  if (!m) return null;
+  const text = (m[1] ?? m[2]).replace(/[#*_`\s]+$/, "").replace(/\s*:$/, "").replace(/^[*_`\s]+/, "").replace(/[*_`\s]+$/, "").trim();
+  if (/\bdefects?\b/i.test(text)) return "defects";
+  const w = text.toLowerCase();
+  return ["brief", "log", "handoff"].includes(w) ? w : null;
+}
+
+/** The text under each Brief, Log, Handoff and Defects heading, up to the next such heading. */
 function sectionsOf(text) {
   const out = {};
   let current = null;
   for (const l of lines(text)) {
-    const h = l.match(/^\s*#{1,6}\s*(brief|log|handoff|defects)\s*:?\s*$/i);
-    if (h) {
-      current = h[1].toLowerCase();
-      out[current] = [];
+    const name = sectionOf(l);
+    if (name) {
+      current = name;
+      out[current] ??= [];
     } else if (current) out[current].push(l);
   }
   return out;
@@ -125,7 +140,7 @@ function sectionsOf(text) {
 const items = (ls) =>
   ls
     .map((l) => l.match(/^\s*(?:[-*+]|\d+[.)])\s+(.*)$/)?.[1].trim() ?? l.trim())
-    .filter((s) => s && !isNone(s));
+    .filter((s) => s && !FENCE.test(s) && !isNone(s));
 
 /**
  * Chief: first line is one of `allowed` (`GO`, `NEEDS OWNER`, ...), else `unknown`. A word that only starts with an
@@ -149,23 +164,54 @@ export function parseChief(text, allowed) {
   return { kind, detail, brief: block("brief"), log: items(s.log ?? []), handoff: block("handoff"), defects: items(s.defects ?? []) };
 }
 
-const CHECK_LINE = /^[\s>*_`+-]*(?:\d+[.)]\s+)?CHECK\s+(\S+)\s+(PASS|FAIL|NOT RUN)(?![\w])(.*)$/;
+const CHECK_LINE = /^[\s>*_`+-]*(?:\d+[.)]\s+)?CHECK\s+(\S+)\s+(.*)$/;
+const RESULT = /^(PASS|FAIL|NOT RUN)(?![\w])(.*)$/;
+// What may follow PASS: nothing (closing emphasis and a full stop aside) or a dash or colon before the evidence.
+const CLEAN_PASS = /^[*_`\s]*(?:\.?\s*$|[:\u2014\u2013-])/;
+
+/** Every line with whether it stands inside a closed code fence. A fence that never closes is no fence. */
+function fenceMarked(text) {
+  const ls = lines(text);
+  const out = [];
+  for (let i = 0; i < ls.length; i++) {
+    const close = FENCE.test(ls[i]) ? ls.findIndex((l, j) => j > i && FENCE.test(l)) : -1;
+    if (close < 0) {
+      out.push({ line: ls[i], fenced: false });
+      continue;
+    }
+    for (let j = i + 1; j < close; j++) out.push({ line: ls[j], fenced: true });
+    i = close;
+  }
+  return out;
+}
 
 /**
  * Verifier: lines `CHECK <key> PASS|FAIL|NOT RUN - <evidence>`. A key left out fails with `not reported`; a key with
- * two different results fails with `reported twice`; keys nobody asked for are ignored.
+ * two different results fails with `reported twice`; keys nobody asked for are ignored. A PASS followed by anything
+ * but a dash or colon is unclear: it fails with the text after the key as `why`. Lines inside code fences are
+ * examples when a real line for a known key stands outside the fences; when all are fenced they are read.
  */
 export function parseChecks(text, keys) {
+  const wanted = new Set(keys);
+  const entries = [];
+  for (const { line, fenced } of fenceMarked(text)) {
+    const m = line.match(CHECK_LINE);
+    const r = m?.[2].match(RESULT);
+    if (!r) continue;
+    const unclear = r[1] === "PASS" && !CLEAN_PASS.test(r[2]);
+    entries.push({
+      key: m[1].replace(EMPHASIS, ""),
+      fenced,
+      result: unclear ? "UNCLEAR" : r[1],
+      evidence: (unclear ? m[2] : r[2]).replace(EMPHASIS, " ").replace(SEPARATOR, "").trim(),
+    });
+  }
+  const real = entries.some((e) => !e.fenced && wanted.has(e.key)) ? entries.filter((e) => !e.fenced) : entries;
   const seen = new Map();
-  for (const l of lines(text)) {
-    const m = l.match(CHECK_LINE);
-    if (!m) continue;
-    const key = m[1].replace(EMPHASIS, "");
-    const result = m[2];
-    const evidence = m[3].replace(EMPHASIS, " ").replace(SEPARATOR, "").trim();
-    const prev = seen.get(key);
-    if (!prev) seen.set(key, { results: new Set([result]), result, evidence });
-    else prev.results.add(result);
+  for (const e of real) {
+    const prev = seen.get(e.key);
+    if (!prev) seen.set(e.key, { results: new Set([e.result]), result: e.result, evidence: e.evidence });
+    else prev.results.add(e.result);
   }
   const passed = [];
   const failed = [];

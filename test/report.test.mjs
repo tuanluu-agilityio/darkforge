@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseBuilderReport, parseDecision, parseReviewReport } from "../scripts/lib/report.mjs";
+import { parseBuilderReport, parseDecision, parseReviewReport, parseManager, parseChief, parseChecks } from "../scripts/lib/report.mjs";
 
 test("builder DONE with decisions and how to try", () => {
   const r = parseBuilderReport("DONE\nGate: ALL CHECKS PASSED\nDecisions:\n- CSV over JSON\n- keep order\nHow to try: npm start, open /sum\n");
@@ -101,4 +101,80 @@ test("reviewer APPROVED that only mentions the word blocking stays approved", ()
     assert.deepEqual(r.blocking, [], text);
     assert.ok(!r.conflict, text);
   }
+});
+
+test("manager: each first line, emphasis, CRLF and assumptions", () => {
+  assert.deepEqual(parseManager("PLANNED: phase 2 planned\nAssumptions:\n- uses SQLite\n- no auth\n"), { kind: "planned", detail: "phase 2 planned", assumptions: ["uses SQLite", "no auth"] });
+  assert.equal(parseManager("**QUESTION:** which db?\r\n").kind, "question");
+  assert.equal(parseManager("`BLOCKED:` no roadmap\r\n").kind, "blocked");
+  assert.equal(parseManager("\n\n**BLOCKED**: no roadmap").detail, "no roadmap");
+  assert.deepEqual(parseManager("PLANNED: x\r\nAssumptions: none\r\n").assumptions, []);
+});
+
+test("manager: anything else is unknown, never planned", () => {
+  for (const t of ["", "Done planning", "PLANNEDX: x", "PLANNED", "I think PLANNED: x"]) assert.equal(parseManager(t).kind, "unknown", t);
+});
+
+test("chief: each allowed word, bold, detail and CRLF", () => {
+  const allowed = ["GO", "RESTRUCTURE", "NEEDS OWNER"];
+  assert.deepEqual(parseChief("GO\n", allowed), { kind: "GO", detail: "", brief: "", log: [], handoff: "", defects: [] });
+  assert.equal(parseChief("**GO**\r\n", allowed).kind, "GO");
+  assert.equal(parseChief("`GO`", allowed).kind, "GO");
+  const a = parseChief("GO phase 2", allowed);
+  assert.deepEqual([a.kind, a.detail], ["GO", "phase 2"]);
+  const b = parseChief("**GO**: phase 2 ready", allowed);
+  assert.deepEqual([b.kind, b.detail], ["GO", "phase 2 ready"]);
+  const c = parseChief("GO \u2014 all clear", allowed);
+  assert.deepEqual([c.kind, c.detail], ["GO", "all clear"]);
+  const d = parseChief("NEEDS OWNER: pick a db", allowed);
+  assert.deepEqual([d.kind, d.detail], ["NEEDS OWNER", "pick a db"]);
+  assert.equal(parseChief("**NEEDS OWNER**", allowed).kind, "NEEDS OWNER");
+});
+
+test("chief: a word not allowed, or only a prefix, is unknown", () => {
+  assert.equal(parseChief("CONTINUE", ["GO", "RESTRUCTURE", "NEEDS OWNER"]).kind, "unknown");
+  assert.equal(parseChief("GOING ahead", ["GO"]).kind, "unknown");
+  assert.equal(parseChief("GO_ON", ["GO"]).kind, "unknown");
+  assert.equal(parseChief("", ["GO"]).kind, "unknown");
+  assert.equal(parseChief("GO", []).kind, "unknown");
+  assert.equal(parseChief("NEEDS OWNERS: x", ["NEEDS OWNER"]).kind, "unknown");
+});
+
+test("chief: sections, CRLF, missing sections empty", () => {
+  const t = "CONTINUE\r\n## Brief\r\nBuild the api.\r\nThen the ui.\r\n## Log\r\n- did A\r\n* did B\r\n## Handoff\r\nline one\r\nline two\r\n## Defects\r\n- src/a.mjs:3 blocking\r\n";
+  const r = parseChief(t, ["CONTINUE", "FIX"]);
+  assert.equal(r.kind, "CONTINUE");
+  assert.equal(r.brief, "Build the api.\nThen the ui.");
+  assert.deepEqual(r.log, ["did A", "did B"]);
+  assert.equal(r.handoff, "line one\nline two");
+  assert.deepEqual(r.defects, ["src/a.mjs:3 blocking"]);
+  const e = parseChief("FIX\n## Defects\n- none\n", ["FIX"]);
+  assert.deepEqual([e.brief, e.log, e.handoff, e.defects], ["", [], "", []]);
+});
+
+test("checks: pass, fail, not run, missing and twice give the brief's counts", () => {
+  const t = "CHECK R1.1 PASS - ok\nCHECK R2.1 FAIL - exit 1\nCHECK R2.2 NOT RUN - no Docker\nCHECK R4.1 PASS - ok\nCHECK R4.1 FAIL - broke\nCHECK R9.9 PASS - not asked\n";
+  const r = parseChecks(t, ["R1.1", "R2.1", "R2.2", "R3.1", "R4.1"]);
+  assert.deepEqual(r.passed, ["R1.1"]);
+  assert.deepEqual(r.failed, [
+    { key: "R2.1", why: "exit 1" },
+    { key: "R2.2", why: "no Docker" },
+    { key: "R3.1", why: "not reported" },
+    { key: "R4.1", why: "reported twice" },
+  ]);
+});
+
+test("checks: model formatting, dashes, CRLF, bare results", () => {
+  const t = "- `CHECK R1.1 PASS` \u2014 fine\r\n**CHECK R1.2 FAIL** \u2013 bad\r\n1. CHECK R1.3 FAIL\r\nCHECK R1.4 NOT RUN\r\n> CHECK R1.5 PASS\r\n";
+  const r = parseChecks(t, ["R1.1", "R1.2", "R1.3", "R1.4", "R1.5"]);
+  assert.deepEqual(r.passed, ["R1.1", "R1.5"]);
+  assert.deepEqual(r.failed, [{ key: "R1.2", why: "bad" }, { key: "R1.3", why: "FAIL" }, { key: "R1.4", why: "NOT RUN" }]);
+});
+
+test("checks: R1.1 does not match R1.10, repeats of one result count once, near words do not pass", () => {
+  assert.deepEqual(parseChecks("CHECK R1.10 PASS - x", ["R1.1"]).failed, [{ key: "R1.1", why: "not reported" }]);
+  assert.deepEqual(parseChecks("CHECK R1.1 PASS - a\nCHECK R1.1 PASS - b", ["R1.1"]), { passed: ["R1.1"], failed: [] });
+  assert.equal(parseChecks("CHECK R1.1 PASSED - a", ["R1.1"]).failed[0].why, "not reported");
+  assert.equal(parseChecks("CHECK R1.1 FAIL - a\nCHECK R1.1 NOT RUN - b", ["R1.1"]).failed[0].why, "reported twice");
+  assert.deepEqual(parseChecks("", []), { passed: [], failed: [] });
 });

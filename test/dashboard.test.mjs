@@ -502,3 +502,23 @@ test("template: the fix loop shows why, where it returns, a raised model, and th
   assert.match(s, /function tipNode[\s\S]*?runTask\(/, "a task's tooltip shows its fix rounds");
   assert.match(s, /function drawerView[\s\S]*?runTask\([\s\S]*?esc\(x\.why\)/, "the task drawer lists the rounds' reasons, escaped");
 });
+
+test("collect: a failed phase review is reported, a later passed one wins", (t) => {
+  const root = project(t);
+  const add = (id, s) => fs.appendFileSync(path.join(root, "memory-bank", "progress.md"), `| ${id} | task/${id}-review | security-reviewer | opus | ${s} | - |\n`);
+  assert.equal(collect(root).phases[0].review, "none");
+  add("P1R", "Changes required");
+  const p = collect(root).phases[0];
+  assert.equal(p.review, "changes required");
+  assert.equal(p.reviewed, false);
+  assert.equal(collect(root).phases[1].review, "none");
+  add("P1R2", "done");
+  assert.equal(collect(root).phases[0].review, "done");
+  assert.equal(collect(root).phases[0].reviewed, true);
+});
+
+test("template: the review node has a failed state in both languages", () => {
+  const tpl = TPL();
+  assert.ok(tpl.includes('"changes required"'));
+  assert.ok(tpl.includes("Changes required") && tpl.includes("Cần sửa"));
+});

@@ -445,7 +445,8 @@ function nodeStatus(x){
   if(x===railRunning())return "run";
   const t=(phase()?.tasks||[]).find(y=>y.id===x);return t?t.status:"todo";
 }
-const kindStatus=kd=>{const p=phase();return kd==="plan"?(p&&p.tasks.length?"done":"todo"):p&&p.reviewed?"done":"todo";};
+const kindStatus=kd=>{const p=phase();return kd==="plan"?(p&&p.tasks.length?"done":"todo"):p&&p.reviewed?"done":p&&p.review==="changes required"?"blocked":"todo";};
+const REVIEW_FAILED=()=>V("Changes required · fix tasks added; review again after them","Cần sửa · đã thêm task sửa; review lại sau khi xong");
 function paintRail(){
   const rail=$("#rail"),p=phase(),f=DATA.flow||{};
   if(!p){railKey="";railRun=undefined;rail.innerHTML=`<p class="empty">${V("No phase planned yet. Run /darkforge:plan-phase.","Chưa có phase nào được lập kế hoạch. Chạy /darkforge:plan-phase.")}</p>`;return;}
@@ -552,7 +553,7 @@ function paintPipe(){
 function tipKind(kd){
   const p=phase();if(!p)return null;
   if(kd==="plan")return [V("Plan","Kế hoạch")+` · ${V("Phase","Phase")} ${p.n}: ${p.title}`,p.file,`${p.tasks.length} ${V("tasks","task")}`];
-  return [V("Phase review","Review phase"),p.reviewed?V("done","đã xong"):V("not yet · /darkforge:phase-review","chưa · /darkforge:phase-review")];
+  return [V("Phase review","Review phase"),p.reviewed?V("done","đã xong"):p.review==="changes required"?REVIEW_FAILED():V("not yet · /darkforge:phase-review","chưa · /darkforge:phase-review")];
 }
 /* the last run's record of a task (merged or set aside): its fix rounds outlive the pipeline */
 const runTask=id=>(DATA.run?.tasks||[]).find(y=>y&&y.id===id)||null;
@@ -695,7 +696,7 @@ function drawerView(d){
   }
   if(d.kind==="review"){
     if(!p)return null;
-    return {h:`${V("Phase review","Review phase")} · ${V("Phase","Phase")} ${p.n}`,b:`<p>${p.reviewed?V("This phase has been reviewed.","Phase này đã được review."):V("Not reviewed yet. Once every task is merged, run:","Chưa review. Khi mọi task đã merge, chạy:")}</p>${p.reviewed?"":`<div class="cmd"><code id="dCmd">/darkforge:phase-review</code><button class="copy" data-copy="dCmd">Copy</button></div>`}`};
+    return {h:`${V("Phase review","Review phase")} · ${V("Phase","Phase")} ${p.n}`,b:`<p>${p.reviewed?V("This phase has been reviewed.","Phase này đã được review."):p.review==="changes required"?REVIEW_FAILED()+". "+V("Then run:","Sau đó chạy:"):V("Not reviewed yet. Once every task is merged, run:","Chưa review. Khi mọi task đã merge, chạy:")}</p>${p.reviewed?"":`<div class="cmd"><code id="dCmd">/darkforge:phase-review</code><button class="copy" data-copy="dCmd">Copy</button></div>`}`};
   }
   if(d.kind==="run"){
     if(!r||r.id!==d.key)return null;

@@ -34,6 +34,7 @@ It writes `.darkforge/config.json`, `memory-bank/`, the constraints file, a mark
 
 | Command | What it does |
 |---|---|
+| `/darkforge:plan-project` | Optional, once per project: a detailed interview, then `docs/spec.md`, `docs/roadmap.md` and a prototype or walkthrough, ending in your approval. See [Planning a whole project](#planning-a-whole-project). |
 | `/darkforge:plan-phase` | Clarifies requirements, writes `docs/plans/phase-N-*.md` with risk and models per task, stress-tests the plan, writes task packages in `docs/tasks/`, merges them. |
 | `/darkforge:next-task` | Runs one task: branch, implementer, independent review, fix rounds, gate, memory bank, merge, short report with token numbers. |
 | `/darkforge:phase-review` | When every task of the phase is merged: whole-phase review by an independent agent, gate, exit checklist with evidence. A review with blocking defects is recorded as `changes required`: its fix tasks run next, then the phase is reviewed again. |
@@ -57,6 +58,26 @@ Inside `next-task`, two CLI commands do the mechanical steps, so the main sessio
 - **Technical spike**, before task packages. Offered for each unknown `grill` plan mode finds (an external API, performance, a library, platform behaviour). The question, why it matters, the access it may use and its stop rule go in `docs/spikes/P<N>-<slug>.md` first. The agent works in a throwaway worktree; real credentials, real data or paid services only if you name them when you agree. Its answer and evidence go under `## Findings`; the worktree and its branch are deleted, and the plan is updated from the findings. An inconclusive spike becomes an open question, not a guess.
 
 Packages may point to a prototype's decisions or a spike's findings, but still state exact requirements and tests; implementers rebuild everything test-first. As a backstop, `task finish` and `task merge` refuse a plan branch (`task/P<N>-plan`) that changes anything outside `docs/`, `memory-bank/` and the constraints file.
+
+## Planning a whole project
+
+`/darkforge:plan-project` plans every phase of a project at the level of requirements, so later phase plans need fewer questions. It is optional: a project without `docs/spec.md` works as before.
+
+You get:
+- `docs/spec.md`: outcome, users, requirements (`R1`, `R2`, ...), flows, data, security sketch, what is out of scope and your decision rights. Answers are written down as you give them, so you can stop and continue later.
+- `docs/roadmap.md`: the phases, each with its requirements, dependencies and a token estimate (a guess). `/darkforge:plan-phase` takes its input from here.
+- A clickable prototype in `docs/prototypes/project/`, or, for a project without screens, a written walkthrough in the spec.
+
+Every requirement needs at least one automated check (a named test or a command). Checks only a person can make are recorded as manual; they never block, and are collected for you to go through later.
+
+**Approval.** After your yes, `darkforge project approve` records the approval in `.darkforge/approval.json` and copies your decision rights (push, auto-merge, project token budget, spikes) into `.darkforge/config.json`, on a branch of its own (`task/P0A-approve`) that it merges. It runs on a clean base branch that matches the remote, and refuses, changing nothing, when the documents contradict each other or a decision right is missing or unreadable.
+- Locked: the spec. Any edit except line endings makes the approval invalid. `darkforge project status` prints `none`, `valid` or `changed`, and exits 0 only for `valid`.
+- Not locked: the structure of the roadmap, and the permissions copied into the config, which you can edit there.
+- To change the spec, run `/darkforge:plan-project` again and approve again.
+
+Nothing enforces the approval yet: running every phase unattended from one approval (`df run --all`) comes in a later release. Until then, plan and run each phase as usual.
+
+`darkforge memory lint` checks the two documents when both exist (rule 7): every requirement has an automated check and is in exactly one phase or out of scope, and phase dependencies exist and have no cycle. Rule 6 refuses to record a phase review as `done` while a task of that phase is open; a review that added fix tasks is `changes required`.
 
 ## Running a phase unattended
 

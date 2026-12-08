@@ -10,7 +10,7 @@ import { findProjectRoot, loadConfig } from "./config.mjs";
 import { blockingQuestions } from "./flow.mjs";
 import { readRecords } from "./ledger.mjs";
 import { PRICES_AS_OF, costOf, modelKey, priceFor, resolvePrices } from "./prices.mjs";
-import { nextTask } from "./next.mjs";
+import { nextTask, progressRows } from "./next.mjs";
 import { fixHistory, flowModel } from "./dashboard-flow.mjs";
 import { PHASES, readState } from "./state.mjs";
 import { restartPending, runView } from "./runfile.mjs";
@@ -290,10 +290,7 @@ export function collect(root, now = new Date()) {
   const active = mb("activeContext.md");
   const state = readState(root);
 
-  const progress = new Map();
-  for (const r of tableRows((mb("progress.md") ?? "").split(/\r?\n/))) {
-    if (r.task) progress.set(r.task, { status: (r.status ?? "").toLowerCase(), tokens: r.tokens ?? "", model: r.model ?? "" });
-  }
+  const progress = progressRows(root);
   const plans = phasePlans(root);
   for (const p of plans) {
     for (const t of p.tasks) {

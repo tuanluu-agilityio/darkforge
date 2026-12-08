@@ -4,13 +4,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { run } from "./exec.mjs";
-import { ensureQuestions, parseQuestions, questionNotes, sectionLines, setQuestions } from "./runmemory.mjs";
+import { archivedLines, archiveTexts } from "./next.mjs";
+import { answeredQuestions, archivedAnswers, ensureQuestions, parseQuestions, questionNotes, sectionLines, setQuestions } from "./runmemory.mjs";
 
 const RECORD_DIRS = ["memory-bank/", "docs/"];
 const ACTIVE = "memory-bank/activeContext.md";
 const DECISIONS = "memory-bank/decisions.md";
 const BACKLOG = "memory-bank/backlog.md";
 const PROGRESS = "memory-bank/progress.md";
+const ARCHIVE = "memory-bank/archive/";
 const PENDING = "| (auto, pending owner) ";
 
 const gitIn = (root) => (args) => run("git", args, { cwd: root });
@@ -20,7 +22,8 @@ const textLines = (text) => text.split(/\r?\n/);
 const appendLines = (lines, extra) => [...(lines.at(-1) === "" ? lines.slice(0, -1) : lines), ...extra, ""];
 
 // ---------- one file, changed on both sides: (win, lose, base) -> { text, lost } ----------
-// `lost` says that the losing side has content the result lacks.
+// `lost` says that the losing side has content the result lacks. `archived` holds the rows of the merged archive: a row
+// the losing side still has from before it was archived does not come back.
 
 /** Two versions of one decision row: the same D id and text, apart from the tag of an automatic decision. */
 function sameDecision(a, b) {
@@ -36,12 +39,12 @@ function sameDecision(a, b) {
 }
 
 /** Every line of both sides; of one decision's two versions, the one with the owner's verdict. */
-function mergeLines(win, lose) {
+function mergeLines(win, lose, archived) {
   const lines = textLines(win);
   const seen = new Set(lines);
   const extra = [];
   for (const l of textLines(lose)) {
-    if (l === "" || seen.has(l)) continue;
+    if (l === "" || seen.has(l) || archived.some((a) => a === l.trim() || sameDecision(a, l))) continue;
     const at = lines.findIndex((w) => sameDecision(w, l));
     if (at < 0) extra.push(l);
     else if (lines[at].includes(PENDING) && !l.includes(PENDING)) lines[at] = l;
@@ -50,13 +53,13 @@ function mergeLines(win, lose) {
 }
 
 /** Task rows of both sides by id; the winning side's row for an id on both. A row the winning side removed stays removed. */
-function mergeProgress(win, lose, base) {
+function mergeProgress(win, lose, base, archived) {
   const rowId = (l) => {
     const id = /^\s*\|/.test(l) ? l.split("|")[1].trim() : "";
     return /^(:?-+:?|task)?$/i.test(id) ? null : id;
   };
   const lines = textLines(win);
-  const ids = new Set(lines.map(rowId).filter(Boolean));
+  const ids = new Set([...lines, ...archived].map(rowId).filter(Boolean));
   const known = new Set([...lines, ...textLines(base)]);
   const missing = textLines(lose).filter((l) => l.trim() && !known.has(l));
   const rows = missing.filter((l) => rowId(l) && !ids.has(rowId(l)));
@@ -70,12 +73,10 @@ const entries = (text) => [
   ...parseQuestions(text).map((q) => ({ id: q.id, key: `| ${q.id} | ${q.text} | ${q.blocks} |`, q })),
   ...questionNotes(text).map((line) => ({ id: line.match(/\bQ-\d+\b/)?.[0] ?? null, key: line.trim(), line })),
 ];
-const questionIds = (text) => new Set(text.match(/\bQ-\d+\b/g) ?? []);
 
 /** The winning side's text with the open questions of both sides. A question it removed or answered stays away. */
-function mergeActive(win, lose, base, decisions) {
+function mergeActive(win, lose, base, answered) {
   const [w, l, b] = [win, lose, base].map(entries);
-  const answered = questionIds(decisions);
   const has = (list, e) => list.some((x) => x.key === e.key);
   const open = l.filter((e) => !has(w, e) && !has(b, e) && !answered.has(e.id));
   // An id the winning side uses for another question: that one stays.
@@ -118,9 +119,9 @@ function mergeRecords(root, ref, { keepOurs = false, strict = () => false } = {}
       const [base, ours, theirs] = [1, 2, 3].map((n) => git(["show", `:${n}:${p}`]));
       const [win, lose] = keepOurs ? [ours.stdout, theirs.stdout] : [theirs.stdout, ours.stdout];
       let r = { text: win, lost: true };
-      if (p === DECISIONS || p === BACKLOG) r = mergeLines(win, lose);
-      else if (p === PROGRESS) r = mergeProgress(win, lose, base.stdout);
-      else if (p === ACTIVE) r = mergeActive(win, lose, base.stdout, readText(root, DECISIONS));
+      if (p === DECISIONS || p === BACKLOG) r = mergeLines(win, lose, p === DECISIONS ? archivedLines(archiveTexts(root), "decisions") : []);
+      else if (p === PROGRESS) r = mergeProgress(win, lose, base.stdout, archivedLines(archiveTexts(root), "progress"));
+      else if (p === ACTIVE) r = mergeActive(win, lose, base.stdout, answeredQuestions(root));
       // A missing version: one side deleted or renamed the file.
       if ((r.lost || ours.code !== 0 || theirs.code !== 0) && strict(p)) return refuse(`both sides changed ${p}`);
       fs.writeFileSync(path.join(root, p), r.text);
@@ -132,14 +133,6 @@ function mergeRecords(root, ref, { keepOurs = false, strict = () => false } = {}
   ensureQuestions(root);
   if (git(["status", "--porcelain", "--", ACTIVE]).stdout.trim()) git(["commit", "-q", "-m", "docs: drop answered questions", "--", ACTIVE]);
   return { ok: true, message: "" };
-}
-
-function readText(root, rel) {
-  try {
-    return fs.readFileSync(path.join(root, rel), "utf8");
-  } catch {
-    return "";
-  }
 }
 
 /** Merge `ref` into the current branch with the memory-bank rule of mergeRecords; false (nothing changed) on a conflict elsewhere. */
@@ -163,7 +156,9 @@ function questionClash(root, local, upstream, seen = []) {
   const git = gitIn(root);
   if (isAncestor(git, local, upstream) || isAncestor(git, upstream, local)) return "";
   const show = (ref, p) => git(["show", `${ref}:${p}`]).stdout;
-  const side = (ref, history) => ({ open: entries(show(ref, ACTIVE)).filter((e) => e.id), answered: questionIds(show(ref, DECISIONS)), history });
+  const archive = (ref) => git(["ls-tree", "--name-only", "-z", ref, "--", ARCHIVE]).stdout.split("\0").filter(Boolean).map((p) => show(ref, p));
+  const answered = (ref) => new Set([...(show(ref, DECISIONS).match(/\bQ-\d+\b/g) ?? []), ...archivedAnswers(archive(ref))]);
+  const side = (ref, history) => ({ open: entries(show(ref, ACTIVE)).filter((e) => e.id), answered: answered(ref), history });
   const a = side(local, [local]);
   const b = side(upstream, [upstream, ...seen]);
   const old = new Set(entries(show(git(["merge-base", local, upstream]).stdout.trim(), ACTIVE)).map((e) => e.key));

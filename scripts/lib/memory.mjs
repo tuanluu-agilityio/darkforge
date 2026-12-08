@@ -3,8 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { findProjectRoot } from "./config.mjs";
 import { readState } from "./state.mjs";
-import { falseReview, unknownDeps } from "./next.mjs";
+import { archiveTexts, falseReview, unknownDeps } from "./next.mjs";
 import { hasProjectDocs, lintProject } from "./project.mjs";
+import { archivedAnswers } from "./runmemory.mjs";
 
 const MAX_LINES = 60;
 const HEADINGS = ["## Where we are", "## Next", "## Waiting on owner"];
@@ -33,13 +34,15 @@ export function lintMemory(root) {
     }
     const decisions = read(path.join(mb, "decisions.md"));
     const start = trimmed.indexOf("## Waiting on owner");
-    if (decisions !== null && start >= 0) {
+    const archived = archivedAnswers(archiveTexts(root));
+    if (start >= 0) {
       let end = trimmed.findIndex((l, i) => i > start && l.startsWith("## "));
       if (end < 0) end = trimmed.length;
       const ids = new Set(trimmed.slice(start + 1, end).join("\n").match(/\bQ-\d+\b/g) ?? []);
       for (const id of ids) {
-        if (new RegExp(`\\b${escapeRe(id)}\\b`).test(decisions)) {
-          problems.push(`${ACTIVE}: ${id} under "## Waiting on owner" is answered in memory-bank/decisions.md; remove it (rule 3)`);
+        const where = new RegExp(`\\b${escapeRe(id)}\\b`).test(decisions ?? "") ? "decisions.md" : archived.includes(id) ? "archive/" : null;
+        if (where) {
+          problems.push(`${ACTIVE}: ${id} under "## Waiting on owner" is answered in memory-bank/${where}; remove it (rule 3)`);
         }
       }
     }

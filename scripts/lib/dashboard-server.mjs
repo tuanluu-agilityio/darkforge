@@ -80,7 +80,7 @@ function signature(root) {
     // no run
   }
   const mb = path.join(root, "memory-bank");
-  for (const n of list(mb, /\.md$/)) stat(path.join(mb, n));
+  for (const dir of [mb, path.join(mb, "archive")]) for (const n of list(dir, /\.md$/)) stat(path.join(dir, n));
   const plans = path.join(root, "docs", "plans");
   for (const n of list(plans, /^phase-.*\.md$/)) stat(path.join(plans, n));
   return parts.join("\n");

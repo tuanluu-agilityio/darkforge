@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { carryLocal, syncBase } from "../scripts/lib/basesync.mjs";
+import { carryLocal, syncBase, updateResumed } from "../scripts/lib/basesync.mjs";
 import { resetRunner } from "../scripts/lib/exec.mjs";
 import { beginTask, finishTask } from "../scripts/lib/flow.mjs";
 import { lintMemory } from "../scripts/lib/memory.mjs";
@@ -360,4 +360,53 @@ test("run: a parked branch that conflicts with the local base names the local ba
   git(root, "switch", "-q", "main");
   assert.equal((await runEngine(root, {}, deps(sessions()))).reason, "phase done");
   assert.equal(git(root, "show", "origin/main:docs/note.md"), "both");
+});
+
+// ---------- rows the remote archived meanwhile ----------
+
+const DECISION = "| D-001 | 2026-12-01 | (auto, pending owner) a. Reason: b | 010 |\n";
+const TABLES =
+  "# Phase 3\n\n| Task | Branch | Agent | Model | Status | Tokens |\n|---|---|---|---|---|---|\n" + row("010") +
+  "\n| ID | Date | Decision | Source |\n|---|---|---|---|\n" + DECISION.replace("pending owner", "confirmed");
+const archive3 = (root) => {
+  fs.mkdirSync(path.join(root, "memory-bank", "archive"), { recursive: true });
+  fs.writeFileSync(path.join(root, "memory-bank", "archive", "phase-3.md"), TABLES);
+};
+
+test("a parked branch does not bring archived progress and decision rows back", (t) => {
+  const { root } = hub(t);
+  // The branch holds the rows as other commits than the remote (a squash merge), from before the archive.
+  git(root, "switch", "-q", "-c", "task/x");
+  append(root, "memory-bank/progress.md", row("010").replace("done", "auto-merge pending") + row("X1"));
+  append(root, "memory-bank/decisions.md", DECISION + "| D-002 | 2026-12-01 | mine | 001 |\n");
+  commit(root, "parked");
+  git(root, "switch", "-q", "main");
+  remoteCommit(root, () => {
+    archive3(root);
+    append(root, "memory-bank/progress.md", row("P3R"));
+    append(root, "memory-bank/decisions.md", "| D-003 | 2026-12-01 | theirs | owner |\n");
+  });
+  git(root, "switch", "-q", "task/x");
+  assert.equal(updateResumed(root, "origin", "main"), true);
+  const progress = show(root, "HEAD", "progress.md");
+  assert.deepEqual(["010", "X1", "P3R"].map((id) => count(progress, new RegExp(`^\\| ${id} \\|`, "gm"))), [0, 1, 1], progress);
+  const decisions = show(root, "HEAD", "decisions.md");
+  assert.deepEqual(["D-001", "D-002", "D-003"].map((id) => count(decisions, new RegExp(`^\\| ${id} \\|`, "gm"))), [0, 1, 1], decisions);
+});
+
+test("a question answered in the remote's archive clashes with another one under its id", (t) => {
+  const { root } = hub(t);
+  remoteCommit(root, () => {
+    ask(root, "which colour", "010");
+    commit(root, "docs: Q-01");
+    answerQuestion(root, "Q-01", "blue");
+    const f = path.join(root, "memory-bank", "decisions.md");
+    const line = fs.readFileSync(f, "utf8").split("\n").find((l) => l.includes("Q-01"));
+    fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(`${line}\n`, ""));
+    archive3(root);
+    append(root, "memory-bank/archive/phase-3.md", `${line}\n`);
+  });
+  ask(root, "which key", "002");
+  commit(root, "docs: Q-01");
+  refuses(root, () => syncMessage(root), /Q-01/);
 });

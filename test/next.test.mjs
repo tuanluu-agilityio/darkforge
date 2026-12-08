@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { applyInit } from "../scripts/lib/init.mjs";
-import { nextTask, unknownDeps } from "../scripts/lib/next.mjs";
+import { falseReview, nextTask, phaseTask, progressRows, unknownDeps } from "../scripts/lib/next.mjs";
+import { phasePlans } from "../scripts/lib/dashboard.mjs";
 import { main } from "../scripts/darkforge.mjs";
 
 const PLAN =
@@ -156,4 +157,54 @@ test("status case and spacing", (t) => {
 test("the old wrong record (review done over an open fix task) hides the fix task", (t) => {
   const root = project(t, { planFile: PLAN_FIX, rows: { ...ALL4, P1R: "done" } });
   assert.deepEqual(nextTask(root), { kind: "plan" });
+});
+
+test("phaseTask: the next task of one plan, whatever its phase rows say", (t) => {
+  const at = (o, opts) => {
+    const root = project(t, { plan: false, ...o });
+    return phaseTask(root, phasePlans(root)[0], opts);
+  };
+  assert.deepEqual(at({}), { kind: "task", id: "001" });
+  assert.deepEqual(at({}, { skipped: ["001", "003"] }), { kind: "none" });
+  assert.deepEqual(at({ rows: { "001": "auto-merge pending", "003": "done" } }), { kind: "waiting-merge", ids: ["001"] });
+  assert.deepEqual(at({ rows: ALL4 }), { kind: "all-done" });
+});
+
+// ---------- memory-bank/archive ----------
+
+const PROGRESS_HEAD = "| Task | Branch | Agent | Model | Status | Tokens |\n|---|---|---|---|---|---|\n";
+const archived = (id, status = "done", tokens = 7) => `| ${id} | task/${id}-x | builder | sonnet | ${status} | ${tokens} |\n`;
+function archive(root, n, text) {
+  fs.mkdirSync(path.join(root, "memory-bank", "archive"), { recursive: true });
+  fs.writeFileSync(path.join(root, "memory-bank", "archive", `phase-${n}.md`), text);
+}
+
+test("progressRows reads the progress tables of the archive and nothing else in it", (t) => {
+  const root = project(t, { rows: { "009": "done" } });
+  archive(
+    root, 1,
+    `# Phase 1\n\n${PROGRESS_HEAD}${archived("001")}\n| ID | Date | Decision | Source |\n|---|---|---|---|\n| D-001 | 2026-12-01 | x | 001 |\n\n` +
+      `## Phase 1\n\n- chief: 003 next\n| 003 | a | b | c | done | 1 |\n\n${PROGRESS_HEAD}${archived("002")}`,
+  );
+  archive(root, 10, `${PROGRESS_HEAD}${archived("010")}`.replace(/\n/g, "\r\n"));
+  const rows = progressRows(root);
+  assert.deepEqual([...rows.keys()].sort(), ["001", "002", "009", "010", "P1"]);
+  assert.deepEqual(rows.get("001"), { status: "done", tokens: "7", model: "sonnet" });
+});
+
+test("a row in progress.md wins over the archive, except a pending one over done", (t) => {
+  const root = project(t, { rows: { "001": "changes required", "002": "auto-merge pending" } });
+  archive(root, 1, PROGRESS_HEAD + archived("001") + archived("002"));
+  assert.equal(progressRows(root).get("001").status, "changes required");
+  assert.equal(progressRows(root).get("002").status, "done");
+});
+
+test("an archived task is a known, done dependency and no open task of its reviewed phase", (t) => {
+  const root = project(t, { rows: { P1R: "done", P2: "done" } });
+  fs.writeFileSync(path.join(root, "docs", "plans", "phase-2-more.md"), "# Phase 2: More\n\n## Tasks\n\n| Task | Title | Depends | Risk |\n|---|---|---|---|\n| 005 | Later | 001, 000 | low |\n");
+  // 000 is in no plan: only the archive knows it.
+  archive(root, 1, PROGRESS_HEAD + ["000", "001", "002", "003", "004"].map((id) => archived(id)).join(""));
+  assert.deepEqual(unknownDeps(root), []);
+  assert.equal(falseReview(root, "P1R"), null);
+  assert.deepEqual(nextTask(root), { kind: "task", id: "005" });
 });

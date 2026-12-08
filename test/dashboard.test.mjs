@@ -522,3 +522,16 @@ test("template: the review node has a failed state in both languages", () => {
   assert.ok(tpl.includes('"changes required"'));
   assert.ok(tpl.includes("Changes required") && tpl.includes("Cần sửa"));
 });
+
+test("collect: a reviewed phase stays done when its task rows are archived", (t) => {
+  const root = project(t);
+  const pf = path.join(root, "memory-bank", "progress.md");
+  const ids = collect(root).phases[0].tasks.map((x) => x.id);
+  const head = "| Task | Branch | Agent | Model | Status | Tokens |\n|---|---|---|---|---|---|\n";
+  fs.mkdirSync(path.join(root, "memory-bank", "archive"));
+  fs.writeFileSync(path.join(root, "memory-bank", "archive", "phase-1.md"), head + ids.map((id) => `| ${id} | b | builder | sonnet | done | 9 |\n`).join(""));
+  fs.writeFileSync(pf, `${head}| P1R | b | reviewer | opus | done | - |\n`);
+  fs.rmSync(path.join(root, ".darkforge", "state.json"), { force: true });
+  const p = collect(root).phases[0];
+  assert.deepEqual([p.status, ...p.tasks.map((x) => x.status)], ["done", ...ids.map(() => "done")]);
+});

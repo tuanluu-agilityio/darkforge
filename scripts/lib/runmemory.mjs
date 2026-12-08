@@ -2,7 +2,7 @@
 // Every function keeps `memory lint` passing.
 import fs from "node:fs";
 import path from "node:path";
-import { formatNext, nextTask } from "./next.mjs";
+import { archivedLines, archiveTexts, formatNext, nextTask } from "./next.mjs";
 
 const file = (root, f) => path.join(root, "memory-bank", f);
 const read = (p) => {
@@ -69,10 +69,19 @@ function writeQuestions(root, questions) {
 
 const maxId = (text, prefix) => Math.max(0, ...[...text.matchAll(new RegExp(`\\b${prefix}-(\\d+)\\b`, "g"))].map((m) => Number(m[1])));
 
-/** Add an open question; returns its id (next free Q number across activeContext and decisions). */
+/** The highest Q or D number in these memory-bank files and the archive: an archived id is never given again. */
+const highestId = (root, prefix, files) => maxId([...files.map((f) => read(file(root, f))), ...archiveTexts(root)].join("\n"), prefix);
+
+const questionIds = (text) => text.match(/\bQ-\d+\b/g) ?? [];
+/** Question ids these archive texts answer: those in decision rows; a chief log also names open questions. */
+export const archivedAnswers = (texts) => questionIds(archivedLines(texts, "decisions").join("\n"));
+/** Every question answered by a decision, in decisions.md or archived. */
+export const answeredQuestions = (root) => new Set([...questionIds(read(file(root, "decisions.md"))), ...archivedAnswers(archiveTexts(root))]);
+
+/** Add an open question; returns its id (next free Q number across activeContext, decisions and the archive). */
 export function addQuestion(root, { text, blocks, condition }, now = new Date()) {
   void now;
-  const n = Math.max(maxId(read(file(root, "activeContext.md")), "Q"), maxId(read(file(root, "decisions.md")), "Q")) + 1;
+  const n = highestId(root, "Q", ["activeContext.md", "decisions.md"]) + 1;
   const id = `Q-${String(n).padStart(2, "0")}`;
   writeQuestions(root, [...openQuestions(root), { id, text: `${text}; continue when: ${condition}`, blocks }]);
   return id;
@@ -82,7 +91,7 @@ export function addQuestion(root, { text, blocks, condition }, now = new Date())
 function addDecisionRow(root, text, source, now, floor = 0) {
   const f = file(root, "decisions.md");
   const cur = read(f);
-  const id = `D-${String(Math.max(maxId(cur, "D"), floor) + 1).padStart(3, "0")}`;
+  const id = `D-${String(Math.max(highestId(root, "D", ["decisions.md"]), floor) + 1).padStart(3, "0")}`;
   fs.writeFileSync(f, `${cur.replace(/\n*$/, "\n")}| ${id} | ${day(now)} | ${cell(text)} | ${cell(source)} |\n`);
   return id;
 }
@@ -132,9 +141,8 @@ export function appendBacklog(root, items) {
  */
 /** Make `## Waiting on owner` hold `questions` (added when missing) and none of the ids in `drop`. */
 export function ensureQuestions(root, questions = [], drop = []) {
-  // A question mentioned in decisions.md is answered (memory lint rule 3): never keep or re-add it.
-  const decided = new Set(read(file(root, "decisions.md")).match(/\bQ-\d+\b/g) ?? []);
-  drop = [...drop, ...decided];
+  // A question mentioned in a decision is answered (memory lint rule 3): never keep or re-add it.
+  drop = [...drop, ...answeredQuestions(root)];
   const before = openQuestions(root);
   const open = before.filter((q) => !drop.includes(q.id));
   for (const q of questions) if (!drop.includes(q.id) && !open.some((x) => x.id === q.id)) open.push(q);

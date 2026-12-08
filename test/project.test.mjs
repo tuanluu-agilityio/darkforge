@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { lintProjectText, parseSpec, parseRoadmap } from "../scripts/lib/project.mjs";
+import os from "node:os";
+import path from "node:path";
+import { applyRights, approvalStatus, lintProjectText, parseRoadmap, parseSpec, specHash, writeApproval } from "../scripts/lib/project.mjs";
 
 const SPEC = `# Spec: Demo
 
@@ -149,4 +151,65 @@ test("lintProjectText: a spec with no readable requirement, or an id that is not
   assert.deepEqual(lintProjectText("# Spec\n", "# Roadmap\n"), ['docs/spec.md: no requirement found in the table under "## Requirements"']);
   assert.deepEqual(lintProjectText(GOOD_SPEC.replace("| R4 |", "| REQ4 |"), GOOD_ROADMAP.replace("Scope: R4", "Scope: REQ4")),
     ['docs/spec.md: requirement id "REQ4" is not R<number>']);
+});
+
+/** Temp project with a config, the two documents, and nothing else. */
+function tmpProject(t, spec, roadmap, cfg = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "df project "));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  fs.mkdirSync(path.join(root, ".darkforge"));
+  fs.mkdirSync(path.join(root, "docs"));
+  fs.writeFileSync(path.join(root, ".darkforge", "config.json"), JSON.stringify({ schemaVersion: 1, ...cfg }, null, 2) + "\n");
+  fs.writeFileSync(path.join(root, "docs", "spec.md"), spec);
+  fs.writeFileSync(path.join(root, "docs", "roadmap.md"), roadmap);
+  return root;
+}
+
+test("specHash ignores line endings and nothing else", () => {
+  assert.equal(specHash("a\r\nb\r\n"), specHash("a\nb\n"));
+  assert.notEqual(specHash("a\nb\n"), specHash("a\nb \n"));
+  assert.match(specHash(""), /^[0-9a-f]{64}$/);
+});
+
+test("approval: none, valid, changed; a second approval gets the next id", (t) => {
+  const root = tmpProject(t, GOOD_SPEC, GOOD_ROADMAP);
+  assert.equal(approvalStatus(root).state, "none");
+  const a = writeApproval(root, new Date("2026-12-08T00:00:00Z"));
+  assert.deepEqual([a.id, a.approvedAt, a.changes], ["A1", "2026-12-08T00:00:00.000Z", []]);
+  assert.equal(approvalStatus(root).state, "valid");
+  const f = path.join(root, "docs", "spec.md");
+  fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(/\n/g, "\r\n"));
+  assert.equal(approvalStatus(root).state, "valid");
+  fs.appendFileSync(f, "\n- R5 new\n");
+  assert.deepEqual([approvalStatus(root).state, approvalStatus(root).changed], ["changed", ["docs/spec.md"]]);
+  assert.equal(writeApproval(root).id, "A2");
+  fs.rmSync(f);
+  assert.deepEqual(approvalStatus(root).changed, ["docs/spec.md"]);
+});
+
+test("a second approval keeps the recorded change requests", (t) => {
+  const root = tmpProject(t, GOOD_SPEC, GOOD_ROADMAP);
+  const f = path.join(root, ".darkforge", "approval.json");
+  fs.writeFileSync(f, JSON.stringify({ ...writeApproval(root), changes: ["CR01"] }));
+  assert.deepEqual(writeApproval(root).changes, ["CR01"]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f, "utf8")).changes, ["CR01"]);
+});
+
+test("a damaged approval file, or one that locks no spec, counts as none", (t) => {
+  const root = tmpProject(t, GOOD_SPEC, GOOD_ROADMAP);
+  const f = path.join(root, ".darkforge", "approval.json");
+  for (const bad of ["{ not json", "null", '{"id":"A1","approvedAt":"x","files":{},"changes":[]}']) {
+    fs.writeFileSync(f, bad);
+    assert.equal(approvalStatus(root).state, "none", bad);
+  }
+});
+
+test("applyRights writes only the four permissions", (t) => {
+  const root = tmpProject(t, GOOD_SPEC, GOOD_ROADMAP, { project: { name: "demo" }, run: { budgetTokens: 7 } });
+  applyRights(root, parseSpec(GOOD_SPEC).rights);
+  const c = JSON.parse(fs.readFileSync(path.join(root, ".darkforge", "config.json"), "utf8"));
+  assert.deepEqual(c.run, { budgetTokens: 7, allowPush: true, projectBudgetTokens: 2500000, spikes: "auto" });
+  assert.deepEqual(c.git, { autoMerge: false });
+  assert.equal(c.project.name, "demo");
+  assert.deepEqual(Object.keys(c), ["schemaVersion", "project", "run", "git"]);
 });

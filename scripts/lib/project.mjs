@@ -1,11 +1,15 @@
 // The whole-project documents: docs/spec.md and docs/roadmap.md (shapes fixed by templates/spec.md and
-// templates/roadmap.md).
+// templates/roadmap.md), their lint, and the approval of the spec (.darkforge/approval.json).
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { writeFileAtomic } from "./atomic.mjs";
 import { section, tableRows } from "./dashboard.mjs";
 
 export const SPEC_PATH = "docs/spec.md";
 export const ROADMAP_PATH = "docs/roadmap.md";
+export const APPROVAL_PATH = ".darkforge/approval.json";
+const CONFIG_PATH = ".darkforge/config.json";
 
 const read = (root, rel) => {
   try {
@@ -180,4 +184,67 @@ function cycles(roadmap) {
     if (hit) found.push(hit);
   }
   return found;
+}
+
+/** SHA-256 of the text with CRLF as LF, so a Windows and a Unix checkout of one file hash the same. */
+export function specHash(text) {
+  return crypto.createHash("sha256").update(text.replace(/\r\n/g, "\n")).digest("hex");
+}
+
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const isApproval = (a) =>
+  isObject(a) &&
+  typeof a.id === "string" &&
+  typeof a.approvedAt === "string" &&
+  isObject(a.files) &&
+  typeof a.files[SPEC_PATH] === "string" &&
+  Array.isArray(a.changes);
+
+/** The recorded approval, or null when there is none or the file is damaged. */
+export function readApproval(root) {
+  try {
+    const a = JSON.parse(read(root, APPROVAL_PATH));
+    return isApproval(a) ? a : null;
+  } catch {
+    return null;
+  }
+}
+
+/** "changed" when a locked file no longer has the approved content (or is gone). */
+export function approvalStatus(root) {
+  const approval = readApproval(root);
+  if (!approval) return { state: "none", approval: null, changed: [] };
+  const changed = Object.keys(approval.files).filter((f) => {
+    const text = read(root, f);
+    return text === null || specHash(text) !== approval.files[f];
+  });
+  return { state: changed.length ? "changed" : "valid", approval, changed };
+}
+
+/** Record the spec as it is now under the next approval id. */
+export function writeApproval(root, now = new Date()) {
+  const last = readApproval(root);
+  const approval = {
+    id: `A${Number(last?.id.match(/^A(\d+)$/)?.[1] ?? 0) + 1}`,
+    approvedAt: now.toISOString(),
+    files: { [SPEC_PATH]: specHash(fs.readFileSync(path.join(root, SPEC_PATH), "utf8").replace(/^\uFEFF/, "")) },
+    changes: last?.changes ?? [],
+  };
+  writeFileAtomic(path.join(root, APPROVAL_PATH), JSON.stringify(approval, null, 2) + "\n");
+  return approval;
+}
+
+/** The config fields the spec's decision rights set. */
+export function rightsToConfig(rights) {
+  return {
+    run: { allowPush: rights.push, projectBudgetTokens: rights.budget, spikes: rights.spikes },
+    git: { autoMerge: rights.autoMerge },
+  };
+}
+
+/** Write those fields into .darkforge/config.json; every other field and the key order stay. */
+export function applyRights(root, rights) {
+  const config = JSON.parse(read(root, CONFIG_PATH));
+  for (const [group, values] of Object.entries(rightsToConfig(rights))) config[group] = { ...config[group], ...values };
+  writeFileAtomic(path.join(root, CONFIG_PATH), JSON.stringify(config, null, 2) + "\n");
 }

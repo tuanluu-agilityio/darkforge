@@ -180,7 +180,7 @@ const out = (r) => [r.stdout, r.stderr].map((s) => (s ?? "").trim()).filter(Bool
 
 /**
  * Close a task: token total into progress.md, commit memory-bank/, memory lint, gate, merge, ledger row.
- * Stops at the first failure with that step's output; a re-run continues where it stopped.
+ * Stops at the first failure with that step's output; a re-run continues where it stopped. `pending`: see mergeTask.
  */
 export function finishTask(root, id, { title, noPush = false } = {}) {
   if (typeof id !== "string" || !ID_RE.test(id)) return fail(`invalid id "${id ?? ""}": use letters and digits only`);
@@ -224,9 +224,10 @@ export function finishTask(root, id, { title, noPush = false } = {}) {
 function merge(root, id, title, done, noPush = false) {
   writeState(root, { phase: "orchestrator" });
   const merged = mergeTask(root, id, { title, noPush });
-  if (!merged.ok) return fail([...done, merged.message].join("\n"));
+  const pending = merged.pending ? { pending: merged.pending } : {};
+  if (!merged.ok) return { ...fail([...done, merged.message].join("\n")), ...pending };
   done.push(merged.message);
   const t = taskTokens(root, id);
   done.push(`tokens ${id}: implement ${t.implement} · review ${t.review} · fix ${t.fix} · orchestrator ${t.orchestrator} · total ${t.total} (this turn's orchestrator tokens are added when it ends)`);
-  return { ok: true, message: done.join("\n") };
+  return { ok: true, message: done.join("\n"), ...pending };
 }

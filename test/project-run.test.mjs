@@ -1,0 +1,502 @@
+// df run --all: the roadmap loop, sessions limited to allowed paths, waiting for auto-merged PRs.
+// Real git in temp directories; claude and gh are fakes.
+import { test, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { main } from "../scripts/darkforge.mjs";
+import { resetRunner } from "../scripts/lib/exec.mjs";
+import { applyInit } from "../scripts/lib/init.mjs";
+import { specHash } from "../scripts/lib/project.mjs";
+import { allowedPath, readRun, runEngine, writeRequest, writeRun } from "../scripts/lib/run.mjs";
+import { readState, writeState } from "../scripts/lib/state.mjs";
+import { startTask } from "../scripts/lib/task.mjs";
+import { git, hub } from "./helpers/hub.mjs";
+
+afterEach(() => resetRunner());
+
+// ---------- fixtures ----------
+
+const specText = (phases) =>
+  `# Spec\n\n## Requirements\n\n| ID | Requirement | Auto checks | Manual checks |\n|---|---|---|---|\n${Object.keys(phases).map((n) => `| R${n} | r | check ${n} | - |\n`).join("")}`;
+const roadmapText = (phases) =>
+  `# Roadmap: p\n\n${Object.entries(phases)
+    .map(([n, depends]) => `## Phase ${n}: Name ${n}\n\nGoal: g\nScope: R${n}\nDepends: ${depends}\nBlocked by: none\nEstimate: 1000\n\nAcceptance:\n- check ${n}\n`)
+    .join("\n")}`;
+const planText = (n, tasks) =>
+  `# Phase ${n}: x\n\n## Tasks\n\n| Task | Title | Depends | Risk | Implementer/model | Reviewer/model | Acceptance | Tests |\n|---|---|---|---|---|---|---|---|\n` +
+  Object.entries(tasks).map(([id, dep]) => `| ${id} | T${id} | ${dep} | low | builder/sonnet | reviewer/opus | works | t |\n`).join("");
+const packageText = (id) => `# Task ${id}: T${id}\n\nAgent: builder · Model: sonnet · Branch: task/${id}-t${id} · Reviewer: reviewer/opus · Risk: low\n`;
+const row = (id, status = "done") => `| ${id} | task/${id}-x | orchestrator | - | ${status} | - |\n`;
+const approval = (spec) => JSON.stringify({ id: "A1", approvedAt: "2026-12-01T00:00:00Z", files: { "docs/spec.md": specHash(spec) }, changes: [] });
+
+const PHASES = { 1: "none", 2: "1", 3: "none" };
+const ONE = { 1: { "001": "none", "002": "001" } };
+
+/** Spec, roadmap, approval, plans and packages: { path: text }. */
+function projectFiles(phases, planned) {
+  const spec = specText(phases);
+  const files = { "docs/spec.md": spec, "docs/roadmap.md": roadmapText(phases), ".darkforge/approval.json": approval(spec) };
+  for (const [n, tasks] of Object.entries(planned)) {
+    files[`docs/plans/phase-${n}-x.md`] = planText(n, tasks);
+    for (const id of Object.keys(tasks)) files[`docs/tasks/${id}-t${id}.md`] = packageText(id);
+  }
+  return files;
+}
+const put = (root, rel, text) => {
+  fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+  fs.writeFileSync(path.join(root, rel), text);
+};
+const read = (root, rel) => fs.readFileSync(path.join(root, rel), "utf8").replace(/\r\n/g, "\n");
+const exists = (root, rel) => fs.existsSync(path.join(root, rel));
+function commit(root, message) {
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", message);
+}
+
+/** A real repository without a remote. phases: { n: Depends }; planned: { n: { task id: Depends } }. */
+function projectRepo(t, { phases = PHASES, planned = ONE, run = {} } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "df project run "));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  git(root, "init", "-q", "--template=");
+  git(root, "symbolic-ref", "HEAD", "refs/heads/main");
+  for (const [k, v] of [["user.name", "t"], ["user.email", "t@example.com"], ["commit.gpgsign", "false"]]) git(root, "config", k, v);
+  put(root, "check.js", 'console.log("ALL CHECKS PASSED")\n');
+  applyInit(root, { config: { project: { name: "p" }, gate: { command: { windows: "node check.js", unix: "node check.js" } }, git: { remote: null, prFlow: false }, run } });
+  for (const [rel, text] of Object.entries(projectFiles(phases, planned))) put(root, rel, text);
+  fs.appendFileSync(path.join(root, "memory-bank", "progress.md"), Object.keys(planned).map((n) => row(`P${n}`)).join(""));
+  commit(root, "init");
+  return root;
+}
+
+/** The same project in PR flow with auto-merge (phase 1 only). */
+const autoHub = (t, { phases = { 1: "none" }, tasks = { "001": "none", "002": "001" }, config = {}, ...o } = {}) => {
+  const files = projectFiles(phases, { 1: tasks });
+  files["docs/plans/phase-1-core.md"] = files["docs/plans/phase-1-x.md"];
+  delete files["docs/plans/phase-1-x.md"];
+  return hub(t, { tasks: Object.keys(tasks), files, config: { ...config, git: { autoMerge: true } }, ...o });
+};
+
+const sessions = (script = () => ({})) => {
+  const fn = async (root, o) => {
+    fn.lines.push(`${o.step} ${o.task}`);
+    const report = o.step === "review" ? "APPROVED\nALL CHECKS PASSED" : "DONE\nGate: ALL CHECKS PASSED\nDecisions: none\nHow to try: npm test";
+    return { code: 0, timedOut: false, sessionId: `s-${o.step}-${o.task}`, usage: null, limitHit: false, authError: false, quota: null, reportText: report, ...((await script(o, root)) ?? {}) };
+  };
+  fn.lines = [];
+  return fn;
+};
+
+/** Fake phase steps: a review records its row on the base; a plan stops the run. Both are listed in `steps.calls`. */
+function fakeSteps(over = {}) {
+  const calls = [];
+  const factory = (ctx) => ({
+    planPhase: async (n, carry) => {
+      calls.push(`plan ${n}`);
+      return over.planPhase ? over.planPhase(ctx, n, carry) : { stop: `plan ${n}` };
+    },
+    reviewPhase: async (n, id, carry) => {
+      calls.push(`review ${id}`);
+      if (over.reviewPhase) return over.reviewPhase(ctx, n, id, carry);
+      fs.appendFileSync(path.join(ctx.root, "memory-bank", "progress.md"), row(id));
+      commit(ctx.root, `docs: ${id}`);
+      return undefined;
+    },
+  });
+  factory.calls = calls;
+  return factory;
+}
+const deps = (runSession, steps = fakeSteps(), extra = {}) => ({
+  runSession, projectSteps: steps, notify: () => {}, warn: () => {}, sleep: async () => {}, now: () => new Date("2026-12-01T10:00:00Z"), pid: process.pid, ...extra,
+});
+const all = (root, d) => runEngine(root, { all: true }, d);
+
+// ---------- the loop ----------
+
+test("--all needs a valid approval; no session starts without one", async (t) => {
+  const root = projectRepo(t);
+  const s = sessions();
+  fs.appendFileSync(path.join(root, "docs", "spec.md"), "more\n");
+  commit(root, "spec edit");
+  assert.equal((await all(root, deps(s))).reason, "approval changed");
+  fs.rmSync(path.join(root, ".darkforge", "approval.json"));
+  commit(root, "no approval");
+  assert.equal((await all(root, deps(s))).reason, "project not approved");
+  assert.deepEqual(s.lines, []);
+  assert.equal(readRun(root).mode, "project");
+});
+
+test("--all runs the tasks of a planned phase, then its review, to the end of the project", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" } });
+  const s = sessions();
+  const steps = fakeSteps();
+  const r = await all(root, deps(s, steps));
+  assert.deepEqual(s.lines, ["implement 001", "review 001", "implement 002", "review 002"]);
+  assert.deepEqual(steps.calls, ["review P1R"]);
+  assert.deepEqual([r.reason, r.status], ["project done", "done"]);
+});
+
+test("--all: a task set aside lets an independent phase run; with nothing left it waits on the owner", async (t) => {
+  const root = projectRepo(t, { planned: { ...ONE, 3: { "005": "none" } } });
+  const s = sessions((o) => (o.task === "001" ? { reportText: "BLOCKED: need a key" } : {}));
+  const steps = fakeSteps();
+  const r = await all(root, deps(s, steps));
+  assert.deepEqual(s.lines, ["implement 001", "implement 005", "review 005"]);
+  assert.deepEqual(steps.calls, ["review P3R"]);
+  assert.deepEqual([r.reason, r.status], ["waiting on owner: Q-01", "stopped"]);
+});
+
+test("--all: an unusable roadmap is a stop reason that names the problem", async (t) => {
+  const root = projectRepo(t);
+  put(root, "docs/roadmap.md", roadmapText(PHASES).replace("Depends: 1", "Depends: 9"));
+  commit(root, "bad roadmap");
+  const r = await all(root, deps(sessions()));
+  assert.equal(r.status, "stopped");
+  assert.match(r.reason, /phase 2 depends on "9"/);
+});
+
+test("--all: the real phase steps stop the run with a clear message until they exist", async (t) => {
+  const root = projectRepo(t, { planned: {} });
+  const r = await all(root, deps(sessions(), undefined, { projectSteps: undefined }));
+  assert.equal(r.status, "stopped");
+  assert.match(r.reason, /phase 1/);
+});
+
+test("--all and --once or --package-only print the usage", async (t) => {
+  const root = projectRepo(t);
+  for (const other of ["--once", "--package-only"]) {
+    let err = "";
+    const code = await main(["run", "--all", other], { cwd: root, stdout: () => {}, stderr: (s) => (err += s) });
+    assert.equal(code, 1);
+    assert.match(err, /^usage: darkforge run .*--all/);
+  }
+  assert.equal(readRun(root), null);
+});
+
+test("an open phase step: a plain run refuses and keeps it, with run.phases; --all continues it", async (t) => {
+  const root = projectRepo(t, { planned: {} });
+  let ended = false;
+  const carries = [];
+  const steps = fakeSteps({
+    planPhase: async (ctx, n, carry) => {
+      carries.push(carry?.step ?? null);
+      if (ended) {
+        assert.equal(readState(ctx.root).task, "P1");
+        return { stop: "seen" };
+      }
+      assert.ok(ctx.openBranch("P1", "plan").ok);
+      ctx.save({ current: { kind: "plan", phase: n, task: "P1", step: "manager" }, phases: { 1: { manager: "m1" } } });
+      await ctx.session({ task: "P1", step: "manager", role: "manager", allow: ["docs/plans/"] });
+    },
+  });
+  await all(root, deps(sessions(() => ({ limitHit: true })), steps));
+  const s = sessions();
+  assert.equal((await runEngine(root, {}, deps(s))).reason, "a whole-project step is open; continue with darkforge run --all");
+  assert.deepEqual(s.lines, []);
+  assert.deepEqual([readRun(root).current.kind, readRun(root).phases], ["plan", { 1: { manager: "m1" } }]);
+  ended = true;
+  assert.equal((await all(root, deps(sessions(), steps))).reason, "seen");
+  assert.deepEqual(carries, [null, "manager"]);
+  assert.deepEqual(readRun(root).phases, { 1: { manager: "m1" } });
+});
+
+test("a task left active by something else is parked, not lost, and its work is resumed", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" } });
+  assert.ok(startTask(root, "002", "t002").ok);
+  put(root, "src/mine.js", "1\n");
+  const r = await all(root, deps(sessions()));
+  assert.equal(r.reason, "project done");
+  assert.deepEqual(readRun(root).tasks.map((x) => x.id), ["001", "002"]);
+  assert.ok(git(root, "ls-tree", "-r", "--name-only", "main").includes("src/mine.js"));
+});
+
+test("askOwner with a phase id: on an open branch and on the base; the answer unblocks the phase", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none", 2: "none" }, planned: {} });
+  const steps = fakeSteps({
+    planPhase: async (ctx, n) => {
+      if (ctx.getRun().answers[`P${n}`]) return { stop: `answered ${ctx.getRun().answers[`P${n}`]}` };
+      if (n === 1) {
+        assert.ok(ctx.openBranch("P1", "plan").ok);
+        put(root, "docs/plans/draft.md", "x\n");
+      }
+      ctx.askOwner(`P${n}`, "which colour", "answered");
+    },
+  });
+  const r = await all(root, deps(sessions(), steps));
+  assert.equal(r.reason, "waiting on owner: Q-01, Q-02");
+  assert.match(read(root, "memory-bank/activeContext.md"), /\| Q-01 \|.*\| P1 \|\n\| Q-02 \|.*\| P2 \|/);
+  assert.equal(git(root, "show", "task/P1-plan:docs/plans/draft.md"), "x");
+  assert.equal(git(root, "status", "--porcelain"), "");
+  writeRequest(root, "answer", { q: "Q-01", text: "blue" });
+  assert.equal((await all(root, deps(sessions(), steps))).reason, "answered Q-01: blue");
+});
+
+test("openBranch resumes an existing branch with what the base gained meanwhile", async (t) => {
+  const root = projectRepo(t, { planned: {} });
+  git(root, "branch", "task/P1-plan");
+  put(root, "docs/new.md", "x\n");
+  commit(root, "base moved");
+  const steps = fakeSteps({
+    planPhase: async (ctx) => {
+      const r = ctx.openBranch("P1", "plan");
+      assert.ok(r.ok, r.message);
+      assert.equal(readState(root).task, "P1");
+      assert.ok(exists(root, "docs/new.md"));
+      return { stop: git(root, "branch", "--show-current") };
+    },
+  });
+  assert.equal((await all(root, deps(sessions(), steps))).reason, "task/P1-plan");
+});
+
+// ---------- sessions with allowed paths ----------
+
+test("allowedPath: exact files and prefixes; no way out with .., another case or a longer name", () => {
+  const allow = ["docs/plans/", "docs/roadmap.md"];
+  for (const p of ["docs/plans/a.md", "docs/plans/sub/a.md", "docs/roadmap.md"]) assert.equal(allowedPath(p, allow), true, p);
+  for (const p of ["docs/plans/../../src/a.js", "docs/plans", "docs/plans-x/a.md", "Docs/Plans/a.md", "docs/Roadmap.md", "docs/roadmap.md/x", "docs/roadmap.md.bak", "docs\\plans\\a.md"]) {
+    assert.equal(allowedPath(p, allow), false, p);
+  }
+});
+
+/** Run one session with allow ["docs/plans/"] on task/P1-plan; act(root) is what the session does. */
+async function limited(t, act, before = () => {}) {
+  const root = projectRepo(t);
+  let head;
+  const steps = fakeSteps({
+    planPhase: async (ctx) => {
+      assert.ok(ctx.openBranch("P1", "plan").ok);
+      before(root);
+      head = git(root, "rev-parse", "HEAD");
+      await ctx.session({ task: "P1", step: "manager", role: "manager", allow: ["docs/plans/"] });
+      return { stop: "end" };
+    },
+  });
+  fs.writeFileSync(path.join(root, "memory-bank", "progress.md"), read(root, "memory-bank/progress.md").replace(row("P1"), ""));
+  commit(root, "not planned");
+  const main0 = git(root, "rev-parse", "main");
+  const r = await all(root, deps(sessions((_o, rt) => void act(rt)), steps));
+  assert.equal(r.reason, "end");
+  assert.equal(git(root, "branch", "--show-current"), "task/P1-plan");
+  assert.equal(git(root, "rev-parse", "HEAD"), head);
+  assert.equal(git(root, "rev-parse", "main"), main0);
+  const [cleaned] = readRun(root).cleaned;
+  const status = git(root, "status", "--porcelain", "-uall", "--no-renames").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  return { root, cleaned, status, summary: fs.readFileSync(r.summaryFile, "utf8"), stray: (rel) => read(root, `${cleaned.keptIn}/${rel}`) };
+}
+
+test("allow: what a session commits outside its paths is undone, with copies; the allowed file stays", async (t) => {
+  const { root, cleaned, status, stray, summary } = await limited(t, (r) => {
+    put(r, "src/x.js", "1\n");
+    fs.appendFileSync(path.join(r, "docs", "spec.md"), "scribble\n");
+    put(r, "docs/plans/phase-9.md", "plan\n");
+    commit(r, "all of it");
+  });
+  assert.deepEqual(status, ["?? docs/plans/phase-9.md"]);
+  assert.equal(cleaned.keptIn, `.darkforge/runs/${readRun(root).id}/stray/manager-P1-1`);
+  assert.deepEqual(cleaned.paths, ["docs/spec.md", "src/x.js"]);
+  assert.equal(stray("src/x.js"), "1\n");
+  assert.match(stray("docs/spec.md"), /scribble\n$/);
+  // The commit itself can still be found.
+  assert.equal(cleaned.commits.length, 1);
+  assert.equal(git(root, "log", "-1", "--format=%s", cleaned.commits[0]), "all of it");
+  assert.ok(summary.includes(cleaned.commits[0]) && summary.includes("src/x.js"), summary);
+});
+
+test("allow: renames count with both paths; files there before and darkforge's own state stay", async (t) => {
+  const { root, status, stray } = await limited(
+    t,
+    (r) => {
+      git(r, "mv", "check.js", "docs/plans/check.js");
+      git(r, "mv", "docs/plans/phase-1-x.md", "moved.md");
+      put(r, "new dir/[a].txt", "x\n");
+      put(r, ".darkforge/run-requests/x.txt", "request\n");
+      git(r, "add", "-f", ".darkforge/state.json");
+      git(r, "commit", "-q", "-m", "state");
+    },
+    (r) => put(r, "owner.txt", "mine\n"),
+  );
+  assert.deepEqual(status.sort(), ["?? docs/plans/check.js", "?? owner.txt", "D docs/plans/phase-1-x.md"].sort());
+  assert.ok(exists(root, "check.js") && !exists(root, "moved.md") && !exists(root, "new dir/[a].txt"));
+  assert.match(stray("moved.md"), /# Phase 1/);
+  assert.equal(stray("new dir/[a].txt"), "x\n");
+  assert.equal(readState(root).task, "P1");
+  assert.ok(exists(root, ".darkforge/run-requests/x.txt"));
+});
+
+test("allow: a file hidden by a changed .gitignore is undone too", async (t) => {
+  const { root, status, stray } = await limited(t, (r) => {
+    fs.appendFileSync(path.join(r, ".gitignore"), "src/\n");
+    put(r, "src/x.js", "1\n");
+  });
+  assert.deepEqual(status, []);
+  assert.equal(exists(root, "src/x.js"), false);
+  assert.equal(stray("src/x.js"), "1\n");
+});
+
+test("allow: another spelling of a path is no way around the limit", async (t) => {
+  const { root, status } = await limited(t, (r) => {
+    // One file with docs/spec.md on Windows and macOS, a new file elsewhere.
+    const text = read(r, "docs/spec.md");
+    put(r, "DOCS/Spec.md", `${text}scribble\n`);
+    put(r, "docs/plans/../../src/x.js", "1\n");
+    commit(r, "spelling");
+  });
+  assert.deepEqual(status, []);
+  assert.doesNotMatch(read(root, "docs/spec.md"), /scribble/);
+  assert.equal(exists(root, "src/x.js"), false);
+});
+
+test("a task that is active while another branch is checked out stops --all with the reason", async (t) => {
+  const root = projectRepo(t);
+  assert.ok(startTask(root, "002", "t002").ok);
+  git(root, "switch", "-q", "main");
+  const r = await all(root, deps(sessions()));
+  assert.equal(r.status, "stopped");
+  assert.match(r.reason, /^task 002 is active and cannot be parked: .*not on a task\/002/);
+});
+
+test("allow: a session that commits on a new branch is put back; its allowed file stays", async (t) => {
+  const { root, status } = await limited(t, (r) => {
+    git(r, "switch", "-q", "-c", "mine");
+    put(r, "src/x.js", "1\n");
+    put(r, "docs/plans/phase-9.md", "plan\n");
+    commit(r, "elsewhere");
+  });
+  assert.deepEqual(status, ["?? docs/plans/phase-9.md"]);
+  assert.equal(git(root, "log", "-1", "--format=%s", "mine"), "elsewhere");
+});
+
+test("allow: a commit on the base branch is taken off it and kept; another worktree's commit is left alone", async (t) => {
+  const { root, cleaned, status } = await limited(
+    t,
+    (r) => {
+      git(r, "switch", "-q", "main");
+      put(r, "src/x.js", "1\n");
+      commit(r, "on main");
+      const wt = path.join(r, "..", `${path.basename(r)} wt`);
+      t.after(() => fs.rmSync(wt, { recursive: true, force: true, maxRetries: 5 }));
+      git(r, "worktree", "add", "-q", wt, "owner");
+      put(wt, "own.js", "1\n");
+      commit(wt, "owner's work");
+    },
+    (r) => git(r, "branch", "owner", "main"),
+  );
+  assert.deepEqual(status, []);
+  assert.equal(git(root, "log", "-1", "--format=%s", cleaned.commits[0]), "on main");
+  assert.equal(git(root, "log", "-1", "--format=%s", "owner"), "owner's work");
+});
+
+test("allow: an unfinished merge and a deleted start branch are put right", async (t) => {
+  const { root, status } = await limited(t, (r) => {
+    git(r, "switch", "-q", "-c", "side", "main");
+    put(r, "src/y.js", "1\n");
+    commit(r, "side");
+    git(r, "switch", "-q", "main");
+    git(r, "branch", "-D", "task/P1-plan");
+    git(r, "merge", "-q", "--no-ff", "--no-commit", "side");
+  });
+  assert.deepEqual(status, []);
+  assert.equal(exists(root, ".git/MERGE_HEAD"), false);
+});
+
+// ---------- waiting for merges ----------
+
+for (const squash of [false, true]) {
+  test(`--all with auto-merge (${squash ? "squash" : "merge"}): the next task starts once the last one is on the remote base`, async (t) => {
+    const { root } = autoHub(t, { queuePolls: 2, squash });
+    let seen = null;
+    const s = sessions((o) => {
+      if (o.task === "002" && o.step === "implement") seen = git(root, "show", "origin/main:memory-bank/progress.md");
+    });
+    let slept = 0;
+    const r = await all(root, deps(s, fakeSteps(), { sleep: async (ms) => void (slept += ms) }));
+    assert.equal(r.reason, "project done");
+    assert.match(seen, /^\| 001 \|.*\| done \|/m);
+    assert.equal(slept, 4 * 60_000);
+    assert.deepEqual(readRun(root).tasks.map((x) => [x.id, x.result]), [["001", "merged"], ["002", "merged"]]);
+    assert.equal(git(root, "branch", "--list", "task/*"), "");
+  });
+}
+
+test("--all with a merge queue waits the same way", async (t) => {
+  const { root } = autoHub(t, { queuePolls: 2, config: {} });
+  const cfg = JSON.parse(read(root, ".darkforge/config.json"));
+  put(root, ".darkforge/config.json", JSON.stringify({ ...cfg, git: { ...cfg.git, autoMerge: false } }));
+  commit(root, "no auto-merge");
+  git(root, "push", "-q", "origin", "main");
+  const s = sessions();
+  assert.equal((await all(root, deps(s))).reason, "project done");
+  assert.deepEqual(s.lines, ["implement 001", "review 001", "implement 002", "review 002"]);
+});
+
+test("--all: a PR that never merges stops the run; requests are handled meanwhile; the next --all goes on waiting", async (t) => {
+  const { root } = autoHub(t, { queuePolls: 8, config: { run: { mergeWaitMinutes: 3 } } });
+  const s = sessions();
+  const first = await all(root, deps(s));
+  assert.equal(first.reason, "waiting for PR merge");
+  const c = readRun(root).current;
+  assert.deepEqual([c.kind, c.phase, c.task], ["merge", 1, "001"]);
+  assert.equal(git(root, "branch", "--show-current"), "main");
+  assert.equal((await runEngine(root, {}, deps(s))).reason, "a whole-project step is open; continue with darkforge run --all");
+
+  const stop = deps(s, fakeSteps(), { sleep: async () => void writeRequest(root, "stop") });
+  assert.equal((await all(root, stop)).reason, "stopped by owner");
+  assert.deepEqual(s.lines, ["implement 001", "review 001"]);
+  // Looks so far: 4 and 1.
+  const r = await all(root, deps(s, fakeSteps(), { sleep: async () => {} }));
+  assert.equal(r.reason, "waiting for PR merge", JSON.stringify(readRun(root).tasks));
+  assert.deepEqual(s.lines, ["implement 001", "review 001", "implement 002", "review 002"]);
+  assert.deepEqual(readRun(root).tasks.map((x) => x.id), ["001"]);
+});
+
+test("--all: an answer and a rejected decision that arrive during the wait are both kept", async (t) => {
+  const { root } = autoHub(t, { tasks: { "001": "none", "002": "none" }, queuePolls: 1, squash: true });
+  const s = sessions((o) => {
+    if (o.task === "001" && o.step === "implement" && !o.prompt.startsWith("Owner answer")) return { reportText: "BLOCKED: need a key" };
+    if (o.step === "package") return { limitHit: true };
+    return {};
+  });
+  let asked = false;
+  const d = deps(s, fakeSteps(), {
+    sleep: async () => {
+      if (asked) return;
+      asked = true;
+      writeRequest(root, "answer", { q: "Q-01", text: "the test key" });
+      writeRequest(root, "decision", { id: "D-009", verdict: "reject", note: "no" });
+    },
+  });
+  // The decision belongs to the task whose PR is waiting.
+  fs.appendFileSync(path.join(root, "memory-bank", "decisions.md"), "| D-009 | 2026-12-01 | (auto, pending owner) a. Reason: b | 002 |\n");
+  commit(root, "docs: D-009");
+  assert.equal((await all(root, d)).reason, "usage limit");
+  assert.match(git(root, "show", "main:memory-bank/decisions.md"), /Answer to Q-01: the test key/);
+  assert.deepEqual(readRun(root).followUps.map((f) => f.id), ["D-009"]);
+  assert.match(git(root, "show", "main:memory-bank/progress.md"), /^\| 002 \|.*\| done \|/m);
+});
+
+test("--all: the engine dies right after auto-merge was enabled: the task is not built again", async (t) => {
+  const { root } = autoHub(t, { queuePolls: 1 });
+  const s = sessions();
+  const dies = deps(s, fakeSteps(), { sleep: async () => { throw new Error("killed"); } });
+  await assert.rejects(all(root, dies), /killed/);
+  // As if the crash had come before the wait was recorded: still on the branch, no kind.
+  git(root, "switch", "-q", "task/001-t001");
+  const { kind: _k, entry: _e, branch: _b, head: _h, ...current } = readRun(root).current;
+  writeRun(root, { current });
+  writeState(root, { task: null, phase: null, lastTask: "001" });
+  assert.equal((await all(root, deps(s))).reason, "project done");
+  assert.deepEqual(s.lines, ["implement 001", "review 001", "implement 002", "review 002"]);
+});
+
+test("--all: pending rows of a plan on the base, left by the manual flow, are settled", async (t) => {
+  const { root } = autoHub(t);
+  const f = "memory-bank/progress.md";
+  put(root, f, read(root, f).replace(/(\| P1 \|.*)\| done \|/, "$1| auto-merge pending |"));
+  commit(root, "plan pending");
+  git(root, "push", "-q", "origin", "main");
+  const asked = [];
+  const r = await all(root, deps(sessions(), fakeSteps(), { prMerged: (b) => asked.push(b) > 1 }));
+  assert.equal(r.reason, "project done");
+  assert.deepEqual(asked, ["task/P1-plan", "task/P1-plan"]);
+});

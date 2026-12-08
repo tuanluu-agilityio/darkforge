@@ -300,7 +300,7 @@ function deleteMerged(root, branch) {
   return del.code === 0 ? "" : `; could not delete branch ${branch}: ${output(del) || `exit ${del.code}`}`;
 }
 
-/** After the PR merged with head `landed`: clear the task, switch to the updated base and drop the local task branch. */
+/** After the PR merged with head `landed`: clear the task, switch to the updated base and drop the local task branch (null: keep it). */
 function cleanupAfterMerge(root, git, id, branch, n, landed) {
   const base = git.baseBranch;
   writeState(root, { task: null, phase: null, lastTask: id });
@@ -308,16 +308,36 @@ function cleanupAfterMerge(root, git, id, branch, n, landed) {
   const synced = syncBase(root, git.remote, base, { landed });
   if (!synced.ok) throw new Stop(synced.message);
   // gh pr merge --delete-branch may already have removed the local branch.
-  if (step(root, "git", ["branch", "--list", branch]).stdout.trim()) step(root, "git", ["branch", "-D", branch]);
+  if (branch && step(root, "git", ["branch", "--list", branch]).stdout.trim()) step(root, "git", ["branch", "-D", branch]);
   return { ok: true, message: `PR #${n} merged into ${base}; on ${base}, up to date` };
+}
+
+/**
+ * The local cleanup for a PR that was left to auto-merge or to a merge queue: null while no PR of `branch` with this
+ * `head` has merged, else { ok, message }. A branch that has moved on since is kept.
+ */
+export function landPr(root, { id, branch, head }) {
+  let n = null;
+  try {
+    const git = config(root);
+    n = mergedPr(root, git, branch, head);
+    if (!n) return null;
+    const tip = run("git", ["rev-parse", "--verify", "-q", `refs/heads/${branch}`], { cwd: root }).stdout.trim();
+    return cleanupAfterMerge(root, git, id, tip === head ? branch : null, n, head);
+  } catch (e) {
+    if (e instanceof Stop) return fail(`${n ? `PR #${n} merged, but local cleanup failed:\n` : ""}${e.message}`);
+    throw e;
+  }
 }
 
 /**
  * Merge the current task branch into the base branch (PR flow or local), then clear the task state.
  * `lastTask` keeps the id so the next Stop hook still attributes this turn's orchestrator tokens to it.
+ * When the PR merges later (auto-merge, or ok: false for a merge queue) the result has `pending`, for landPr.
  */
 export function mergeTask(root, id, { title, noPush = false } = {}) {
   let merged = null; // set once the merge has landed; later failures are cleanup failures
+  let pending = null; // the PR, while GitHub merges it later
   try {
     validId(id);
     if (typeof title !== "string" || !title.trim()) throw new Stop("a non-empty --title is required");
@@ -367,7 +387,7 @@ export function mergeTask(root, id, { title, noPush = false } = {}) {
     if (git.autoMerge) {
       step(root, "gh", ["pr", "merge", n, method, "--delete-branch", "--auto", ...pin]);
       writeState(root, { task: null, phase: null, lastTask: id });
-      return { ok: true, message: `auto-merge enabled for PR #${n}; it merges when required checks pass` };
+      return { ok: true, message: `auto-merge enabled for PR #${n}; it merges when required checks pass`, pending: { id, branch, head } };
     }
 
     waitForChecks(root, git, n);
@@ -376,6 +396,7 @@ export function mergeTask(root, id, { title, noPush = false } = {}) {
       const why = output(mergeRun) || `exit ${mergeRun.code}`;
       // A re-run while the PR still waits in a merge queue: say so instead of a raw gh error.
       if (/queue/i.test(why)) {
+        pending = { id, branch, head };
         throw new Stop(`PR #${n} is still waiting in a merge queue; the task stays active. Re-run "darkforge task merge ${id}" once GitHub shows it merged:\n${why}`);
       }
       throw new Stop(`gh pr merge failed:\n${why}`);
@@ -383,6 +404,7 @@ export function mergeTask(root, id, { title, noPush = false } = {}) {
     // With a merge queue, `gh pr merge` succeeds once the PR is queued; only MERGED means it landed.
     const state = step(root, "gh", ["pr", "view", n, "--json", "state", "--jq", ".state"]).stdout.trim();
     if (state !== "MERGED") {
+      pending = { id, branch, head };
       throw new Stop(
         `PR #${n} is not merged yet (state ${state || "unknown"}), probably waiting in a merge queue; ` +
           `the task stays active. Once GitHub shows it merged, re-run "darkforge task merge ${id}" to finish the local cleanup.`,
@@ -392,7 +414,7 @@ export function mergeTask(root, id, { title, noPush = false } = {}) {
     return cleanupAfterMerge(root, git, id, branch, n, head);
   } catch (e) {
     if (!(e instanceof Stop)) throw e;
-    return fail(merged ? `PR #${merged} merged, but local cleanup failed:\n${e.message}` : e.message);
+    return { ...fail(merged ? `PR #${merged} merged, but local cleanup failed:\n${e.message}` : e.message), ...(pending ? { pending } : {}) };
   }
 }
 

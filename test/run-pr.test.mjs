@@ -8,6 +8,7 @@ import { carryLocal, syncBase, updateResumed } from "../scripts/lib/basesync.mjs
 import { resetRunner } from "../scripts/lib/exec.mjs";
 import { beginTask, finishTask } from "../scripts/lib/flow.mjs";
 import { lintMemory } from "../scripts/lib/memory.mjs";
+import { nextTask } from "../scripts/lib/next.mjs";
 import { readRun, runEngine, writeRequest, writeRun } from "../scripts/lib/run.mjs";
 import { addQuestion, answerQuestion, recordTaskDone, setDecisionVerdict } from "../scripts/lib/runmemory.mjs";
 import { git, hub } from "./helpers/hub.mjs";
@@ -424,4 +425,69 @@ test("a follow-up task added to a phase after its review can be finished; a revi
   append(other, "memory-bank/progress.md", row("001") + row("P1R"));
   fs.writeFileSync(path.join(other, ".darkforge", "state.json"), JSON.stringify({ task: "P1R", phase: null }));
   assert.match(lintMemory(other).problems.join("\n"), /open tasks \(005\) but review P1R is recorded as done/);
+});
+
+// ---------- auto-merge in a plain run ----------
+
+const AUTO = { git: { autoMerge: true } };
+
+for (const squash of [false, true]) {
+  test(`auto-merge (${squash ? "squash" : "merge"}): records between tasks go to the base, and no waiting task is built twice`, async (t) => {
+    const { root } = hub(t, { tasks: ["001", "002", "003"], squash, queuePolls: 1000, config: AUTO });
+    const lines = [];
+    const s = sessions((o) => {
+      lines.push(`${o.step} ${o.task}`);
+      if (o.task === "001") return { reportText: "BLOCKED: need a key" };
+      return {};
+    });
+    const r = await runEngine(root, {}, deps(s));
+    assert.equal(r.reason, "waiting for PR merge");
+    assert.deepEqual(lines, ["implement 001", "implement 002", "review 002", "implement 003", "review 003"]);
+    assert.equal(git(root, "branch", "--show-current"), "main");
+    assert.match(show(root, "main", "activeContext.md"), /^\| Q-01 \|/m);
+    assert.deepEqual(readRun(root).tasks.map((x) => x.result), ["auto-merge pending", "auto-merge pending"]);
+  });
+
+  test(`auto-merge (${squash ? "squash" : "merge"}): an answer after the PR was queued is committed on the base; merged PRs are settled`, async (t) => {
+    const { root } = hub(t, { tasks: ["001"], squash, queuePolls: 3, config: AUTO });
+    // The PR carries the question; its answer is recorded on the base while the PR waits.
+    ask(root, "which key", "009");
+    commit(root, "docs: Q-01");
+    const s = sessions();
+    assert.equal((await runEngine(root, {}, deps(s))).reason, "waiting for PR merge");
+    writeRequest(root, "answer", { q: "Q-01", text: "the test key" });
+    for (let i = 0; i < 6 && (await runEngine(root, {}, deps(s))).reason === "waiting for PR merge"; i++);
+    assert.equal(readRun(root).reason, "phase done");
+    assert.equal(count(show(root, "main", "decisions.md"), /Answer to Q-01/g), 1);
+    const progress = show(root, "main", "progress.md");
+    assert.equal(count(progress, /^\| 001 \|.*\| done \|/gm), 1, progress);
+    assert.equal(count(show(root, "main", "activeContext.md"), /Q-01/g), 0);
+    assert.equal(git(root, "branch", "--list", "task/*"), "");
+  });
+}
+
+test("auto-merge: a run started on the branch the manual flow left goes to the base first", async (t) => {
+  const { root } = hub(t, { tasks: ["001"], queuePolls: 1000, config: AUTO });
+  assert.ok(beginTask(root, "001").ok);
+  recordTaskDone(root, { id: "001", branch: "task/001-t001", agent: "builder", models: "sonnet", status: "auto-merge pending", where: "Task 001 done." });
+  assert.ok(finishTask(root, "001", { title: "T001" }).ok);
+  const head = git(root, "rev-parse", "HEAD");
+  writeRequest(root, "answer", { q: "Q-09", text: "yes" });
+  assert.equal((await runEngine(root, {}, deps(sessions()))).reason, "waiting for PR merge");
+  assert.equal(git(root, "rev-parse", "task/001-t001"), head);
+  assert.match(show(root, "main", "decisions.md"), /Answer to Q-09: yes/);
+  // The manual flow sees it too, until the owner gives the branch up.
+  assert.equal(nextTask(root).kind, "waiting-merge");
+  git(root, "branch", "-D", "task/001-t001");
+  assert.equal(nextTask(root).kind, "task");
+});
+
+test("auto-merge: a base that cannot be synced stops the run with the reason", async (t) => {
+  const { root } = hub(t, { tasks: ["001"], config: AUTO });
+  append(root, "mine.js", "1\n");
+  commit(root, "my code");
+  const r = await runEngine(root, {}, deps(sessions()));
+  assert.equal(r.status, "stopped");
+  assert.match(r.reason, /^could not update the base branch: .*fast-forward/i);
+  assert.equal(git(root, "log", "-1", "--format=%s", "main"), "my code");
 });

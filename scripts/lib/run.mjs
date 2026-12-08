@@ -6,26 +6,29 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { carryLocal, mergeMemory, updateResumed } from "./basesync.mjs";
+import { carryLocal, mergeMemory, syncBase, updateResumed } from "./basesync.mjs";
 import { findProjectRoot, loadConfig } from "./config.mjs";
 import { killPid, run as exec } from "./exec.mjs";
 import { beginTask, findPackage, finishTask, taskTokens } from "./flow.mjs";
 import { raiseTier } from "./models.mjs";
-import { parkTask } from "./task.mjs";
+import { landPr, parkTask, startTask } from "./task.mjs";
 import { readRecords } from "./ledger.mjs";
-import { nextTask, unknownDepsText } from "./next.mjs";
+import { nextTask, progressRows, prOpen, unknownDepsText } from "./next.mjs";
+import { approvalStatus } from "./project.mjs";
+import { projectStep } from "./projectnext.mjs";
+import { projectSteps } from "./projectrun.mjs";
 import { parseBuilderReport, parseDecision, parseReviewReport } from "./report.mjs";
 import {
   addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, ensureQuestions, openQuestions, markDone, recordTaskDone, setDecisionVerdict, setNext,
 } from "./runmemory.mjs";
 import { pruneRuns, runSession as realRunSession } from "./session.mjs";
-import { readState } from "./state.mjs";
+import { readState, writeState } from "./state.mjs";
 import { DIRTY_PATHSPEC, gateNotConfigured } from "./gate.mjs";
 import { sweepTemp } from "./atomic.mjs";
 import { HEARTBEAT_MS, pidAlive, readRun, restartPending, runLock, runView, writeRun } from "./runfile.mjs";
 
 export { HEARTBEAT_MS, pidAlive, readRun, runLock, runView, writeRun };
-import { phasePlans } from "./dashboard.mjs";
+import { phasePlans, tableRows } from "./dashboard.mjs";
 
 const dfDir = (root) => path.join(root, ".darkforge");
 const DARKFORGE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "darkforge.mjs");
@@ -45,8 +48,15 @@ export const STOP = {
   followUp: "follow-up written",
   disk: "disk full",
   gate: "gate not configured",
+  base: "could not update the base branch",
+  projectDone: "project done",
+  approval: "approval changed",
+  notApproved: "project not approved",
+  waitingOwner: "waiting on owner",
+  openStep: "a whole-project step is open; continue with darkforge run --all",
+  roadmap: "the roadmap cannot be used",
 };
-const DONE_REASONS = new Set([STOP.phaseDone, STOP.onceDone, STOP.followUp]);
+const DONE_REASONS = new Set([STOP.phaseDone, STOP.onceDone, STOP.followUp, STOP.projectDone]);
 
 /**
  * Stop a run from outside or from a signal: kill the current claude session's process tree, then mark the
@@ -200,9 +210,14 @@ export function writeSummary(root, run) {
   L.push("", "## Skipped", "");
   if (!run.skipped?.length) L.push("None.");
   for (const s of run.skipped ?? []) L.push(`- ${s.task}: ${s.reason}${s.q ? ` (${s.q})` : ""}`);
-  if (run.cleaned?.length) {
-    L.push("", "## Files a read-only session left", "");
-    for (const c of run.cleaned) L.push(`- ${c.task ?? "-"} ${c.step}: ${c.paths.join(", ")} (${c.keptIn ? `moved to ${c.keptIn}` : "removed or restored"})`);
+  for (const [limited, heading] of [[false, "## Files a read-only session left"], [true, "## What a session did outside its allowed paths"]]) {
+    const list = (run.cleaned ?? []).filter((c) => !!c.commits === limited);
+    if (list.length) L.push("", heading, "");
+    for (const c of list) {
+      const files = c.paths.length ? [`${c.paths.join(", ")} (${c.keptIn ? `moved to ${c.keptIn}` : "removed or restored"})`] : [];
+      const commits = c.commits?.length ? [`commits kept as ${c.commits.join(", ")}`] : [];
+      L.push(`- ${c.task ?? "-"} ${c.step}: ${[...files, ...commits].join("; ")}`);
+    }
   }
   if (run.localMode && run.tasks?.some((t) => t.result === "merged")) {
     L.push("", "## Not pushed (local mode)", "", `Merges stayed on the local ${run.baseBranch}. To publish them: \`git push ${run.remote} ${run.baseBranch}\``);
@@ -223,6 +238,9 @@ const pkgRel = (root, id) => {
   if (p.error) throw new Error(p.error);
   return { rel: path.relative(root, p.file).split(path.sep).join("/"), slug: p.slug, title: (fs.readFileSync(p.file, "utf8").match(/^# (?:Task \S+:\s*)?(.+)$/m)?.[1] ?? id).trim() };
 };
+
+/** A path as git prints it is one of `allow`, or below one that ends in "/". Case counts on every platform. */
+export const allowedPath = (p, allow) => path.posix.normalize(p) === p && allow.some((a) => (a.endsWith("/") ? p.startsWith(a) : p === a));
 
 class Halt extends Error {
   constructor(reason) {
@@ -247,8 +265,8 @@ Decide only when ALL hold: the choice can be undone by changing code; it stays i
 const PACKAGE_WRITER = `You write one follow-up darkforge task package for an unattended run. Load the darkforge:task-package-writing skill and follow it. Write only the two files you are told to write; never commit, branch or push.`;
 
 /**
- * Run tasks until a stop condition. opts: { once, budget, allowPush, packageOnly, supervisorPid }.
- * deps: { runSession, notify, now, pid, kill, alive, prMerged, freeBytes, warn }.
+ * Run tasks until a stop condition; with `all`, the whole roadmap. opts: { all, once, budget, allowPush, packageOnly, supervisorPid }.
+ * deps: { runSession, notify, now, pid, kill, alive, prMerged, freeBytes, warn, sleep, projectSteps }.
  * An unexpected error is recorded in run.json (status `crashed`, the reason) and rethrown; the next run
  * continues the same run id from the open step.
  * Returns { status, reason, summaryFile }.
@@ -262,6 +280,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
   const alive = deps.alive ?? pidAlive;
   const free = deps.freeBytes ?? freeBytes;
   const warn = deps.warn ?? ((s) => process.stderr.write(s));
+  const sleep = deps.sleep ?? sleepMs;
   const prMerged = deps.prMerged ?? ((branch) => {
     const r = exec("gh", ["pr", "list", "--state", "merged", "--head", branch, "--json", "number", "--jq", "length"], { cwd: root });
     return r.code === 0 && Number(r.stdout.trim()) > 0;
@@ -275,7 +294,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
   const prev = readRun(root);
   const state = readState(root);
   // Continue the task a stopped or crashed run left open, when the checkout still has it active.
-  const carry = prev?.current?.task && state.task === prev.current.task ? prev.current : null;
+  // A step of a whole-project run has a `kind`; only --all continues it, until then it stays in run.json.
+  const open = prev?.current?.kind ? prev.current : null;
+  const carry = !open && prev?.current?.task && state.task === prev.current.task ? prev.current : null;
   // A run whose engine died (stale) or recorded its own crash goes on under its id, with its token count.
   const sameRun = (lock.stale || prev?.status === "crashed") && prev;
   // A crashed engine's claude session may still be running and writing: stop it before anything else.
@@ -299,7 +320,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     ...(prev ?? {}),
     ...{
       id: sameRun ? prev.id : newRunId(now()),
-      mode: opts.once ? "once" : "phase",
+      mode: opts.all ? "project" : opts.once ? "once" : "phase",
       startedAt: sameRun ? prev.startedAt : now().toISOString(),
       endedAt: null,
       budget,
@@ -311,7 +332,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
       localMode,
       remote: git.remote,
       baseBranch: git.baseBranch,
-      current: carry,
+      current: carry ?? open,
       skipped: keep("skipped", []),
       autoDecisions: keep("autoDecisions", []),
       tasks: keep("tasks", []),
@@ -322,6 +343,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
       rejectNotes: always("rejectNotes", {}),
       followUps: always("followUps", []),
       lastD: always("lastD", 0),
+      phases: always("phases", {}),
+      // PRs left to auto-merge: [{ id, branch, head }].
+      pending: always("pending", []),
       supervisorPid: Number.isInteger(opts.supervisorPid) ? opts.supervisorPid : null,
       restart: null,
     },
@@ -347,7 +371,6 @@ export async function runEngine(root, opts = {}, deps = {}) {
   // Request files are named with the wall clock (Date.now()), so compare with the wall clock too.
   const startedMs = sameRun ? Date.parse(prev.startedAt) || Date.now() : Date.now();
   const spent = () => ledgerTotal(root) - spentStart;
-  const onBase = () => readState(root).task === null;
   /** Note D ids handed out, so a parked branch's ids are never reused on another branch. */
   const usedD = (ids) => {
     const n = Math.max(run.lastD ?? 0, ...[].concat(ids).map((x) => Number(String(x).slice(2)) || 0));
@@ -355,6 +378,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
     return ids;
   };
   const git1 = (args) => exec("git", args, { cwd: root });
+  const currentBranch = () => git1(["branch", "--show-current"]).stdout.trim();
+  /** Between tasks, and not on the branch that mergeTask leaves checked out after it enabled auto-merge. */
+  const onBase = () => readState(root).task === null && !currentBranch().startsWith("task/");
 
   /** Commit `paths` on the base branch (between tasks only); no-op when nothing changed. */
   const commitOnBase = (paths, message) => {
@@ -409,7 +435,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
     const patch = { autoDecisions };
     if (verdict === "reject" && task) {
       const text = `Owner rejected ${id}: ${why || "(no note)"}`;
-      if (run.current?.task === task) {
+      // While its PR waits to merge, the task itself is finished.
+      if (run.current?.task === task && run.current.kind !== "merge") {
         patch.rejectNotes = { ...run.rejectNotes, [task]: [...(run.rejectNotes[task] ?? []), text] };
       } else {
         patch.followUps = [...run.followUps, { id, task, note: why, text: src?.text ?? entry?.choice ?? "" }];
@@ -445,18 +472,45 @@ export async function runEngine(root, opts = {}, deps = {}) {
   };
 
   /** Changed paths in the working tree (darkforge's own files excluded): path -> porcelain status. */
-  const treeState = () => {
-    const st = git1(["status", "--porcelain", "-z", "--", ...DIRTY_PATHSPEC]);
-    const out = new Map();
+  const treeState = (...flags) => {
+    // --no-renames: a rename shows as both of its paths.
+    const st = git1(["status", "--porcelain", "-z", "--no-renames", ...flags, "--", ...DIRTY_PATHSPEC]);
     if (st.code !== 0) return null;
-    const parts = st.stdout.split("\0");
-    for (let i = 0; i < parts.length; i++) {
-      const e = parts[i];
-      if (e.length < 4) continue;
-      out.set(e.slice(3), e.slice(0, 2));
-      if (/^[RC]/.test(e)) i++; // the original path of a rename or copy follows
+    return new Map(st.stdout.split("\0").filter((e) => e.length >= 4).map((e) => [e.slice(3), e.slice(0, 2)]));
+  };
+
+  /** Copy these changed paths ([path, status]) to `keptIn`, then undo them. One that cannot be copied stays: a dirty tree loses nothing. */
+  const undoPaths = (paths, keptIn) => {
+    const isThere = (file) => {
+      try {
+        return !!fs.lstatSync(file);
+      } catch {
+        return false;
+      }
+    };
+    const copied = paths.filter(([p]) => {
+      const from = path.join(root, p);
+      const to = path.join(root, keptIn, p);
+      if (!isThere(from)) return true;
+      try {
+        fs.mkdirSync(path.dirname(to), { recursive: true });
+        fs.cpSync(from, to, { recursive: true });
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    // New files first: one may stand where a tracked file or its directory has to come back.
+    for (const [p] of copied.filter(([, xy]) => xy === "??")) {
+      try {
+        fs.rmSync(path.join(root, p), { recursive: true, force: true, maxRetries: 3 });
+      } catch {
+        // held open by another process: it stays
+      }
     }
-    return out;
+    for (const [p] of copied.filter(([, xy]) => xy !== "??")) {
+      if (git1(["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--", p]).code !== 0) git1(["--literal-pathspecs", "rm", "-q", "-f", "--", p]);
+    }
   };
 
   /**
@@ -472,35 +526,102 @@ export async function runEngine(root, opts = {}, deps = {}) {
     const paths = [...after].filter(([p]) => !before.has(p));
     if (!paths.length) return;
     const keptIn = `.darkforge/runs/${run.id}/stray/${o.step}-${o.task ?? "run"}-${run.cleaned.length + 1}`;
-    for (const [p, xy] of paths) {
-      const from = path.join(root, p);
-      const to = path.join(root, keptIn, p);
-      let kept = true;
-      try {
-        if (fs.existsSync(from)) {
-          fs.mkdirSync(path.dirname(to), { recursive: true });
-          fs.cpSync(from, to, { recursive: true });
-        }
-      } catch {
-        kept = false;
-      }
-      if (xy === "??") {
-        // Without a copy the path stays where it is: a dirty tree sets the task aside, which loses nothing.
-        if (kept) fs.rmSync(from, { recursive: true, force: true });
-      } else if (git1(["restore", "--source=HEAD", "--staged", "--worktree", "--", p]).code !== 0) git1(["rm", "-q", "-f", "--", p]);
-    }
+    undoPaths(paths, keptIn);
     const names = paths.map(([p]) => p).sort();
     warn(`darkforge run: the ${o.step} session of task ${o.task ?? "-"} left ${names.join(", ")} in the working tree; moved to ${keptIn}\n`);
     save({ cleaned: [...run.cleaned, { task: o.task ?? null, step: o.step, paths: names, keptIn }] });
   };
 
+  const isAncestor = (a, b) => git1(["merge-base", "--is-ancestor", a, b]).code === 0;
+  /** Local branches: ref -> { sha, worktree (the one it is checked out in, or "") }. */
+  const branchTips = () => {
+    const lines = git1(["for-each-ref", "--format=%(refname) %(objectname) %(worktreepath)", "refs/heads"]).stdout.split(/\r?\n/).filter(Boolean);
+    return new Map(lines.map((l) => l.split(" ")).map(([ref, sha, ...worktree]) => [ref, { sha, worktree: worktree.join(" ") }]));
+  };
+  /** Every commit this checkout's HEAD was on, newest first; other worktrees have their own list. */
+  const headLog = () => git1(["log", "-g", "--format=%H", "HEAD"]).stdout.split(/\r?\n/).filter(Boolean);
+
+  /** What a session with allowed paths starts from. */
+  const checkoutState = () => {
+    const s = { tree: treeState("-uall"), branch: currentBranch(), head: git1(["rev-parse", "HEAD"]).stdout.trim(), tips: branchTips(), visited: headLog().length };
+    if (!s.tree || !s.branch || !s.head) throw new Error("cannot read the state of the checkout before a session with allowed paths");
+    return s;
+  };
+
+  /**
+   * After a session with o.allow: back to the branch and commit it started on (`b`), its commits taken off the
+   * branches that were there before, and every path it changed outside `allow` undone as for a read-only session.
+   * Files in `allow` stay as uncommitted changes, unless it ended on another branch that existed before: what differs
+   * there is not its work. The owner may have made one of the commits, so each is kept under refs/darkforge/stray/.
+   */
+  const undoOutside = (b, o) => {
+    const name = `${o.step}-${o.task ?? "run"}-${run.cleaned.length + 1}`;
+    const keptIn = `.darkforge/runs/${run.id}/stray/${name}`;
+    const must = (args) => {
+      const r = git1(args);
+      if (r.code === 0) return;
+      throw new Fatal(
+        `could not undo what the ${o.step} session of ${o.task ?? "the run"} did outside its allowed paths (git ${args[0]}: ${oneLine(r.stderr)}); ` +
+          `put the checkout right by hand: it started on ${b.branch} at ${b.head}`,
+      );
+    };
+    const commits = new Map(); // sha -> ref
+    const keep = (sha, since) => {
+      if (!sha || commits.has(sha) || isAncestor(sha, since)) return;
+      commits.set(sha, `refs/darkforge/stray/${run.id}/${name}-${commits.size + 1}`);
+      must(["update-ref", commits.get(sha), sha]);
+    };
+    const start = `refs/heads/${b.branch}`;
+    const endedOn = currentBranch();
+    const tips = branchTips();
+    const log = headLog();
+    const visited = new Set(log.slice(0, Math.max(0, log.length - b.visited)));
+    const ownTree = endedOn === b.branch || (!b.tips.has(`refs/heads/${endedOn}`) && isAncestor(b.head, "HEAD"));
+    keep(tips.get(start)?.sha, b.head);
+    if (!endedOn) keep(git1(["rev-parse", "HEAD"]).stdout.trim(), b.head);
+
+    // The files are not touched here; the reset also ends an unfinished merge.
+    must(["update-ref", start, b.head]);
+    must(["symbolic-ref", "HEAD", start]);
+    must(["reset", "-q", "--mixed", b.head]);
+    if (endedOn !== b.branch) git1(["rebase", "--quit"]);
+    for (const [ref, { sha }] of b.tips) {
+      const tip = tips.get(ref);
+      if (ref === start || !tip || tip.sha === sha) continue;
+      // Only commits made in this checkout: the owner may work on other branches in another worktree meanwhile.
+      if (!visited.has(tip.sha) || (tip.worktree && ref !== `refs/heads/${endedOn}`)) continue;
+      keep(tip.sha, sha);
+      must(["update-ref", ref, sha, tip.sha]);
+    }
+
+    const undone = new Set();
+    // Again after each pass: a .gitignore the session changed may have hidden files.
+    for (let pass = 0; pass < 5; pass++) {
+      const after = treeState("-uall");
+      if (!after) throw new Fatal(`git status failed after the ${o.step} session of ${o.task ?? "the run"}: what it changed outside its allowed paths is not undone`);
+      const paths = [...after].filter(([p]) => !b.tree.has(p) && !undone.has(p) && !(ownTree && allowedPath(p, o.allow)));
+      if (!paths.length) break;
+      undoPaths(paths, keptIn);
+      for (const [p] of paths) undone.add(p);
+    }
+    if (!undone.size && !commits.size) return;
+    const paths = [...undone].sort();
+    const refs = [...commits.values()];
+    const what = [...(paths.length ? [`${paths.join(", ")} moved to ${keptIn}`] : []), ...(refs.length ? [`commits kept as ${refs.join(", ")}`] : [])];
+    warn(`darkforge run: the ${o.step} session of ${o.task ?? "the run"} went outside its allowed paths; undone: ${what.join("; ")}\n`);
+    save({ cleaned: [...run.cleaned, { task: o.task ?? null, step: o.step, paths, keptIn, commits: refs }] });
+  };
+
+  /** One claude session. o.readOnly: it may change nothing; o.allow: only these paths (a prefix ends in "/"), and no commit. */
   const session = async (o) => {
-    const before = o.readOnly ? treeState() : null;
+    const limited = o.allow ? checkoutState() : null;
+    const before = o.readOnly && !limited ? treeState() : null;
     let r;
     try {
       r = await runSession(root, { runId: run.id, ...o, onSpawn: (p) => save({ current: { ...(run.current ?? {}), sessionPid: p } }) });
     } finally {
-      if (before) undoReadOnly(before, o);
+      if (limited) undoOutside(limited, o);
+      else if (before) undoReadOnly(before, o);
     }
     if (run.current?.sessionPid !== undefined) save({ current: { ...run.current, sessionPid: null } });
     if (r.quota) save({ quota: { ...r.quota, at: now().toISOString() } });
@@ -511,13 +632,181 @@ export async function runEngine(root, opts = {}, deps = {}) {
 
   const oneLine = (s, n = 200) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 
+  // ---------- the base branch, and PRs that merge later ----------
+
+  const shared = !!git.remote && !localMode;
+  const lastLine = (s) => oneLine(String(s).split("\n").filter((l) => l.trim()).at(-1), 500);
+
+  const toBase = () => {
+    if (currentBranch() === git.baseBranch) return;
+    const r = git1(["switch", git.baseBranch]);
+    if (r.code !== 0) throw new Halt(`${STOP.base}: cannot switch to ${git.baseBranch}: ${oneLine(r.stderr, 500)}`);
+  };
+  const updateBase = () => {
+    toBase();
+    const r = shared ? syncBase(root, git.remote, git.baseBranch) : { ok: true };
+    if (!r.ok) throw new Halt(`${STOP.base}: ${lastLine(r.message)}`);
+  };
+  /** landPr, with its failure as a stop. True when the PR has merged; a row written as pending is then done. */
+  const land = (pr) => {
+    const r = landPr(root, pr);
+    if (r && !r.ok) throw new Halt(`${STOP.base}: ${lastLine(r.message)}`);
+    if (r && progressRows(root).get(pr.id)?.status.includes("pending")) {
+      markDone(root, [pr.id]);
+      commitOnBase(["memory-bank"], `docs: ${pr.id} merged`);
+    }
+    return !!r;
+  };
+  const otherPending = (pr) => run.pending.filter((x) => x.branch !== pr.branch);
+
+  /** Settle the PRs left to auto-merge that have merged; forget one the owner gave up. True when one had merged. */
+  const settlePending = () => {
+    let any = false;
+    for (const pr of run.pending) {
+      const merged = land(pr);
+      any ||= merged;
+      if (merged || !prOpen(root, pr)) save({ pending: otherPending(pr) });
+    }
+    return any;
+  };
+
+  /** Be on the base, with every PR that has merged. */
+  const settleBase = () => {
+    toBase();
+    settlePending();
+    updateBase();
+  };
+
   /**
-   * Park the branch, then write Q-NN on the base and commit it there at once, so the question is numbered
-   * from the base (never twice) and survives whatever happens later in the run. The task is skipped.
+   * With no task active, leave the task branch that mergeTask keeps checked out after it enabled auto-merge: what is
+   * recorded between tasks belongs on the base. The base lacks that task's row until the PR merges, so the PR is noted.
    */
-  function skipWithQuestion(id, reason, condition) {
-    const parked = parkTask(root, id, { reason: "waiting on owner" });
-    if (!parked.ok) throw new Error(parked.message);
+  const leaveTaskBranch = () => {
+    const st = readState(root);
+    const branch = currentBranch();
+    if (st.task !== null || !branch.startsWith("task/")) return;
+    const id = branch.match(/^task\/([A-Za-z0-9]+)-/)?.[1];
+    if (id && shared && git.prFlow && (st.lastTask === id || progressRows(root).get(id)?.status.includes("pending"))) {
+      const pr = { id, branch, head: git1(["rev-parse", "HEAD"]).stdout.trim() };
+      save({ pending: [...otherPending(pr), pr] });
+    }
+    settleBase();
+  };
+
+  /** The PRs of progress rows on the base that still say pending. True when one has merged. */
+  const settleRows = (ids) => {
+    const rows = tableRows(fs.readFileSync(path.join(root, "memory-bank", "progress.md"), "utf8").split(/\r?\n/));
+    const merged = [];
+    for (const id of ids) {
+      const p = findPackage(root, id);
+      const branch = p.error ? rows.findLast((r) => r.task === id)?.branch : `task/${id}-${p.slug}`;
+      if (!branch?.startsWith("task/") || !prMerged(branch)) continue;
+      const head = git1(["rev-parse", "--verify", "-q", `refs/heads/${branch}`]).stdout.trim();
+      if (head && shared && git.prFlow) land({ id, branch, head });
+      merged.push(id);
+    }
+    if (!merged.length) return false;
+    updateBase();
+    markDone(root, merged);
+    commitOnBase(["memory-bank"], `docs: ${merged.join(", ")} merged`);
+    return true;
+  };
+
+  /** Look every minute, at most run.mergeWaitMinutes long; the owner's requests are handled between looks. */
+  const waitForMerge = async (look) => {
+    for (let minutes = 0; !look(); minutes++) {
+      if (minutes >= config.run.mergeWaitMinutes) throw new Halt(STOP.waitingMerge);
+      await sleep(60_000);
+      checkpoint();
+    }
+  };
+
+  /**
+   * Wait on the base until this PR has merged. A stop leaves the wait open in run.current for the next --all; there
+   * (`again`) the owner may have given the PR up meanwhile: false, unless its work is on the base.
+   */
+  const waitForPr = async (pr, { again = false } = {}) => {
+    save({ current: { ...(run.current ?? {}), kind: "merge", task: pr.id, branch: pr.branch, head: pr.head } });
+    // With a merge queue the task is still active.
+    if (readState(root).task !== null) writeState(root, { task: null, phase: null, lastTask: pr.id });
+    toBase();
+    if (again && !prOpen(root, pr)) return land(pr) || progressRows(root).get(pr.id)?.status === "done";
+    await waitForMerge(() => land(pr));
+    return true;
+  };
+
+  /**
+   * finishTask; in a whole-project run also wait for a PR that merges later. `entry(f)` gives the task's entry in
+   * run.tasks: it is kept with the wait, which another run may have to end.
+   */
+  async function finishAndWait(id, title, branch, entry = null) {
+    const f = finishTask(root, id, { title, noPush: localMode });
+    if (!opts.all || !f.pending) return f;
+    if (entry) save({ current: { ...run.current, entry: entry(f) } });
+    await waitForPr({ id, branch, head: f.pending.head });
+    return { ok: true, message: f.message };
+  }
+
+  /**
+   * Bring what the base gained into the task branch just checked out: on a `resumed` one the base itself (answers,
+   * merged tasks; the base wins memory-bank conflicts), then the records committed on the local base, so they reach
+   * the remote with this branch. A refusal is returned as { reason, condition } for the owner; else null.
+   */
+  const updateBranch = (branch, resumed) => {
+    let refusal = "a conflict outside memory-bank/";
+    let merging = base;
+    const why = (message, ref = base) => {
+      refusal = message;
+      merging = ref;
+    };
+    // The owner's way out of a refused merge of records: the local base then holds both sides.
+    const byHand = `the owner merges ${base} into the local ${git.baseBranch} by hand`;
+    if (resumed && !(shared ? updateResumed(root, git.remote, git.baseBranch, { why }) : mergeMemory(root, base))) {
+      const records = merging === base && !/outside memory-bank/.test(refusal);
+      return { reason: `could not update the parked branch from ${merging}: ${refusal}`, condition: records ? byHand : `the owner merges ${merging} into ${branch} by hand` };
+    }
+    if (shared && !carryLocal(root, git.remote, git.baseBranch, { why })) {
+      return { reason: `could not bring the records of the local ${git.baseBranch} into the branch: ${refusal}`, condition: byHand };
+    }
+    return null;
+  };
+
+  /**
+   * Check out task/<id>-<slug> for a phase step and make it the active task: continued when it exists, else started
+   * from the base. { ok, message }; a refused merge also gives `condition` (for askOwner) and leaves the branch active.
+   */
+  function openBranch(id, slug) {
+    const branch = `task/${id}-${slug}`;
+    if (readState(root).task === id && currentBranch() === branch) return { ok: true, message: `on ${branch}` };
+    const exists = git1(["rev-parse", "--verify", "-q", `refs/heads/${branch}`]).code === 0;
+    if (exists) {
+      const dirty = git1(["status", "--porcelain", "--", ...DIRTY_PATHSPEC]);
+      if (dirty.code !== 0 || dirty.stdout.trim()) return { ok: false, message: `uncommitted changes; commit or stash them before ${branch} is continued: ${oneLine(dirty.stdout)}` };
+      const sw = git1(["switch", branch]);
+      if (sw.code !== 0) return { ok: false, message: `cannot switch to ${branch}: ${oneLine(sw.stderr)}` };
+      writeState(root, { task: id, phase: "implement", lastTask: null });
+    } else {
+      const s = startTask(root, id, slug, { noPush: localMode });
+      if (!s.ok) return s;
+    }
+    const refused = updateBranch(branch, exists);
+    return refused ? { ok: false, message: refused.reason, condition: refused.condition } : { ok: true, message: `on ${branch}` };
+  }
+
+  /** Park the active task, if there is one, and be on the base. `refused` makes the error when the checkout is not on its branch. */
+  const parkActive = (reason, refused) => {
+    const { task } = readState(root);
+    const parked = task === null ? { ok: true } : parkTask(root, task, { reason });
+    if (!parked.ok) throw refused(parked.message);
+    toBase();
+  };
+
+  /**
+   * Park the open branch, then write Q-NN on the base and commit it there at once, so the question is numbered
+   * from the base (never twice) and survives whatever happens later in the run. `id`, a task or a phase (P2), is skipped.
+   */
+  function askOwner(id, reason, condition) {
+    parkActive("waiting on owner", (m) => new Error(m));
     const q = addQuestion(root, { text: oneLine(reason), blocks: id, condition: oneLine(condition) }, now());
     setNext(root, [...run.skipped.map((x) => x.task), id]);
     commitOnBase(["memory-bank"], `docs: ${q} waiting on owner (task ${id})`);
@@ -560,7 +849,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     }
   }
 
-  async function doTask(id, from = null) {
+  async function doTask(id, from = null, phase = null) {
     const pkg = pkgRel(root, id);
     const wasActive = readState(root).task === id;
     const b = beginTask(root, id, { noPush: localMode });
@@ -569,26 +858,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
       return;
     }
     const branch = `task/${id}-${pkg.slug}`;
-    // A parked branch: bring in what the base gained meanwhile (answers, merged tasks); base wins memory-bank conflicts.
-    const shared = git.remote && !localMode;
-    let refusal = "a conflict outside memory-bank/";
-    let merging = base;
-    const why = (message, ref = base) => {
-      refusal = message;
-      merging = ref;
-    };
-    // The owner's way out of a refused merge of records: the local base then holds both sides.
-    const byHand = `the owner merges ${base} into the local ${git.baseBranch} by hand`;
-    if (!wasActive && /resumed/.test(b.message)) {
-      if (!(shared ? updateResumed(root, git.remote, git.baseBranch, { why }) : mergeMemory(root, base))) {
-        const records = merging === base && !/outside memory-bank/.test(refusal);
-        skipWithQuestion(id, `could not update the parked branch from ${merging}: ${refusal}`, records ? byHand : `the owner merges ${merging} into ${branch} by hand`);
-        return;
-      }
-    }
-    // Records committed on the local base (questions, answers, follow-up packages) reach the remote with this task.
-    if (!wasActive && shared && !carryLocal(root, git.remote, git.baseBranch, { why })) {
-      skipWithQuestion(id, `could not bring the records of the local ${git.baseBranch} into the branch: ${refusal}`, byHand);
+    const refused = wasActive ? null : updateBranch(branch, /resumed/.test(b.message));
+    if (refused) {
+      askOwner(id, refused.reason, refused.condition);
       return;
     }
     const st = readState(root);
@@ -597,7 +869,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     if (from && run.current?.model) impl = { agent: run.current.agent ?? impl.agent, model: run.current.model };
     const models = new Set([impl.model]);
     const cur = (patch) => save({ current: { ...(run.current ?? {}), task: id, ...patch } });
-    cur({ step: from ?? "implement", round: run.current?.round ?? 0, model: impl.model });
+    cur({ step: from ?? "implement", round: run.current?.round ?? 0, model: impl.model, ...(phase ? { phase } : {}) });
     const cRound = () => run.current?.round ?? 0;
 
     /** Turn a builder report into DONE, deciding questions when allowed; null when the task was skipped. */
@@ -620,7 +892,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
           });
           const dec = parseDecision(d.reportText);
           if (dec.kind !== "decided") {
-            skipWithQuestion(id, `${b2.detail} (${dec.what})`, "the owner answers this question");
+            askOwner(id, `${b2.detail} (${dec.what})`, "the owner answers this question");
             return null;
           }
           const dId = usedD(addAutoDecision(root, { task: id, ...dec }, now(), run.lastD));
@@ -643,7 +915,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
           continue;
         }
         const what = b2.status === "unknown" ? "the implementer report was unreadable" : `${b2.status}: ${b2.detail}`;
-        skipWithQuestion(id, what, b2.status === "question" ? "the owner answers this question" : "what is missing is provided");
+        askOwner(id, what, b2.status === "question" ? "the owner answers this question" : "what is missing is provided");
         return null;
       }
       return b2;
@@ -706,7 +978,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     async function fixRound(lines) {
       const round = cRound() + 1;
       if (round > config.escalation.askOwnerAfterFixRounds) {
-        skipWithQuestion(id, `fix rounds exhausted: ${lines[0]}`, `the owner decides how to fix: ${lines[0]}`);
+        askOwner(id, `fix rounds exhausted: ${lines[0]}`, `the owner decides how to fix: ${lines[0]}`);
         return null;
       }
       checkpoint();
@@ -741,7 +1013,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
       let rv = first;
       for (;;) {
         if (rv.timedOut) {
-          skipWithQuestion(id, "the review timed out twice", "the owner checks why the reviewer cannot finish");
+          askOwner(id, "the review timed out twice", "the owner checks why the reviewer cannot finish");
           return null;
         }
         checkpoint();
@@ -788,7 +1060,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
       branch,
       agent: impl.agent,
       models: [...models].join(", "),
-      status: git.autoMerge && git.prFlow && git.remote && !localMode ? "auto-merge pending" : "done",
+      // A whole-project run waits for the merge, and the row reaches the base only with it.
+      status: git.autoMerge && git.prFlow && shared && !opts.all ? "auto-merge pending" : "done",
       where: `Task ${id} (${pkg.title}) done by the run ${run.id}.`,
       skipped: run.skipped.map((s) => s.task),
       questions: run.questions,
@@ -800,7 +1073,21 @@ export async function runEngine(root, opts = {}, deps = {}) {
     if (run.current?.escalate) appendBacklog(root, [`security review suggested by the reviewer: ${run.current.escalate} (task ${id})`]);
     cur({ recorded: true });
     }
-    let f = finishTask(root, id, { title: pkg.title, noPush: localMode });
+    const marker = config.gate.successMarker;
+    const entry = (f) => ({
+      id,
+      title: pkg.title,
+      result: f.pending && !opts.all ? "auto-merge pending" : "merged",
+      rounds: cRound(),
+      fixes: run.current?.fixes ?? [],
+      models: [...models],
+      tokens: taskTokens(root, id).total,
+      howToTry: builder.howToTry,
+      decisions: builder.decisions,
+      gate: f.message.includes(marker) || /gate: already passed/.test(f.message) ? marker : "",
+      tests: row?.tests ?? "",
+    });
+    let f = await finishAndWait(id, pkg.title, branch, entry);
     // A failing gate gets fix rounds until it passes or the fix-round limit sets the task aside with a question.
     while (!f.ok && /next: fix round/.test(f.message)) {
       const gateLines = f.message.split(/\r?\n/).filter((l) => l.trim() && !/^next: fix round/.test(l) && !/^(tokens|memory|gate: already)/.test(l));
@@ -808,40 +1095,84 @@ export async function runEngine(root, opts = {}, deps = {}) {
       if (!again) return;
       const ok = await reviewLoop(again);
       if (!ok) return;
-      f = finishTask(root, id, { title: pkg.title, noPush: localMode });
+      f = await finishAndWait(id, pkg.title, branch, entry);
     }
     if (!f.ok) {
       const last = f.message.split("\n").filter(Boolean).at(-1) ?? "finish refused";
       if (readState(root).task !== id) throw new Fatal(`finish refused after the merge started; fix by hand: ${last}`);
-      skipWithQuestion(id, `finish refused: ${last}`, "the owner resolves what task finish names");
+      askOwner(id, `finish refused: ${last}`, "the owner resolves what task finish names");
       return;
     }
-    const marker = config.gate.successMarker;
-    const result = /auto-merge enabled/.test(f.message) ? "auto-merge pending" : "merged";
-    save({
-      current: null,
-      tasks: [
-        ...run.tasks,
-        {
-          id,
-          title: pkg.title,
-          result,
-          rounds: cRound(),
-          fixes: run.current?.fixes ?? [],
-          models: [...models],
-          tokens: taskTokens(root, id).total,
-          howToTry: builder.howToTry,
-          decisions: builder.decisions,
-          gate: f.message.includes(marker) || /gate: already passed/.test(f.message) ? marker : "",
-          tests: row?.tests ?? "",
-        },
-      ],
+    save({ current: null, tasks: [...run.tasks, entry(f)], pending: f.pending ? [...otherPending(f.pending), f.pending] : run.pending });
+    // Also when gh merged at once: it then has deleted the branch and switched to the base itself.
+    if (f.pending) settleBase();
+  }
+
+  const taskStep = (c) => (["implement", "review", "finish"].includes(c.step) || (c.step === "decide" && c.question) ? c.step : "review");
+
+  // ---------- df run --all ----------
+
+  const needApproval = () => {
+    const approved = approvalStatus(root).state;
+    if (approved !== "valid") throw new Halt(approved === "none" ? STOP.notApproved : STOP.approval);
+  };
+  const nextStep = () => {
+    try {
+      return projectStep(root, { skipped: run.skipped.map((s) => s.task) });
+    } catch (e) {
+      throw new Halt(`${STOP.roadmap}: ${oneLine(e.message, 500)}`);
+    }
+  };
+  /** A plan or review step; it may end the run with { stop: reason }. */
+  const phaseStep = async (call) => {
+    const r = await call;
+    if (r?.stop) throw new Halt(r.stop);
+    save({ current: null });
+  };
+
+  const parkLeft = () => parkActive("whole-project run", (m) => new Halt(`task ${readState(root).task} is active and cannot be parked: ${oneLine(m)}`));
+
+  async function runProject() {
+    needApproval();
+    const steps = (deps.projectSteps ?? projectSteps)({
+      root, config, getRun: () => run, save, session, checkpoint, openBranch, finishAndWait, askOwner, note, now, git1, base, localMode,
     });
+    if (carry) await doTask(carry.task, taskStep(carry));
+    else if (open?.kind === "merge") {
+      parkLeft();
+      const merged = await waitForPr({ id: open.task, branch: open.branch, head: open.head }, { again: true });
+      save({ current: null, tasks: merged && open.entry ? [...run.tasks, open.entry] : run.tasks });
+    } else if (open && state.task === open.task) {
+      await phaseStep(open.kind === "review" ? steps.reviewPhase(open.phase, open.task, open) : steps.planPhase(open.phase, open));
+    } else save({ current: null });
+    for (;;) {
+      // Still active: the engine died before it noted the step, or the owner worked on it. The branch is continued later.
+      parkLeft();
+      needApproval();
+      checkpoint();
+      for (const pr of run.pending) {
+        await waitForPr(pr, { again: true });
+        save({ current: null, pending: otherPending(pr) });
+      }
+      await processFollowUps();
+      const n = nextStep();
+      if (n.kind === "done") throw new Halt(STOP.projectDone);
+      if (n.kind === "none") {
+        const unknown = n.unknownDeps?.length ? unknownDepsText(n.unknownDeps) : "";
+        if (n.waiting.length) throw new Halt(`${STOP.waitingOwner}: ${n.waiting.join(", ")}${unknown && `; ${unknown}`}`);
+        throw new Halt(`${STOP.nothing}${unknown && `: ${unknown}`}`);
+      }
+      if (n.kind === "task") await doTask(n.id, null, n.phase);
+      else if (n.kind === "waiting-merge") await waitForMerge(() => settleRows(n.ids));
+      else await phaseStep(n.kind === "review" ? steps.reviewPhase(n.phase, n.id, null) : steps.planPhase(n.phase, null));
+    }
   }
 
   let reason;
   try {
     diskCheck();
+    if (open && !opts.all && !opts.packageOnly) throw new Halt(STOP.openStep);
+    leaveTaskBranch();
     if (opts.packageOnly) {
       checkpoint();
       await processFollowUps();
@@ -851,26 +1182,21 @@ export async function runEngine(root, opts = {}, deps = {}) {
     // A gate that cannot fail proves nothing: stop before a session spends tokens on it.
     const noGate = gateNotConfigured(root, config);
     if (noGate) throw new Halt(`${STOP.gate}: ${noGate}`);
+    if (opts.all) await runProject();
     if (carry) {
-      const step = ["implement", "review", "finish"].includes(carry.step) || (carry.step === "decide" && carry.question) ? carry.step : "review";
       const before = run.tasks.length;
-      await doTask(carry.task, step);
+      await doTask(carry.task, taskStep(carry));
       if (opts.once && run.tasks.length > before) throw new Halt(STOP.onceDone);
     }
     for (;;) {
       checkpoint();
       await processFollowUps();
       const n = nextTask(root, { skipped: run.skipped.map((s) => s.task) });
+      if (n.kind !== "task" && onBase() && settlePending()) continue;
       if (n.kind === "plan" || n.kind === "phase-review") throw new Halt(STOP.phaseDone);
       if (n.kind === "waiting-merge") {
-        const merged = n.ids.filter((tid) => {
-          const p = findPackage(root, tid);
-          return !p.error && prMerged(`task/${tid}-${p.slug}`);
-        });
-        if (!merged.length || !onBase()) throw new Halt(STOP.waitingMerge);
-        if (git.remote && !localMode) git1(["pull", "--ff-only", git.remote, git.baseBranch]);
-        markDone(root, merged);
-        commitOnBase(["memory-bank"], `docs: ${merged.join(", ")} merged`);
+        const waiting = run.pending.map((pr) => pr.id);
+        if (!onBase() || !settleRows(n.ids.filter((x) => !waiting.includes(x)))) throw new Halt(STOP.waitingMerge);
         continue;
       }
       if (n.kind === "none") throw new Halt(n.unknownDeps?.length ? `${STOP.nothing}: ${unknownDepsText(n.unknownDeps)}` : STOP.nothing);
@@ -993,7 +1319,7 @@ export async function superviseRun(root, deps = {}) {
 // ---------- CLI ----------
 
 const USAGE =
-  "usage: darkforge run [--once] [--budget <tokens>] [--allow-push] [--no-restart]\n       darkforge run --package-only\n       darkforge run stop [--now]\n       darkforge run status\n";
+  "usage: darkforge run [--all | --once] [--budget <tokens>] [--allow-push] [--no-restart]\n       darkforge run --package-only\n       darkforge run stop [--now]\n       darkforge run status\n";
 
 export async function runCommand(args, ctx) {
   const root = findProjectRoot(ctx.cwd);
@@ -1023,6 +1349,7 @@ export async function runCommand(args, ctx) {
   let supervised = true;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--once") o.once = true;
+    else if (args[i] === "--all") o.all = true;
     else if (args[i] === "--allow-push") o.allowPush = true;
     else if (args[i] === "--package-only") o.packageOnly = true;
     else if (args[i] === "--no-restart") supervised = false;
@@ -1031,6 +1358,10 @@ export async function runCommand(args, ctx) {
       ctx.stderr(USAGE);
       return 1;
     }
+  }
+  if (o.all && (o.once || o.packageOnly)) {
+    ctx.stderr(USAGE);
+    return 1;
   }
   return supervised ? supervisedRun(root, args, ctx) : engineRun(root, o, ctx);
 }

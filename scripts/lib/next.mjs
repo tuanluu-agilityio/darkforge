@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { phasePlans, tableRows } from "./dashboard.mjs";
+import { run as exec } from "./exec.mjs";
 import { blockingQuestions } from "./flow.mjs";
 
 const read = (file) => {
@@ -18,6 +19,19 @@ export function runSkipped(root) {
     const run = JSON.parse(read(path.join(root, ".darkforge", "run.json")) ?? "null");
     if (!run || !["running", "stopping"].includes(run.status) || !Array.isArray(run.skipped)) return [];
     return run.skipped.map((s) => (typeof s === "string" ? s : s?.task)).filter((s) => typeof s === "string");
+  } catch {
+    return [];
+  }
+}
+
+/** A PR { branch, head } is waited for while its local branch is as it was pushed: deleting or changing the branch gives it up. */
+export const prOpen = (root, { branch, head }) => exec("git", ["rev-parse", "--verify", "-q", `refs/heads/${branch}`], { cwd: root }).stdout.trim() === head;
+
+/** Ids of tasks whose PR a run left to auto-merge (run.json `pending`): their rows reach the base only with the merge. */
+function runPending(root) {
+  try {
+    const list = JSON.parse(read(path.join(root, ".darkforge", "run.json")) ?? "null")?.pending;
+    return Array.isArray(list) ? list.filter((pr) => prOpen(root, pr)).map((pr) => pr.id) : [];
   } catch {
     return [];
   }
@@ -129,13 +143,14 @@ export function falseReview(root, id, plans = phasePlans(root), progress = progr
 
 /**
  * The next runnable task of one phase plan. In table order: not done, not skipped, dependencies all done
- * ("auto-merge pending" is not done), and no "Waiting on owner" row naming it.
+ * ("auto-merge pending" is not done), and no "Waiting on owner" row naming it. `pending`: ids that count as pending
+ * without a row.
  * { kind: "task", id } | { kind: "all-done" } | { kind: "waiting-merge", ids } | { kind: "none" }
  */
-export function phaseTask(root, plan, { skipped = [] } = {}) {
+export function phaseTask(root, plan, { skipped = [], pending = [] } = {}) {
   const progress = progressRows(root);
   const isDone = (id) => progress.get(id)?.status === "done";
-  const isPending = (id) => !!progress.get(id)?.status.includes("pending");
+  const isPending = (id) => pending.includes(id) || !!progress.get(id)?.status.includes("pending");
   const open = plan.tasks.filter((t) => !isDone(t.id));
   if (!open.length) return { kind: "all-done" };
   for (const t of open) {
@@ -161,7 +176,7 @@ export function nextTask(root, { skipped } = {}) {
   const phase = phasePlans(root).find((p) => isDone(`P${p.n}`) && !reviewed(p.n));
   if (!phase || !phase.tasks.length) return { kind: "plan" };
 
-  const next = phaseTask(root, phase, { skipped: skip });
+  const next = phaseTask(root, phase, { skipped: skip, pending: runPending(root) });
   if (next.kind === "all-done") return { kind: "phase-review", phase: phase.n };
   if (next.kind !== "none") return next;
   const none = { kind: "none", skipped: phase.tasks.filter((t) => !isDone(t.id) && skip.includes(t.id)).map((t) => t.id) };

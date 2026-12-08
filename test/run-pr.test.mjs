@@ -410,3 +410,18 @@ test("a question answered in the remote's archive clashes with another one under
   commit(root, "docs: Q-01");
   refuses(root, () => syncMessage(root), /Q-01/);
 });
+
+test("a follow-up task added to a phase after its review can be finished; a review over open tasks cannot", (t) => {
+  const { root } = hub(t, { tasks: ["001", "005"] });
+  append(root, "memory-bank/progress.md", row("001") + row("P1R"));
+  commit(root, "docs: phase 1 reviewed, 005 added later");
+  assert.ok(beginTask(root, "005").ok);
+  recordTaskDone(root, { id: "005", branch: "task/005-t005", agent: "builder", models: "sonnet", status: "done", where: "Task 005 done." });
+  const f = finishTask(root, "005", { title: "T005" });
+  assert.ok(f.ok, f.message);
+  // The same records while the review itself is being recorded.
+  const other = hub(t, { tasks: ["001", "005"] }).root;
+  append(other, "memory-bank/progress.md", row("001") + row("P1R"));
+  fs.writeFileSync(path.join(other, ".darkforge", "state.json"), JSON.stringify({ task: "P1R", phase: null }));
+  assert.match(lintMemory(other).problems.join("\n"), /open tasks \(005\) but review P1R is recorded as done/);
+});

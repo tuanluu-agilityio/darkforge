@@ -8,6 +8,7 @@ import { projectStep } from "../scripts/lib/projectnext.mjs";
 
 const phase = (n, depends, blockedBy = "none") =>
   `## Phase ${n}: Name ${n}\n\nGoal: g\nScope: R${n}\nDepends: ${depends}\nBlocked by: ${blockedBy}\nEstimate: 1000\n\nAcceptance:\n- check ${n}\n`;
+const SPEC = `# Spec\n\n## Requirements\n\n| ID | Requirement | Auto checks | Manual checks |\n|---|---|---|---|\n${[1, 2, 3].map((n) => `| R${n} | r | check ${n} | - |\n`).join("")}`;
 const ROADMAP = [phase(1, "none"), phase(2, "1"), phase(3, "none")];
 const PLANS = { 1: ["001 none", "002 001"], 2: ["003 001"], 3: ["004 none"] };
 const PROGRESS = "| Task | Branch | Agent | Model | Status | Tokens |\n|---|---|---|---|---|---|\n";
@@ -22,7 +23,7 @@ function project(t, { rows = {}, plans = PLANS, roadmap = ROADMAP, questions = [
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
     fs.writeFileSync(path.join(root, rel), text);
   };
-  put("docs/spec.md", "# Spec\n");
+  put("docs/spec.md", SPEC);
   put("docs/roadmap.md", `# Roadmap: pn\n\n${roadmap.join("\n")}`);
   for (const [n, tasks] of Object.entries(plans)) {
     const table = tasks.map((x) => x.split(" ")).map(([id, deps]) => `| ${id} | T | ${deps} | low |\n`).join("");
@@ -35,6 +36,7 @@ function project(t, { rows = {}, plans = PLANS, roadmap = ROADMAP, questions = [
   return root;
 }
 const step = (t, o, opts) => projectStep(project(t, o), opts);
+const ALL = { P1: "done", "001": "done", "002": "done", P2: "done", "003": "done", P3: "done", "004": "done", P1R: "done", P2R: "done", P3R: "done" };
 const BUILT1 = { P1: "done", "001": "done", "002": "done" };
 
 test("nothing planned: plan the first phase", (t) => {
@@ -61,7 +63,7 @@ test("after a failed review: the fix task, then the next review number", (t) => 
 test("order is the file's, not the number's; Depends must be reviewed", (t) => {
   const roadmap = [phase(2, "1"), phase(3, "none"), phase(1, "none")];
   assert.deepEqual(step(t, { roadmap }), { kind: "plan", phase: 3 });
-  assert.deepEqual(step(t, { roadmap, rows: { P1R2: "done" } }), { kind: "plan", phase: 2 });
+  assert.deepEqual(step(t, { roadmap, rows: { ...BUILT1, P1R2: "done", P3R: "done", "004": "done" } }), { kind: "plan", phase: 2 });
 });
 
 test("a phase whose open tasks are blocked or set aside gives way to an independent one", (t) => {
@@ -91,11 +93,11 @@ test("waiting-merge only when nothing else can run; a pending plan or review is 
   const rows = { P1: "done", "001": "auto-merge pending" };
   assert.deepEqual(step(t, { rows }), { kind: "plan", phase: 3 });
   assert.deepEqual(step(t, { rows: { ...rows, P3: "auto-merge pending" } }), { kind: "waiting-merge", ids: ["001", "P3"] });
-  assert.deepEqual(step(t, { rows: { ...BUILT1, P1R: "auto-merge pending", P3R: "done" } }), { kind: "waiting-merge", ids: ["P1R"] });
+  assert.deepEqual(step(t, { rows: { ...BUILT1, P1R: "auto-merge pending", "004": "done", P3R: "done" } }), { kind: "waiting-merge", ids: ["P1R"] });
 });
 
 test("all phases reviewed gives done; a roadmap without phases is an error, not done", (t) => {
-  assert.deepEqual(step(t, { rows: { P1R: "changes required", P1R2: "done", P2R: "done", P3R: "done" } }), { kind: "done" });
+  assert.deepEqual(step(t, { rows: { ...ALL, P1R: "changes required", P1R2: "done" } }), { kind: "done" });
   assert.throws(() => step(t, { roadmap: [] }), /docs\/roadmap\.md/);
 });
 
@@ -105,4 +107,48 @@ test("a task depending on an archived task is picked", (t) => {
   // A copy that came back from before its PR merged.
   const stale = { ...rows, "001": "auto-merge pending" };
   assert.deepEqual(step(t, { rows: stale, archive: { 1: { "001": "done", "002": "done" } } }), { kind: "task", phase: 2, id: "003" });
+});
+
+test("a roadmap that cannot be read in full is an error, never a step or done", (t) => {
+  const p2 = (depends) => [phase(2, "1").replace("Depends: 1\n", depends), phase(1, "none"), phase(3, "none")];
+  for (const depends of ["Depends: 1 and 3\n", "Depends: 1 (core)\n", "Depends: 1\nDepends: none\n", ""]) {
+    assert.throws(() => step(t, { roadmap: p2(depends) }), /docs\/roadmap\.md: phase 2 /, depends);
+  }
+  const roadmap = [phase(1, "none"), phase(2, "1").replace("## Phase 2: ", "## Phase 2 - "), phase(3, "none")];
+  assert.throws(() => step(t, { roadmap, rows: ALL }), /requirement R2 is in no phase/);
+});
+
+test("a question or a skip on a plan or review id blocks the phase", (t) => {
+  for (const id of ["P1", "P1R", "P1R2"]) {
+    assert.deepEqual(step(t, { rows: BUILT1, questions: [`| Q-01 | Go on? | ${id} |`] }), { kind: "plan", phase: 3 }, id);
+    assert.deepEqual(step(t, { rows: BUILT1 }, { skipped: [id] }), { kind: "plan", phase: 3 }, id);
+  }
+  assert.deepEqual(step(t, { rows: BUILT1 }, { skipped: ["P10R", "P10"] }), { kind: "review", phase: 1, id: "P1R" });
+});
+
+test("a follow-up task of a reviewed phase is offered in file order; the phase stays reviewed", (t) => {
+  const plans = { ...PLANS, 1: [...PLANS[1], "005 001"] };
+  const archive = { 1: { "001": "done", "002": "done" } };
+  const rows = { P1: "done", P1R: "done" };
+  assert.deepEqual(step(t, { plans, rows, archive }), { kind: "task", phase: 1, id: "005" });
+  // Set aside: phase 2, which depends on phase 1, goes on.
+  assert.deepEqual(step(t, { plans, rows, archive }, { skipped: ["005"] }), { kind: "plan", phase: 2 });
+  assert.deepEqual(step(t, { plans, rows: { ...rows, "005": "done" }, archive }), { kind: "plan", phase: 2 });
+});
+
+test("done needs every task of the reviewed phases", (t) => {
+  const plans = { ...PLANS, 1: [...PLANS[1], "005 001"] };
+  assert.deepEqual(step(t, { plans, rows: ALL }), { kind: "task", phase: 1, id: "005" });
+  assert.deepEqual(step(t, { plans, rows: ALL, questions: ["| Q-01 | Key? | 005 |"] }), { kind: "none", waiting: ["Q-01"] });
+  assert.deepEqual(step(t, { plans, rows: { ...ALL, "005": "auto-merge pending" } }), { kind: "waiting-merge", ids: ["005"] });
+  assert.deepEqual(step(t, { plans, rows: { ...ALL, "005": "done" } }), { kind: "done" });
+  // A phase built before the project is not in the roadmap: its open rows are left alone.
+  assert.deepEqual(step(t, { plans: { ...PLANS, 9: ["900 none"] }, rows: { ...ALL, P9: "done", P9R: "done" } }), { kind: "done" });
+});
+
+test("none names the dependencies that are not task ids", (t) => {
+  const plans = { ...PLANS, 1: ["001 S1"] };
+  assert.deepEqual(step(t, { plans, rows: { ...ALL, "001": "-", P1R: "changes required" } }), {
+    kind: "none", waiting: [], unknownDeps: [{ task: "001", deps: ["S1"], file: "docs/plans/phase-1-x.md" }],
+  });
 });

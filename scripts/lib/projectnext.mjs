@@ -2,8 +2,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { phasePlans, section } from "./dashboard.mjs";
-import { phaseTask, progressRows } from "./next.mjs";
-import { ROADMAP_PATH, readProject } from "./project.mjs";
+import { phaseTask, progressRows, unknownDeps } from "./next.mjs";
+import { ROADMAP_PATH, lintProject, readProject } from "./project.mjs";
 import { openQuestions } from "./runmemory.mjs";
 
 /** Every Q-NN under "## Waiting on owner", table rows and free-form lines (one id per line: the line's question). */
@@ -13,17 +13,22 @@ function waitingIds(root) {
 }
 
 /**
- * The first phase in roadmap order that can do something gives the step. Left out: a reviewed phase (a P<N>R* row is
- * done), one with a Depends not reviewed, and one that an open question blocks (its "Blocked by", or P<N> in the
- * question's Blocks column). A phase whose open tasks are all set aside or blocked gives way to the next one.
- * A merge is waited for only when nothing else can run.
+ * The first phase in roadmap order that can do something gives the step. Left out: a phase with a Depends not reviewed
+ * (a P<N>R* row is done), and one that an open question blocks (its "Blocked by", or P<N> or P<N>R* in the question's
+ * Blocks column) or whose P<N> or P<N>R* is in `skipped`. A phase whose open tasks are all set aside or blocked gives
+ * way to the next one. A reviewed phase only offers tasks added after its review (the owner rejected an automatic
+ * decision); it stays reviewed. A merge is waited for only when nothing else can run.
  * { kind: "plan", phase } | { kind: "task", phase, id } | { kind: "review", phase, id } | { kind: "waiting-merge", ids }
- * | { kind: "none", waiting: open question ids } | { kind: "done" }
+ * | { kind: "none", waiting: open question ids, unknownDeps? (as in nextTask) } | { kind: "done" }
+ * Throws when the roadmap is missing or does not pass lintProject: a phase or Depends read wrongly would be built too
+ * early or never.
  */
 export function projectStep(root, { skipped = [] } = {}) {
   const roadmap = readProject(root)?.roadmap ?? [];
-  // Without this an unreadable roadmap would read as "every phase is reviewed".
   if (!roadmap.length) throw new Error(`${ROADMAP_PATH} has no phase, or docs/spec.md is missing`);
+  const [problem] = lintProject(root);
+  if (problem) throw new Error(problem);
+
   const progress = progressRows(root);
   const plans = phasePlans(root);
   const status = (id) => progress.get(id)?.status ?? "";
@@ -37,29 +42,43 @@ export function projectStep(root, { skipped = [] } = {}) {
 
   const waiting = waitingIds(root);
   // The last cell only: a "|" inside the question's text must not make the text part of Blocks.
-  const blocked = new Set(openQuestions(root).flatMap((q) => q.blocks.split("|").at(-1).toUpperCase().split(/[^A-Z0-9]+/)));
-  const open = roadmap.filter((p) => !reviewed(p.n));
-  if (!open.length) return { kind: "done" };
+  const named = [...skipped, ...openQuestions(root).flatMap((q) => q.blocks.split("|").at(-1).split(/[^A-Za-z0-9]+/))];
+  const blocked = ({ n, blockedBy }) =>
+    named.some((id) => new RegExp(`^P${n}(R\\d*)?$`, "i").test(id)) || (blockedBy.join(" ").match(/\bQ-\d+\b/g) ?? []).some((q) => waiting.includes(q));
 
   const merging = [];
-  for (const { n, depends, blockedBy } of open) {
-    if (!depends.every(reviewed) || blocked.has(`P${n}`)) continue;
-    if ((blockedBy.join(" ").match(/\bQ-\d+\b/g) ?? []).some((q) => waiting.includes(q))) continue;
-    // A plan or review whose PR has not merged yet is not started a second time.
-    const pending = [{ id: `P${n}`, status: status(`P${n}`) }, ...reviews(n)].filter((r) => r.status.includes("pending"));
-    if (pending.length) {
-      merging.push(...pending.map((r) => r.id));
+  const stuck = []; // plan files whose open tasks cannot run
+  let finished = 0;
+  for (const p of roadmap) {
+    const { n } = p;
+    const isReviewed = reviewed(n);
+    const plan = plans.find((x) => x.n === n);
+    const next = plan?.tasks.length ? phaseTask(root, plan, { skipped }) : null;
+    if (isReviewed && (!next || next.kind === "all-done")) {
+      finished++;
       continue;
     }
-    const plan = plans.find((p) => p.n === n);
-    if (status(`P${n}`) !== "done" || !plan?.tasks.length) return { kind: "plan", phase: n };
-    const next = phaseTask(root, plan, { skipped });
+    if (blocked(p)) continue;
+    if (!isReviewed) {
+      if (!p.depends.every(reviewed)) continue;
+      // A plan or review whose PR has not merged yet is not started a second time.
+      const pending = [{ id: `P${n}`, status: status(`P${n}`) }, ...reviews(n)].filter((r) => r.status.includes("pending"));
+      if (pending.length) {
+        merging.push(...pending.map((r) => r.id));
+        continue;
+      }
+      if (status(`P${n}`) !== "done" || !next) return { kind: "plan", phase: n };
+    }
     if (next.kind === "task") return { kind: "task", phase: n, id: next.id };
     if (next.kind === "all-done") {
       const last = Math.max(0, ...reviews(n).map((r) => r.k));
       return { kind: "review", phase: n, id: `P${n}R${last ? last + 1 : ""}` };
     }
     if (next.kind === "waiting-merge") merging.push(...next.ids);
+    else stuck.push(plan.file);
   }
-  return merging.length ? { kind: "waiting-merge", ids: merging } : { kind: "none", waiting };
+  if (finished === roadmap.length) return { kind: "done" };
+  if (merging.length) return { kind: "waiting-merge", ids: merging };
+  const unknown = unknownDeps(root, plans, progress).filter((u) => stuck.includes(u.file));
+  return { kind: "none", waiting, ...(unknown.length ? { unknownDeps: unknown } : {}) };
 }

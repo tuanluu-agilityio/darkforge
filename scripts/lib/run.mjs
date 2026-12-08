@@ -6,12 +6,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { carryLocal, mergeMemory, syncBase, updateResumed } from "./basesync.mjs";
+import { carryLocal, mergeMemory, updateResumed } from "./basesync.mjs";
 import { findProjectRoot, loadConfig } from "./config.mjs";
 import { killPid, run as exec } from "./exec.mjs";
 import { beginTask, findPackage, finishTask, taskTokens } from "./flow.mjs";
 import { raiseTier } from "./models.mjs";
-import { landPr, parkTask, startTask } from "./task.mjs";
+import { parkTask, startTask } from "./task.mjs";
+import { prLanding } from "./prland.mjs";
+import { oneLine, sessionLimits } from "./sessionlimits.mjs";
 import { readRecords } from "./ledger.mjs";
 import { nextTask, progressRows, prOpen, unknownDepsText } from "./next.mjs";
 import { approvalStatus } from "./project.mjs";
@@ -19,7 +21,7 @@ import { projectStep } from "./projectnext.mjs";
 import { projectSteps } from "./projectrun.mjs";
 import { parseBuilderReport, parseDecision, parseReviewReport } from "./report.mjs";
 import {
-  addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, ensureQuestions, openQuestions, markDone, recordTaskDone, setDecisionVerdict, setNext,
+  addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, ensureQuestions, openQuestions, recordTaskDone, setDecisionVerdict, setNext,
 } from "./runmemory.mjs";
 import { pruneRuns, runSession as realRunSession } from "./session.mjs";
 import { readState, writeState } from "./state.mjs";
@@ -28,7 +30,7 @@ import { sweepTemp } from "./atomic.mjs";
 import { HEARTBEAT_MS, pidAlive, readRun, restartPending, runLock, runView, writeRun } from "./runfile.mjs";
 
 export { HEARTBEAT_MS, pidAlive, readRun, runLock, runView, writeRun };
-import { phasePlans, tableRows } from "./dashboard.mjs";
+import { phasePlans } from "./dashboard.mjs";
 
 const dfDir = (root) => path.join(root, ".darkforge");
 const DARKFORGE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "darkforge.mjs");
@@ -238,9 +240,6 @@ const pkgRel = (root, id) => {
   if (p.error) throw new Error(p.error);
   return { rel: path.relative(root, p.file).split(path.sep).join("/"), slug: p.slug, title: (fs.readFileSync(p.file, "utf8").match(/^# (?:Task \S+:\s*)?(.+)$/m)?.[1] ?? id).trim() };
 };
-
-/** A path as git prints it is one of `allow`, or below one that ends in "/". Case counts on every platform. */
-export const allowedPath = (p, allow) => path.posix.normalize(p) === p && allow.some((a) => (a.endsWith("/") ? p.startsWith(a) : p === a));
 
 class Halt extends Error {
   constructor(reason) {
@@ -471,146 +470,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     if (budget > 0 && run.spent >= budget) throw new Halt(STOP.budget);
   };
 
-  /** Changed paths in the working tree (darkforge's own files excluded): path -> porcelain status. */
-  const treeState = (...flags) => {
-    // --no-renames: a rename shows as both of its paths.
-    const st = git1(["status", "--porcelain", "-z", "--no-renames", ...flags, "--", ...DIRTY_PATHSPEC]);
-    if (st.code !== 0) return null;
-    return new Map(st.stdout.split("\0").filter((e) => e.length >= 4).map((e) => [e.slice(3), e.slice(0, 2)]));
-  };
-
-  /** Copy these changed paths ([path, status]) to `keptIn`, then undo them. One that cannot be copied stays: a dirty tree loses nothing. */
-  const undoPaths = (paths, keptIn) => {
-    const isThere = (file) => {
-      try {
-        return !!fs.lstatSync(file);
-      } catch {
-        return false;
-      }
-    };
-    const copied = paths.filter(([p]) => {
-      const from = path.join(root, p);
-      const to = path.join(root, keptIn, p);
-      if (!isThere(from)) return true;
-      try {
-        fs.mkdirSync(path.dirname(to), { recursive: true });
-        fs.cpSync(from, to, { recursive: true });
-        return true;
-      } catch {
-        return false;
-      }
-    });
-    // New files first: one may stand where a tracked file or its directory has to come back.
-    for (const [p] of copied.filter(([, xy]) => xy === "??")) {
-      try {
-        fs.rmSync(path.join(root, p), { recursive: true, force: true, maxRetries: 3 });
-      } catch {
-        // held open by another process: it stays
-      }
-    }
-    for (const [p] of copied.filter(([, xy]) => xy !== "??")) {
-      if (git1(["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--", p]).code !== 0) git1(["--literal-pathspecs", "rm", "-q", "-f", "--", p]);
-    }
-  };
-
-  /**
-   * A read-only session (review, decide) must leave the tree as it found it, yet a reviewer once wrote its gate
-   * log into the repository and the approved task was set aside on the dirty tree. Undo only what this session
-   * changed: new untracked paths leave the tree, tracked files it changed are restored; anything dirty before stays.
-   * Nothing is deleted: the owner may have made one of these files in an editor while the session ran, so they are
-   * moved (tracked files: copied first) to .darkforge/runs/<run id>/stray/, which lives as long as the run's log.
-   */
-  const undoReadOnly = (before, o) => {
-    const after = before && treeState();
-    if (!after) return;
-    const paths = [...after].filter(([p]) => !before.has(p));
-    if (!paths.length) return;
-    const keptIn = `.darkforge/runs/${run.id}/stray/${o.step}-${o.task ?? "run"}-${run.cleaned.length + 1}`;
-    undoPaths(paths, keptIn);
-    const names = paths.map(([p]) => p).sort();
-    warn(`darkforge run: the ${o.step} session of task ${o.task ?? "-"} left ${names.join(", ")} in the working tree; moved to ${keptIn}\n`);
-    save({ cleaned: [...run.cleaned, { task: o.task ?? null, step: o.step, paths: names, keptIn }] });
-  };
-
-  const isAncestor = (a, b) => git1(["merge-base", "--is-ancestor", a, b]).code === 0;
-  /** Local branches: ref -> { sha, worktree (the one it is checked out in, or "") }. */
-  const branchTips = () => {
-    const lines = git1(["for-each-ref", "--format=%(refname) %(objectname) %(worktreepath)", "refs/heads"]).stdout.split(/\r?\n/).filter(Boolean);
-    return new Map(lines.map((l) => l.split(" ")).map(([ref, sha, ...worktree]) => [ref, { sha, worktree: worktree.join(" ") }]));
-  };
-  /** Every commit this checkout's HEAD was on, newest first; other worktrees have their own list. */
-  const headLog = () => git1(["log", "-g", "--format=%H", "HEAD"]).stdout.split(/\r?\n/).filter(Boolean);
-
-  /** What a session with allowed paths starts from. */
-  const checkoutState = () => {
-    const s = { tree: treeState("-uall"), branch: currentBranch(), head: git1(["rev-parse", "HEAD"]).stdout.trim(), tips: branchTips(), visited: headLog().length };
-    if (!s.tree || !s.branch || !s.head) throw new Error("cannot read the state of the checkout before a session with allowed paths");
-    return s;
-  };
-
-  /**
-   * After a session with o.allow: back to the branch and commit it started on (`b`), its commits taken off the
-   * branches that were there before, and every path it changed outside `allow` undone as for a read-only session.
-   * Files in `allow` stay as uncommitted changes, unless it ended on another branch that existed before: what differs
-   * there is not its work. The owner may have made one of the commits, so each is kept under refs/darkforge/stray/.
-   */
-  const undoOutside = (b, o) => {
-    const name = `${o.step}-${o.task ?? "run"}-${run.cleaned.length + 1}`;
-    const keptIn = `.darkforge/runs/${run.id}/stray/${name}`;
-    const must = (args) => {
-      const r = git1(args);
-      if (r.code === 0) return;
-      throw new Fatal(
-        `could not undo what the ${o.step} session of ${o.task ?? "the run"} did outside its allowed paths (git ${args[0]}: ${oneLine(r.stderr)}); ` +
-          `put the checkout right by hand: it started on ${b.branch} at ${b.head}`,
-      );
-    };
-    const commits = new Map(); // sha -> ref
-    const keep = (sha, since) => {
-      if (!sha || commits.has(sha) || isAncestor(sha, since)) return;
-      commits.set(sha, `refs/darkforge/stray/${run.id}/${name}-${commits.size + 1}`);
-      must(["update-ref", commits.get(sha), sha]);
-    };
-    const start = `refs/heads/${b.branch}`;
-    const endedOn = currentBranch();
-    const tips = branchTips();
-    const log = headLog();
-    const visited = new Set(log.slice(0, Math.max(0, log.length - b.visited)));
-    const ownTree = endedOn === b.branch || (!b.tips.has(`refs/heads/${endedOn}`) && isAncestor(b.head, "HEAD"));
-    keep(tips.get(start)?.sha, b.head);
-    if (!endedOn) keep(git1(["rev-parse", "HEAD"]).stdout.trim(), b.head);
-
-    // The files are not touched here; the reset also ends an unfinished merge.
-    must(["update-ref", start, b.head]);
-    must(["symbolic-ref", "HEAD", start]);
-    must(["reset", "-q", "--mixed", b.head]);
-    if (endedOn !== b.branch) git1(["rebase", "--quit"]);
-    for (const [ref, { sha }] of b.tips) {
-      const tip = tips.get(ref);
-      if (ref === start || !tip || tip.sha === sha) continue;
-      // Only commits made in this checkout: the owner may work on other branches in another worktree meanwhile.
-      if (!visited.has(tip.sha) || (tip.worktree && ref !== `refs/heads/${endedOn}`)) continue;
-      keep(tip.sha, sha);
-      must(["update-ref", ref, sha, tip.sha]);
-    }
-
-    const undone = new Set();
-    // Again after each pass: a .gitignore the session changed may have hidden files.
-    for (let pass = 0; pass < 5; pass++) {
-      const after = treeState("-uall");
-      if (!after) throw new Fatal(`git status failed after the ${o.step} session of ${o.task ?? "the run"}: what it changed outside its allowed paths is not undone`);
-      const paths = [...after].filter(([p]) => !b.tree.has(p) && !undone.has(p) && !(ownTree && allowedPath(p, o.allow)));
-      if (!paths.length) break;
-      undoPaths(paths, keptIn);
-      for (const [p] of paths) undone.add(p);
-    }
-    if (!undone.size && !commits.size) return;
-    const paths = [...undone].sort();
-    const refs = [...commits.values()];
-    const what = [...(paths.length ? [`${paths.join(", ")} moved to ${keptIn}`] : []), ...(refs.length ? [`commits kept as ${refs.join(", ")}`] : [])];
-    warn(`darkforge run: the ${o.step} session of ${o.task ?? "the run"} went outside its allowed paths; undone: ${what.join("; ")}\n`);
-    save({ cleaned: [...run.cleaned, { task: o.task ?? null, step: o.step, paths, keptIn, commits: refs }] });
-  };
+  const { treeState, undoReadOnly, checkoutState, undoOutside } = sessionLimits({ root, git1, currentBranch, getRun: () => run, save, warn, Fatal });
 
   /** One claude session. o.readOnly: it may change nothing; o.allow: only these paths (a prefix ends in "/"), and no commit. */
   const session = async (o) => {
@@ -630,87 +490,12 @@ export async function runEngine(root, opts = {}, deps = {}) {
     return r;
   };
 
-  const oneLine = (s, n = 200) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
-
   // ---------- the base branch, and PRs that merge later ----------
 
   const shared = !!git.remote && !localMode;
-  const lastLine = (s) => oneLine(String(s).split("\n").filter((l) => l.trim()).at(-1), 500);
-
-  const toBase = () => {
-    if (currentBranch() === git.baseBranch) return;
-    const r = git1(["switch", git.baseBranch]);
-    if (r.code !== 0) throw new Halt(`${STOP.base}: cannot switch to ${git.baseBranch}: ${oneLine(r.stderr, 500)}`);
-  };
-  const updateBase = () => {
-    toBase();
-    const r = shared ? syncBase(root, git.remote, git.baseBranch) : { ok: true };
-    if (!r.ok) throw new Halt(`${STOP.base}: ${lastLine(r.message)}`);
-  };
-  /** landPr, with its failure as a stop. True when the PR has merged; a row written as pending is then done. */
-  const land = (pr) => {
-    const r = landPr(root, pr);
-    if (r && !r.ok) throw new Halt(`${STOP.base}: ${lastLine(r.message)}`);
-    if (r && progressRows(root).get(pr.id)?.status.includes("pending")) {
-      markDone(root, [pr.id]);
-      commitOnBase(["memory-bank"], `docs: ${pr.id} merged`);
-    }
-    return !!r;
-  };
-  const otherPending = (pr) => run.pending.filter((x) => x.branch !== pr.branch);
-
-  /** Settle the PRs left to auto-merge that have merged; forget one the owner gave up. True when one had merged. */
-  const settlePending = () => {
-    let any = false;
-    for (const pr of run.pending) {
-      const merged = land(pr);
-      any ||= merged;
-      if (merged || !prOpen(root, pr)) save({ pending: otherPending(pr) });
-    }
-    return any;
-  };
-
-  /** Be on the base, with every PR that has merged. */
-  const settleBase = () => {
-    toBase();
-    settlePending();
-    updateBase();
-  };
-
-  /**
-   * With no task active, leave the task branch that mergeTask keeps checked out after it enabled auto-merge: what is
-   * recorded between tasks belongs on the base. The base lacks that task's row until the PR merges, so the PR is noted.
-   */
-  const leaveTaskBranch = () => {
-    const st = readState(root);
-    const branch = currentBranch();
-    if (st.task !== null || !branch.startsWith("task/")) return;
-    const id = branch.match(/^task\/([A-Za-z0-9]+)-/)?.[1];
-    if (id && shared && git.prFlow && (st.lastTask === id || progressRows(root).get(id)?.status.includes("pending"))) {
-      const pr = { id, branch, head: git1(["rev-parse", "HEAD"]).stdout.trim() };
-      save({ pending: [...otherPending(pr), pr] });
-    }
-    settleBase();
-  };
-
-  /** The PRs of progress rows on the base that still say pending. True when one has merged. */
-  const settleRows = (ids) => {
-    const rows = tableRows(fs.readFileSync(path.join(root, "memory-bank", "progress.md"), "utf8").split(/\r?\n/));
-    const merged = [];
-    for (const id of ids) {
-      const p = findPackage(root, id);
-      const branch = p.error ? rows.findLast((r) => r.task === id)?.branch : `task/${id}-${p.slug}`;
-      if (!branch?.startsWith("task/") || !prMerged(branch)) continue;
-      const head = git1(["rev-parse", "--verify", "-q", `refs/heads/${branch}`]).stdout.trim();
-      if (head && shared && git.prFlow) land({ id, branch, head });
-      merged.push(id);
-    }
-    if (!merged.length) return false;
-    updateBase();
-    markDone(root, merged);
-    commitOnBase(["memory-bank"], `docs: ${merged.join(", ")} merged`);
-    return true;
-  };
+  const { toBase, land, otherPending, settlePending, settleBase, leaveTaskBranch, settleRows } = prLanding({
+    root, git, shared, git1, currentBranch, commitOnBase, prMerged, getRun: () => run, save, fail: (message) => new Halt(`${STOP.base}: ${message}`),
+  });
 
   /** Look every minute, at most run.mergeWaitMinutes long; the owner's requests are handled between looks. */
   const waitForMerge = async (look) => {

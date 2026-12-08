@@ -1,0 +1,107 @@
+// The whole-project documents: docs/spec.md and docs/roadmap.md (shapes fixed by templates/spec.md and
+// templates/roadmap.md).
+import fs from "node:fs";
+import path from "node:path";
+import { section, tableRows } from "./dashboard.mjs";
+
+export const SPEC_PATH = "docs/spec.md";
+export const ROADMAP_PATH = "docs/roadmap.md";
+
+const read = (root, rel) => {
+  try {
+    return fs.readFileSync(path.join(root, rel), "utf8").replace(/^﻿/, "");
+  } catch {
+    return null;
+  }
+};
+
+/** Parts of a cell or field; "-", "none" and empty mean no value. */
+const list = (value, sep) =>
+  String(value ?? "")
+    .split(sep)
+    .map((s) => s.trim())
+    .filter((s) => s && s !== "-" && s.toLowerCase() !== "none");
+const digits = (v) => (/^\d[\d_,]*$/.test(v) ? Number(v.replace(/[_,]/g, "")) : null);
+const yesNo = (v) => ({ yes: true, no: false })[v.toLowerCase()] ?? null;
+
+const RIGHTS = [
+  { key: "push", label: "Push and pull requests", allowed: "yes, no", parse: yesNo },
+  { key: "autoMerge", label: "Auto-merge", allowed: "yes, no", parse: yesNo },
+  { key: "budget", label: "Project token budget", allowed: "a number of tokens, 0 for no limit", parse: digits },
+  { key: "spikes", label: "Spikes during the run", allowed: "ask, auto", parse: (v) => ["ask", "auto"].find((x) => x === v.toLowerCase()) ?? null },
+  { key: "never", label: "Never decide alone", allowed: "a comma-separated list, or none", parse: (v) => (v ? list(v, ",") : null) },
+];
+
+/** A permission is read only from exactly one line with an allowed value; anything else is an error, never a guess. */
+function parseRights(lines) {
+  const rights = {};
+  const rightsErrors = [];
+  const items = lines.map((l) => l.match(/^\s*[-*]\s+([^:]+?)\s*:(.*)$/)).filter(Boolean);
+  for (const { key, label, allowed, parse } of RIGHTS) {
+    const values = items.filter((m) => m[1].toLowerCase() === label.toLowerCase()).map((m) => m[2].trim());
+    rights[key] = values.length === 1 ? parse(values[0]) : null;
+    if (rights[key] === null) rightsErrors.push(`Decision rights: "${label}" is missing or not readable (${allowed})`);
+  }
+  rights.never ??= [];
+  return { rights, rightsErrors };
+}
+
+/** docs/spec.md: requirements with their checks, out-of-scope ids, decision rights. */
+export function parseSpec(text) {
+  // "\|" is a pipe inside a cell (a command such as "npm test \| grep ok"): hide it from the table split.
+  const rows = tableRows(section(text, "## Requirements").map((l) => l.replaceAll("\\|", "\0")));
+  const cell = (r, name) => (r[name] ?? "").replaceAll("\0", "|");
+  const requirements = rows.map((r) => ({
+    id: cell(r, "id"),
+    text: cell(r, "requirement"),
+    auto: list(cell(r, "auto checks"), ";"),
+    manual: list(cell(r, "manual checks"), ";"),
+  }));
+  const outOfScope = section(text, "## Out of scope").map((l) => l.match(/^\s*[-*]\s+(R\d+)\b/)?.[1]).filter(Boolean);
+  return { requirements, outOfScope, ...parseRights(section(text, "## Decision rights")) };
+}
+
+/** docs/roadmap.md: its phases in file order. */
+export function parseRoadmap(text) {
+  const phases = [];
+  let phase = null;
+  let inAcceptance = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (/^#{1,2} /.test(line)) {
+      const m = line.match(/^## Phase (\d+):\s*(.*?)\s*$/);
+      phase = m ? { n: Number(m[1]), name: m[2], scope: [], depends: [], dependsRaw: [], blockedBy: [], estimate: null, acceptance: [] } : null;
+      if (phase) phases.push(phase);
+      inAcceptance = false;
+      continue;
+    }
+    if (!phase || !line.trim()) continue;
+    const item = line.match(/^\s*[-*]\s+(.*?)\s*$/);
+    if (inAcceptance && item) {
+      phase.acceptance.push(item[1]);
+      continue;
+    }
+    const field = line.match(/^([A-Za-z ]+):\s*(.*?)\s*$/);
+    inAcceptance = field?.[1] === "Acceptance";
+    if (field?.[1] === "Scope") phase.scope = list(field[2], /[,\s]+/);
+    if (field?.[1] === "Blocked by") phase.blockedBy = list(field[2], ",");
+    if (field?.[1] === "Estimate") phase.estimate = digits(field[2]);
+    if (field?.[1] === "Depends") {
+      phase.dependsRaw = list(field[2], ",");
+      phase.depends = phase.dependsRaw.map(phaseNumber).filter((n) => n !== null);
+    }
+  }
+  return phases;
+}
+
+/** "2", "Phase 2" or "P2" -> 2; anything else -> null. */
+function phaseNumber(token) {
+  const m = token.match(/^(?:phase\s*|p)?(\d+)$/i);
+  return m ? Number(m[1]) : null;
+}
+
+/** Both documents parsed, or null when either is missing. */
+export function readProject(root) {
+  const spec = read(root, SPEC_PATH);
+  const roadmap = read(root, ROADMAP_PATH);
+  return spec === null || roadmap === null ? null : { spec: parseSpec(spec), roadmap: parseRoadmap(roadmap) };
+}

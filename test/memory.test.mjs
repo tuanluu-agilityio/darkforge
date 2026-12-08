@@ -106,29 +106,42 @@ test("rule 5: a Depends cell of an open task may hold only task ids", () => {
 const HEAD6 = "| Task | Branch | Agent | Model | Status | Tokens |\n|---|---|---|---|---|---|\n";
 const row = (id, status) => `| ${id} | task/${id}-x | builder | sonnet | ${status} | - |\n`;
 const PLAN6 = "# Phase 1: Core\n\n## Tasks\n\n| Task | Title | Depends | Risk |\n|---|---|---|---|\n| 001 | One | none | low |\n| 002 | Two | 001 | low |\n";
-function planned(progress) {
-  const dir = project({ progress: HEAD6 + progress });
+function planned(progress, task) {
+  const dir = project({ progress: HEAD6 + progress, task });
   fs.mkdirSync(path.join(dir, "docs", "plans"), { recursive: true });
   fs.writeFileSync(path.join(dir, "docs", "plans", "phase-1-core.md"), PLAN6);
   return dir;
 }
+const rule6 = (dir) => lintMemory(dir).problems.filter((p) => p.includes("(rule 6)"));
 
-test("rule 6: a done review over an open task is refused", () => {
-  const r = lintMemory(planned(row("P1", "done") + row("001", "done") + row("P1R", "done")));
+test("rule 6: the review being recorded as done over an open task is refused", () => {
+  const r = lintMemory(planned(row("P1", "done") + row("001", "done") + row("P1R", "done"), "P1R"));
   assert.equal(r.ok, false);
   assert.deepEqual(r.problems, [
-    'docs/plans/phase-1-core.md: phase 1 has open tasks (002) but review P1R is recorded as done; record a review that found blocking defects as "changes required" in memory-bank/progress.md, or mark the tasks done if they are (rule 6)',
+    'docs/plans/phase-1-core.md: phase 1 has open tasks (002) but review P1R is recorded as done; record a review that added fix tasks as "changes required" in memory-bank/progress.md, or mark the tasks done if they are (rule 6)',
   ]);
+  // A later review of the same phase is checked under its own id, whatever earlier rows say.
+  const again = rule6(planned(row("P1", "done") + row("001", "done") + row("P1R", "changes required") + row("P1R2", "Done"), "P1R2"));
+  assert.equal(again.length, 1);
+  assert.ok(again[0].includes("review P1R2 "), again[0]);
 });
 
 test("rule 6 does not fire: all tasks done, failed review, or no review row", () => {
   for (const progress of [
     row("P1", "done") + row("001", "done") + row("002", "done") + row("P1R", "done"),
     row("P1", "done") + row("001", "done") + row("P1R", "changes required"),
-    row("P1", "done") + row("001", "done"),
   ]) {
-    assert.deepEqual(lintMemory(planned(progress)).problems, []);
+    assert.deepEqual(lintMemory(planned(progress, "P1R")).problems, []);
   }
+  assert.deepEqual(lintMemory(planned(row("P1", "done") + row("001", "done"))).problems, []);
+});
+
+test("rule 6 checks only the review being recorded: old rows of a closed phase never block later work", () => {
+  // Phase 1 was closed long ago with 001 never flipped from "auto-merge pending" and 002 dropped (no row).
+  const stale = row("P1", "done") + row("001", "auto-merge pending") + row("P1R", "done");
+  assert.deepEqual(rule6(planned(stale)), []);
+  assert.deepEqual(rule6(planned(stale + row("010", "-"), "010")), []);
+  assert.deepEqual(rule6(planned(stale + row("P2R", "done"), "P2R")), []);
 });
 
 test("CLI: memory lint", async () => {

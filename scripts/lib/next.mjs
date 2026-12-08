@@ -57,18 +57,19 @@ export function unknownDepsText(list) {
 }
 
 /**
- * Phases recorded as reviewed while a task of their plan is still open: the record a review that found
- * blocking defects must not leave (its fix tasks would never be picked). [{ phase, review, open, file }], plan order.
+ * The review `id` (P<N>R, P<N>R2, ...) when its progress.md row says `done` while a task of that phase's plan is not
+ * done: the record a review that added fix tasks must not leave (they would never be picked). Checked for the review
+ * being recorded only, so old rows of a phase closed long ago never block later work. { phase, review, open, file } or null.
  */
-export function falseReviews(root, plans = phasePlans(root), progress = progressRows(root)) {
-  const out = [];
-  for (const p of plans) {
-    const review = [...progress].find(([id, s]) => new RegExp(`^P${p.n}R\\d*$`, "i").test(id) && s === "done")?.[0];
-    if (!review) continue;
-    const open = p.tasks.filter((t) => progress.get(t.id) !== "done").map((t) => t.id);
-    if (open.length) out.push({ phase: p.n, review, open, file: p.file });
-  }
-  return out;
+export function falseReview(root, id, plans = phasePlans(root), progress = progressRows(root)) {
+  const m = /^P(\d+)R\d*$/i.exec(String(id ?? ""));
+  if (!m) return null;
+  const key = [...progress.keys()].find((k) => k.toLowerCase() === m[0].toLowerCase());
+  if (!key || progress.get(key) !== "done") return null;
+  const plan = plans.find((p) => String(p.n) === m[1]);
+  if (!plan) return null;
+  const open = plan.tasks.filter((x) => progress.get(x.id) !== "done").map((x) => x.id);
+  return open.length ? { phase: plan.n, review: key, open, file: plan.file } : null;
 }
 
 /**

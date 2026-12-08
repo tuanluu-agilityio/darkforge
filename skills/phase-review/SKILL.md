@@ -28,7 +28,7 @@ For each `blocking` defect: add a fix task to the phase plan table and write its
 Tick each item of the plan's exit checklist only with evidence next to it (the reviewer's gate line, test name, PR number or commit). An item without evidence stays unticked.
 
 ## 6. Record and merge
-- `progress.md`: row `| <RID> | task/<RID>-review | security-reviewer | <model> | <status> | - |` (`task finish` fills the tokens). `<status>` = `done` only when the review is `APPROVED` with no `blocking` defect, otherwise `changes required`: `df memory lint` refuses `done` while a task of the phase is open (rule 6), and a `done` row would hide the fix tasks from `df task next`.
+- `progress.md`: row `| <RID> | task/<RID>-review | security-reviewer | <model> | <status> | - |` (`task finish` fills the tokens). `<status>` = `changes required` when step 4 added fix tasks, otherwise `done` (`should-fix` items alone do not reopen the phase). `df memory lint` refuses `done` for this review while a task of the phase is open (rule 6): such a row would hide the fix tasks from `df task next`.
 - `activeContext.md`: phase N complete, or blocked by the fix tasks; `## Next` = next phase planning, or the first fix task and then `/darkforge:phase-review` to review again.
 - `decisions.md`: one line per decision made.
 Stage only `git add docs/plans docs/tasks` (never `git add -A` or `.`), commit `docs: phase N review`, then `df task finish <RID> --title "Phase N review"` (commits `memory-bank/`, `memory lint`, gate, merge; if it stops, fix what it names and re-run).

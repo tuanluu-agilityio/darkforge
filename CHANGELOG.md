@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- A phase review that found blocking defects was recorded as `done`, so the phase counted as reviewed and its fix tasks were never picked. `phase-review` now records such a review as `changes required`; the fix tasks run next and the phase is reviewed again (`P<N>R2`, ...). `darkforge memory lint` refuses a `done` review while a task of the phase is open (rule 6), and the dashboard marks the review node "Changes required".
+- A phase review that found blocking defects was recorded as `done`, so the phase counted as reviewed and its fix tasks were never picked. `phase-review` now records such a review as `changes required`; the fix tasks run next and the phase is reviewed again (`P<N>R2`, ...). `darkforge memory lint` refuses to record the review being finished as `done` while a task of its phase is open (rule 6), and the dashboard marks the review node "Changes required".
 
 ## [0.10.0] - 2026-12-05
 

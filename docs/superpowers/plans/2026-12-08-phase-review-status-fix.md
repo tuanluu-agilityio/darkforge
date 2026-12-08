@@ -4,6 +4,8 @@
 
 **Goal:** A phase review that finds blocking defects is recorded as `changes required`, so its fix tasks are picked next and the phase is reviewed again, instead of the phase silently counting as reviewed.
 
+> Executed 2026-12-08. After the final review, rule 6 was narrowed to the review being recorded (`falseReview(root, id)` instead of `falseReviews(root)`), and the skill records `changes required` only when fix tasks were added.
+
 **Architecture:** `nextTask` already counts a phase as reviewed only when a `P<N>R*` row is exactly `done`; the fault is that the `phase-review` skill always writes `done`. The skill is corrected, `df memory lint` gains a rule that refuses a `done` review row while the phase has open tasks (so `task finish` stops the wrong record), tests pin `nextTask`'s behaviour for the new status, and the dashboard shows it.
 
 **Tech Stack:** Node >= 18, ES modules, `node --test`, no dependencies. Skills are Markdown.

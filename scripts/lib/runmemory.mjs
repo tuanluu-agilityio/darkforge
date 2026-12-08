@@ -73,6 +73,12 @@ const maxId = (text, prefix) => Math.max(0, ...[...text.matchAll(new RegExp(`\\b
 const highestId = (root, prefix, files) => maxId([...files.map((f) => read(file(root, f))), ...archiveTexts(root)].join("\n"), prefix);
 
 /**
+ * Text of a session, for a record the run writes, with every Q-NN put another way (`question NN`): the id in a decision
+ * row would close that question, and in the question table count as one more open question.
+ */
+export const withoutQuestionIds = (text, prefix = "") => String(text ?? "").replace(/\bQ-(\d+)\b/g, `question ${prefix}$1`);
+
+/**
  * Question ids that the lines of a decisions.md (or archived rows) answer: every id they name. An automatic decision,
  * whatever its verdict, answers none: only the owner does, and the run's own words may mention an open question.
  */

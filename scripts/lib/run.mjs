@@ -21,7 +21,7 @@ import { projectStep } from "./projectnext.mjs";
 import { projectSteps } from "./projectrun.mjs";
 import { parseBuilderReport, parseDecision, parseReviewReport } from "./report.mjs";
 import {
-  addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, ensureQuestions, openQuestions, recordTaskDone, setDecisionVerdict, setNext,
+  addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, ensureQuestions, openQuestions, recordTaskDone, setDecisionVerdict, setNext, withoutQuestionIds,
 } from "./runmemory.mjs";
 import { pruneRuns, runSession as realRunSession } from "./session.mjs";
 import { readState, writeState } from "./state.mjs";
@@ -612,10 +612,12 @@ export async function runEngine(root, opts = {}, deps = {}) {
    */
   function askOwner(id, reason, condition, max = 200) {
     parkActive("waiting on owner", (m) => new Error(m));
-    const q = addQuestion(root, { text: oneLine(reason, max), blocks: id, condition: oneLine(condition, max) }, now());
+    // "Q100", not "100": a bare number in a question's row would count as a task it blocks.
+    const [asked, until] = [reason, condition].map((s) => oneLine(withoutQuestionIds(s, "Q"), max));
+    const q = addQuestion(root, { text: asked, blocks: id, condition: until }, now());
     setNext(root, [...run.skipped.map((x) => x.task), id]);
     commitOnBase(["memory-bank"], `docs: ${q} waiting on owner (task ${id})`);
-    const text = `${oneLine(reason, max)}; continue when: ${oneLine(condition, max)}`;
+    const text = `${asked}; continue when: ${until}`;
     save({
       questions: [...run.questions, { id: q, text, blocks: id }],
       skipped: [...run.skipped, { task: id, reason: oneLine(reason), q }],
@@ -872,7 +874,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
       questions: run.questions,
       drop: run.answered,
     });
-    usedD(appendDecisions(root, id, builder.decisions, now(), run.lastD));
+    usedD(appendDecisions(root, id, builder.decisions.map((d) => withoutQuestionIds(d)), now(), run.lastD));
     if (rv) appendBacklog(root, rv.shouldFix.map((l) => `${l} (task ${id})`));
     // The run does not dispatch a security review itself: the owner sees the flag in the backlog and decides.
     if (run.current?.escalate) appendBacklog(root, [`security review suggested by the reviewer: ${run.current.escalate} (task ${id})`]);

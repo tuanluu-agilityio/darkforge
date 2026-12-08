@@ -951,7 +951,7 @@ test("plan: a restructure may drop a Blocked by only when its question is answer
       return { reportText: "RESTRUCTURE: unblock" };
     });
     await plan(root, s);
-    if (open) assert.match(questions(root).at(-1), /phase 2 must stay blocked by Q-05.*\| P1 \|$/);
+    if (open) assert.match(questions(root).at(-1), /phase 2 must stay blocked by question Q05.*\| P1 \|$/);
     assert.equal(read(root, "docs/roadmap.md").includes("Q-05"), open);
   }
 });
@@ -1063,6 +1063,32 @@ test("plan: an automatic decision that mentions an open question does not answer
   assert.equal((await plan(root, s)).reason, "waiting on owner: Q-05");
 });
 
+test("a builder's decision that mentions an open question does not answer it", async (t) => {
+  const phases = { 1: "none", 2: "none" };
+  const root = projectRepo(t, { phases, planned: { 1: { "001": "none" } } });
+  put(root, "docs/roadmap.md", roadmapText(phases).replace(/(Scope: R2[^]*?)Blocked by: none/, "$1Blocked by: Q-05"));
+  waitingRows(root, "| Q-05 | which | - |");
+  commit(root, "blocked");
+  const s = planners((o) => (o.step === "implement" ? { reportText: "DONE\nDecisions:\n- json; Q-05 is only about phase 2\nHow to try: x" } : undefined));
+  assert.equal((await plan(root, s)).reason, "waiting on owner: Q-05");
+  assert.deepEqual(s.lines, ["implement 001", "review 001"]);
+  assert.match(questions(root)[0], /^\| Q-05 \|/);
+  assert.match(read(root, "memory-bank/decisions.md"), /\| json; question 05 is only about phase 2 \| 001 \|/);
+  assert.deepEqual(lintMemory(root).problems, []);
+});
+
+test("a question whose text names other questions and is asked by the run: no lint problem, no task blocked by the number", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none", 2: "none" }, planned: { 1: { "001": "none" }, 2: { 100: "none" } } });
+  fs.appendFileSync(path.join(root, "memory-bank", "decisions.md"), "| D-001 | 2026-12-01 | Answer to Q-100: blue | owner |\n");
+  commit(root, "answered");
+  const s = planners((o) => (o.task === "001" ? { reportText: "BLOCKED: see Q-100" } : undefined));
+  assert.equal((await plan(root, s)).reason, "waiting on owner: Q-101");
+  assert.deepEqual(s.lines, ["implement 001", "implement 100", "review 100"]);
+  assert.match(questions(root)[0], /^\| Q-101 \| blocked: see question Q100; continue when/);
+  assert.match(readRun(root).questions[0].text, /see question Q100;/);
+  assert.deepEqual(lintMemory(root).problems, []);
+});
+
 test("plan: a memory-lint problem stops the run by name; no manager session is spent on it", async (t) => {
   const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
   waitingRows(root, "| Q-05 | which | - |");
@@ -1103,7 +1129,7 @@ test("plan: a restructure may not take a requirement from a phase that waits on 
     return { reportText: "RESTRUCTURE: one phase is enough" };
   });
   assert.equal((await plan(root, s)).reason, "waiting on owner: Q-01, Q-02");
-  assert.match(questions(root)[1], /phase 1 waits on Q-01; its Scope may not change.*\| P2 \|$/);
+  assert.match(questions(root)[1], /phase 1 waits on question Q01; its Scope may not change.*\| P2 \|$/);
   assert.equal(read(root, "docs/roadmap.md"), roadmapText(phases));
 });
 

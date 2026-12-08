@@ -57,6 +57,22 @@ export function unknownDepsText(list) {
 }
 
 /**
+ * The review `id` (P<N>R, P<N>R2, ...) when its progress.md row says `done` while a task of that phase's plan is not
+ * done: the record a review that added fix tasks must not leave (they would never be picked). Checked for the review
+ * being recorded only, so old rows of a phase closed long ago never block later work. { phase, review, open, file } or null.
+ */
+export function falseReview(root, id, plans = phasePlans(root), progress = progressRows(root)) {
+  const m = /^P(\d+)R\d*$/i.exec(String(id ?? ""));
+  if (!m) return null;
+  const key = [...progress.keys()].find((k) => k.toLowerCase() === m[0].toLowerCase());
+  if (!key || progress.get(key) !== "done") return null;
+  const plan = plans.find((p) => String(p.n) === m[1]);
+  if (!plan) return null;
+  const open = plan.tasks.filter((x) => progress.get(x.id) !== "done").map((x) => x.id);
+  return open.length ? { phase: plan.n, review: key, open, file: plan.file } : null;
+}
+
+/**
  * The next runnable task of the current phase: the lowest-numbered phase plan whose P<N> row is done
  * and that has no P<N>R* row done. In table order: not done, not skipped, dependencies all done
  * ("auto-merge pending" is not done), and no "Waiting on owner" row naming it. When nothing can run, `none`

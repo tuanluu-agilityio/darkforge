@@ -88,7 +88,7 @@ flowchart LR
 - After `escalation.raiseAfterFixRounds` fix rounds the model is raised one tier; after `escalation.askOwnerAfterFixRounds` the owner is asked.
 - Decide runs only in unattended runs with `run.autonomy` `"decide-safe"`. Its decisions are recorded as `D-NNN (auto, pending owner)`, and you approve or reject them on the dashboard. A question that is not safe to decide becomes `Q-NN`, and the task waits for you.
 - `should-fix` review items do not block; they go to `memory-bank/backlog.md`.
-- The phase review is done by `security-reviewer` at the `high` reviewer model. Each `blocking` defect becomes a new fix task in the phase.
+- The phase review is done by `security-reviewer` at the `high` reviewer model. Each `blocking` defect becomes a new fix task in the phase; the review is recorded as `changes required` and the phase is reviewed again once the fix tasks are merged.
 
 ### The dashboard
 

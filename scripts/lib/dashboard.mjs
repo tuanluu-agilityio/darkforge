@@ -307,6 +307,9 @@ export function collect(root, now = new Date()) {
     const done = p.tasks.filter((t) => t.status === "done").length;
     p.status = p.tasks.length && done === p.tasks.length && reviewDone ? "done" : done || p.tasks.some((t) => t.status === "run") ? "active" : "planned";
     p.reviewed = reviewDone;
+    // A review that found blocking defects is recorded as "changes required": its fix tasks run, then it is reviewed again.
+    const reviewFailed = [...progress].some(([id, r]) => new RegExp(`^P${p.n}R\\d*$`).test(id) && r.status.trim() === "changes required");
+    p.review = reviewDone ? "done" : reviewFailed ? "changes required" : "none";
   }
   const current = plans.find((p) => p.status !== "done") ?? plans.at(-1) ?? null;
 

@@ -169,3 +169,9 @@ test('phase-review: the whole-phase prompt asks for a cross-task security sweep'
   const t = read('phase-review');
   for (const s of ['security across tasks', 'untrusted input', 'secrets']) assert.ok(t.includes(s), `phase-review lacks "${s}"`);
 });
+
+test('phase-review: a review with blocking defects is recorded as changes required, not done', () => {
+  const t = read('phase-review');
+  for (const s of ['changes required', 'review again', 'rule 6', '`changes required` when step 4 added fix tasks']) assert.ok(t.includes(s), `phase-review lacks "${s}"`);
+  assert.ok(!/\| <RID> \| task\/<RID>-review \| security-reviewer \| <model> \| done \| - \|/.test(t), 'the progress row template still hard-codes done');
+});

@@ -128,3 +128,32 @@ test("known dependencies are not reported: ids of this plan, of another plan, of
   assert.deepEqual(unknownDeps(root), []);
   assert.deepEqual(nextTask(root), { kind: "none", skipped: [] });
 });
+
+// A phase review that found blocking defects is recorded as "changes required": the phase stays open.
+const PLAN_FIX = PLAN.replace("\n\n## Exit checklist", "\n| 005 | Fix defect | none | low |\n\n## Exit checklist");
+const ALL4 = { "001": "done", "002": "done", "003": "done", "004": "done" };
+
+test("a failed review leaves the phase open and its fix task is next", (t) => {
+  const root = project(t, { planFile: PLAN_FIX, rows: { ...ALL4, P1R: "changes required" } });
+  assert.deepEqual(nextTask(root), { kind: "task", id: "005" });
+});
+
+test("fix tasks done after a failed review ask for the review again", (t) => {
+  const root = project(t, { planFile: PLAN_FIX, rows: { ...ALL4, "005": "done", P1R: "changes required" } });
+  assert.deepEqual(nextTask(root), { kind: "phase-review", phase: 1 });
+});
+
+test("a failed review followed by a passed one is reviewed", (t) => {
+  const root = project(t, { planFile: PLAN_FIX, rows: { ...ALL4, "005": "done", P1R: "changes required", P1R2: "done" } });
+  assert.deepEqual(nextTask(root), { kind: "plan" });
+});
+
+test("status case and spacing", (t) => {
+  const root = project(t, { planFile: PLAN_FIX, rows: { ...ALL4, P1R: "Changes Required  " } });
+  assert.deepEqual(nextTask(root), { kind: "task", id: "005" });
+});
+
+test("the old wrong record (review done over an open fix task) hides the fix task", (t) => {
+  const root = project(t, { planFile: PLAN_FIX, rows: { ...ALL4, P1R: "done" } });
+  assert.deepEqual(nextTask(root), { kind: "plan" });
+});

@@ -1898,7 +1898,7 @@ test("review: the chief gets fix rounds, security notes and changed dependency f
   await real(root, s);
   const { prompt } = s.of("end")[0];
   assert.match(prompt, /001: 1/);
-  assert.match(prompt, /parses uploads/);
+  assert.match(prompt, /001: parses uploads \(security review: approved\)/);
   assert.match(prompt, /web\/package\.json/);
 });
 

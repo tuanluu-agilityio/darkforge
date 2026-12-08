@@ -20,7 +20,7 @@ import { approvalStatus } from "./project.mjs";
 import { phaseSections } from "./phasereview.mjs";
 import { projectStep } from "./projectnext.mjs";
 import { projectSteps } from "./projectrun.mjs";
-import { parseBuilderReport, parseDecision, parseReviewReport } from "./report.mjs";
+import { approvedBlocking, parseBuilderReport, parseDecision, parseReviewReport, UNCLEAR } from "./report.mjs";
 import {
   addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, ensureQuestions, openQuestions, recordTaskDone, setDecisionVerdict, setNext, withoutQuestionIds,
 } from "./runmemory.mjs";
@@ -346,6 +346,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
       followUps: always("followUps", []),
       lastD: always("lastD", 0),
       phases: always("phases", {}),
+      // Security escalations, kept while a task is set aside: task id -> { escalate, done (the commit its security review approved) }.
+      security: always("security", {}),
       // The owner's verdicts on decisions whose row is not on the base yet: [{ id, verdict, note }].
       verdicts: always("verdicts", []),
       // PRs left to auto-merge: [{ id, branch, head }].
@@ -670,9 +672,10 @@ export async function runEngine(root, opts = {}, deps = {}) {
   }
 
   /** run.phases with what the review of its phase is told about a merged task; it outlives this run. */
-  const phaseNotes = ({ id, rounds }, escalate = "") => {
+  const phaseNotes = ({ id, rounds }, c) => {
     const n = opts.all ? planOfTask(id)?.n : undefined;
     if (n === undefined) return run.phases;
+    const escalate = c?.escalate ? `${c.escalate} (security review: ${c.security === "done" ? "approved" : "did not run"})` : "";
     return { ...run.phases, [n]: { ...run.phases[n], tasks: { ...run.phases[n]?.tasks, [id]: { rounds, escalate } } } };
   };
 
@@ -698,6 +701,22 @@ export async function runEngine(root, opts = {}, deps = {}) {
     const cur = (patch) => save({ current: { ...(run.current ?? {}), task: id, ...patch } });
     cur({ step: from ?? "implement", round: run.current?.round ?? 0, model: impl.model, ...(phase ? { phase } : {}) });
     const cRound = () => run.current?.round ?? 0;
+    const keepSecurity = (patch) => save({ security: { ...run.security, [id]: { ...run.security[id], ...patch } } });
+    const was = from ? null : run.security[id];
+    // `done` counts only on the branch that was reviewed, not on one started anew.
+    if (was) cur({ escalate: was.escalate, security: was.done && git1(["merge-base", "--is-ancestor", was.done, "HEAD"]).code === 0 ? "done" : null });
+    /** current.security "open": the general review has approved. No longer so once its code is worked on again. */
+    const reopened = () => (run.current?.security === "open" ? { security: null } : {});
+
+    const general = { ...rev, key: "reviewerSession", prompt: `Review branch ${branch} against ${pkg.rel}. Base ref: ${base}.` };
+    // model-routing § Security escalation. allow: []: whatever the session changes or commits is undone.
+    const security = {
+      agent: "security-reviewer",
+      model: config.routing.high.reviewer.model,
+      key: "securitySession",
+      limits: { allow: [] },
+      prompt: `Security-only review of branch ${branch} against ${pkg.rel}. Base ref: ${base}. The general review is done: apply only your Security additions and run the gate once.`,
+    };
 
     /** Turn a builder report into DONE, deciding questions when allowed; null when the task was skipped. */
     async function settle(r) {
@@ -747,68 +766,74 @@ export async function runEngine(root, opts = {}, deps = {}) {
       return b2;
     }
 
-    async function review(resume = null, prompt = null) {
+    /** One session of a reviewer. `failed`: its report does not count. */
+    async function reviewSession(by, prompt, resume = null) {
+      checkpoint();
+      const cleaned = run.cleaned.length;
+      const r = await session({
+        task: id, step: "review", phase: "review", role: by.agent, agent: by.agent, model: by.model, readOnly: true, ...by.limits, resume: resume ?? undefined, prompt,
+      });
+      cur({ [by.key]: r.sessionId ?? run.current?.[by.key] });
+      return { ...r, failed: r.timedOut || (by === security && (r.code !== 0 || changedCode(run.cleaned.slice(cleaned)))) };
+    }
+
+    /** A session that committed or changed tracked files judged code that is undone now. A stray new file (a gate log) is no matter. */
+    function changedCode(undone) {
+      if (!undone.length) return false;
+      const tracked = new Set(git1(["ls-files", "-z"]).stdout.split("\0"));
+      return undone.some((c) => c.commits.length || c.paths.some((p) => tracked.has(p)));
+    }
+
+    async function review(by = general, resume = null, prompt = by.prompt) {
       // The step first: a stop at this checkpoint (budget, owner, full drive) must continue with the review, not implement again.
       cur({ step: "review" });
-      checkpoint();
-      models.add(rev.model);
-      const r = await session({
-        task: id,
-        step: "review",
-        phase: "review",
-        role: rev.agent,
-        agent: rev.agent,
-        model: rev.model,
-        readOnly: true,
-        resume: resume ?? undefined,
-        prompt: prompt ?? `Review branch ${branch} against ${pkg.rel}. Base ref: ${base}.`,
-      });
-      cur({ reviewerSession: r.sessionId ?? run.current?.reviewerSession });
-      if (r.timedOut && !resume) {
-        checkpoint();
-        const again = await session({
-          task: id, step: "review", phase: "review", role: rev.agent, agent: rev.agent, model: rev.model, readOnly: true,
-          prompt: prompt ?? `Review branch ${branch} against ${pkg.rel}. Base ref: ${base}.`,
-        });
-        cur({ reviewerSession: again.sessionId ?? run.current?.reviewerSession });
-        if (again.timedOut) return { approved: false, blocking: [], shouldFix: [], gateLine: "", timedOut: true };
-        return verdict(again);
+      models.add(by.model);
+      let r = await reviewSession(by, prompt, resume);
+      if (r.failed && (!resume || by === security)) {
+        r = await reviewSession(by, by === security ? by.prompt : prompt);
+        if (r.failed) return { approved: false, blocking: [], shouldFix: [], gateLine: "", timedOut: true };
       }
-      return verdict(r);
+      return verdict(r, by);
     }
 
     /**
      * The parsed report of a review session. APPROVED above a blocking defect line: the reviewer restates its
      * verdict once in the same session; a report that still contradicts itself counts as changes required.
      */
-    async function verdict(r) {
-      let rv = flagged(parseReviewReport(r.reportText));
+    async function verdict(r, by) {
+      const rv = parsed(r, by);
       if (!rv.conflict || !r.sessionId) return rv;
-      checkpoint();
-      const again = await session({
-        task: id, step: "review", phase: "review", role: rev.agent, agent: rev.agent, model: rev.model, readOnly: true, resume: r.sessionId,
-        prompt: `Your report starts with APPROVED but lists blocking defects:\n${rv.blocking.join("\n")}\nOnly blocking defects stop the merge. Report again in the same format: CHANGES REQUIRED if any of them is blocking, or APPROVED with each of them marked should-fix. Do not review again.`,
-      });
-      cur({ reviewerSession: again.sessionId ?? run.current?.reviewerSession });
-      if (!again.timedOut) rv = flagged(parseReviewReport(again.reportText));
-      return rv;
+      const again = await reviewSession(
+        by,
+        `Your report starts with APPROVED but lists blocking defects:\n${rv.blocking.join("\n")}\nOnly blocking defects stop the merge. Report again in the same format: CHANGES REQUIRED if any of them is blocking, or APPROVED with each of them marked should-fix. Do not review again.`,
+        r.sessionId,
+      );
+      return again.failed ? rv : parsed(again, by);
     }
 
-    /** Keep a reviewer's `ESCALATE: security` note with the task: a re-review after a fix round does not repeat it. */
-    function flagged(rv) {
-      if (rv.escalate && !run.current?.escalate) cur({ escalate: oneLine(rv.escalate) });
-      return rv;
+    function parsed(r, by) {
+      const rv = parseReviewReport(r.reportText);
+      // Kept with the task: a re-review after a fix round does not repeat it.
+      if (rv.escalate && !run.current?.escalate) {
+        cur({ escalate: oneLine(rv.escalate) });
+        keepSecurity({ escalate: oneLine(rv.escalate) });
+      }
+      if (by !== security) return rv;
+      // A re-check does not repeat the should-fix lines either. A session without a clear report is not resumed: the next one reviews everything.
+      cur({ securityShouldFix: [...new Set([...(run.current?.securityShouldFix ?? []), ...rv.shouldFix])], ...(UNCLEAR.includes(rv.blocking[0]) ? { securitySession: null } : {}) });
+      const loose = rv.approved ? approvedBlocking(r.reportText, config.gate.successMarker).loose : [];
+      return loose.length ? { ...rv, approved: false, conflict: true, blocking: loose } : rv;
     }
 
-    /** One fix round with these lines, then a re-review. Returns the review, or null when the task was skipped. */
-    async function fixRound(lines) {
+    /** One fix round with these lines, then a re-review by the same reviewer. Returns the review, or null when the task was skipped. */
+    async function fixRound(lines, by = general) {
       const round = cRound() + 1;
       if (round > config.escalation.askOwnerAfterFixRounds) {
         askOwner(id, `fix rounds exhausted: ${lines[0]}`, `the owner decides how to fix: ${lines[0]}`);
         return null;
       }
       checkpoint();
-      cur({ step: "fix", round });
+      cur({ step: "fix", round, ...(by === general ? reopened() : {}) });
       const prevHead = git1(["rev-parse", "HEAD"]).stdout.trim();
       const raise = config.escalation.raiseAfterFixRounds;
       let resume = run.current?.implementerSession ?? null;
@@ -831,30 +856,48 @@ export async function runEngine(root, opts = {}, deps = {}) {
       const r = await session({ task: id, step: "fix", phase: "fix", role: impl.agent, agent: impl.agent, model: impl.model, resume: resume ?? undefined, prompt });
       cur({ implementerSession: r.sessionId ?? run.current?.implementerSession, model: impl.model });
       if (!(await settle(r))) return null;
-      return review(run.current?.reviewerSession ?? null, `Re-check only these defects and the commits after ${prevHead}; run the gate once.\n${lines.join("\n")}`);
+      const last = run.current?.[by.key] ?? null;
+      if (by === security && !last) return review(security);
+      return review(by, last, `Re-check only these defects and the commits after ${prevHead}; run the gate once.\n${lines.join("\n")}`);
     }
 
-    /** Review until approved (and no owner rejection pending). False when the task was skipped. */
-    async function reviewLoop(first) {
+    /** Review until approved (and no owner rejection pending: those are for the general reviewer). Null when the task was skipped. */
+    async function reviewLoop(first, by = general) {
       let rv = first;
       for (;;) {
         if (rv.timedOut) {
-          askOwner(id, "the review timed out twice", "the owner checks why the reviewer cannot finish");
+          askOwner(id, by === security ? "the security review timed out, failed or changed the code twice" : "the review timed out twice", "the owner checks why the reviewer cannot finish");
           return null;
         }
         checkpoint();
-        const notes = run.rejectNotes[id] ?? [];
+        const notes = by === general ? run.rejectNotes[id] ?? [] : [];
         if (rv.approved && !notes.length) return rv;
         if (notes.length) save({ rejectNotes: { ...run.rejectNotes, [id]: [] } });
-        rv = await fixRound([...(rv.approved ? [] : rv.blocking), ...notes]);
+        rv = await fixRound([...(rv.approved ? [] : rv.blocking), ...notes], by);
         if (!rv) return null;
+      }
+    }
+
+    /** reviewLoop, then once per task the security review a reviewer asked for. Returns the general review, or null when the task was skipped. */
+    async function approval(rv) {
+      for (;;) {
+        rv = await reviewLoop(rv);
+        if (!rv || !run.current?.escalate || run.current.security === "done") return rv;
+        if (rev.agent !== security.agent) {
+          cur({ security: "open", shouldFix: rv.shouldFix });
+          if (!(await reviewLoop(await review(security), security))) return null;
+          appendBacklog(root, run.current.securityShouldFix.map((l) => `${l} (task ${id})`));
+          keepSecurity({ done: git1(["rev-parse", "HEAD"]).stdout.trim() });
+        }
+        // Once more through the loop: the owner may have rejected a decision meanwhile.
+        cur({ security: "done" });
       }
     }
 
     let builder = run.current?.builder ?? { status: "done", decisions: [], howToTry: "" };
     if (!from || from === "implement") {
       checkpoint();
-      cur({ step: "implement" });
+      cur({ step: "implement", ...reopened() });
       const answer = run.answers[id];
       const prompt = answer
         ? `Owner answer to ${answer}. The branch already has your earlier commits; continue from them. Package: ${pkg.rel} on branch ${branch}.`
@@ -873,7 +916,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
 
     let rv = null;
     if (from !== "finish") {
-      rv = await reviewLoop(await review());
+      // Stopped during the security review: the general one is not repeated.
+      rv = await approval(run.current.security === "open" ? { approved: true, blocking: [], shouldFix: run.current.shouldFix ?? [] } : await review());
       if (!rv) return;
     }
 
@@ -895,8 +939,6 @@ export async function runEngine(root, opts = {}, deps = {}) {
     });
     usedD(appendDecisions(root, id, builder.decisions.map(withoutQuestionIds), now(), run.lastD));
     if (rv) appendBacklog(root, rv.shouldFix.map((l) => `${l} (task ${id})`));
-    // The run does not dispatch a security review itself: the owner sees the flag in the backlog and decides.
-    if (run.current?.escalate) appendBacklog(root, [`security review suggested by the reviewer: ${run.current.escalate} (task ${id})`]);
     cur({ recorded: true });
     }
     const marker = config.gate.successMarker;
@@ -919,7 +961,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
       const gateLines = f.message.split(/\r?\n/).filter((l) => l.trim() && !/^next: fix round/.test(l) && !/^(tokens|memory|gate: already)/.test(l));
       const again = await fixRound(gateLines.slice(-20));
       if (!again) return;
-      const ok = await reviewLoop(again);
+      const ok = await approval(again);
       if (!ok) return;
       f = await finishAndWait(id, pkg.title, branch, entry);
     }
@@ -930,7 +972,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
       return;
     }
     const merged = entry(f);
-    save({ current: null, tasks: [...run.tasks, merged], phases: phaseNotes(merged, run.current?.escalate), pending: f.pending ? [...otherPending(f.pending), f.pending] : run.pending });
+    save({ current: null, tasks: [...run.tasks, merged], phases: phaseNotes(merged, run.current), pending: f.pending ? [...otherPending(f.pending), f.pending] : run.pending });
     // Also when gh merged at once: it then has deleted the branch and switched to the base itself.
     if (f.pending) settleBase();
   }
@@ -969,7 +1011,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
       parkLeft();
       const merged = await waitForPr({ id: open.task, branch: open.branch, head: open.head }, { again: true });
       const entry = merged ? open.entry : null;
-      save({ current: null, ...(entry ? { tasks: [...run.tasks, entry], phases: phaseNotes(entry, open.escalate) } : {}) });
+      save({ current: null, ...(entry ? { tasks: [...run.tasks, entry], phases: phaseNotes(entry, open) } : {}) });
     } else if (open && state.task === open.task) {
       await phaseStep(open.kind === "review" ? steps.reviewPhase(open.phase, open.task, open) : steps.planPhase(open.phase, open));
     } else save({ current: null });

@@ -50,6 +50,9 @@ const ESCALATE = /^[\s>*_`-]*ESCALATE:\s*security\b[\s:*_`—–-]*(.*)$/i;
 const LOCATION = /[\w./\\-]+:\d+/;
 const severity = (l) => (l.match(/\b(blocking|should-fix)\b/gi) ?? []).at(-1)?.toLowerCase() ?? "";
 
+/** What `blocking` holds when a review report has no clear verdict: the report cannot be read, or it names no defect. */
+export const UNCLEAR = ["reviewer report unreadable", "reviewer asked for changes without a blocking defect line"];
+
 /**
  * Reviewer: first line APPROVED or CHANGES REQUIRED; defect lines name blocking or should-fix; last line the gate.
  * APPROVED above a blocking defect line contradicts itself: not approved, `conflict` set, the defect lines kept.
@@ -70,9 +73,9 @@ export function parseReviewReport(text) {
     return { approved: true, blocking: [], shouldFix, gateLine, escalate };
   }
   if (/^CHANGES REQUIRED\b/.test(first)) {
-    return { approved: false, blocking: blocking.length ? blocking : ["reviewer asked for changes without a blocking defect line"], shouldFix, gateLine, escalate };
+    return { approved: false, blocking: blocking.length ? blocking : [UNCLEAR[1]], shouldFix, gateLine, escalate };
   }
-  return { approved: false, blocking: ["reviewer report unreadable"], shouldFix: [], gateLine, escalate: "" };
+  return { approved: false, blocking: [UNCLEAR[0]], shouldFix: [], gateLine, escalate: "" };
 }
 
 const NOUN = "(?:defects?|issues?|findings?|problems?|items?)";

@@ -8,7 +8,7 @@ import { PLAN_PATHS, memoryProblems, planProblems, taskBranches } from "./planch
 import { readProject } from "./project.mjs";
 import { appendBacklog } from "./runmemory.mjs";
 import { archivePhase, tickChecklist, writeHandoff } from "./projectmemory.mjs";
-import { approvedBlocking, parseChecks, parseChief, parseManager, parseReviewReport } from "./report.mjs";
+import { approvedBlocking, parseChecks, parseChief, parseManager, parseReviewReport, UNCLEAR } from "./report.mjs";
 import { oneLine } from "./sessionlimits.mjs";
 
 const TESTING = "docs/testing/";
@@ -17,7 +17,6 @@ const LOOK = "the owner checks why the session cannot finish";
 /** What a review changes itself; any other change means other code than the one reviewed. */
 const RECORDS = ["memory-bank", "docs/plans", "docs/tasks", "docs/testing", "docs/roadmap.md"];
 /** Reports of parseReviewReport that name no defect to fix. */
-const UNCLEAR = ["reviewer report unreadable", "reviewer asked for changes without a blocking defect line"];
 /** Manifest and lock files of the common package managers, by file name. */
 const DEPENDENCIES = new RegExp(
   `^(${[
@@ -106,7 +105,7 @@ export function phaseSections(root, run) {
  * todo of the fix tasks; before (the commit the records were written on) and recorded.
  * run.phases[n]: review (a run.current that was set aside with a question); failed (ids of the
  * reviews that did not pass since the owner was last asked); owed (a question to ask once the review has merged); tasks
- * { id: { rounds, escalate } }, from run.mjs; result { id, verdict, evidence }, for the summary.
+ * { id: { rounds, escalate (with how the security review ended) } }, from run.mjs; result { id, verdict, evidence }, for the summary.
  */
 export function reviewSteps(shared) {
   const { ctx, ask, part, askPhase, decide, settled, finishStep, recordBranch, memoryStop, commit, phase, savePhase, cur, startCommit, managerText, chiefText, managerModel, chiefModel } = shared;

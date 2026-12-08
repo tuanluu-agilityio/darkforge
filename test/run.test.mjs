@@ -57,7 +57,7 @@ const APPROVED = "APPROVED\nALL CHECKS PASSED";
 function sessions(script = () => ({})) {
   const calls = [];
   const fn = async (root, opts) => {
-    calls.push({ step: opts.step, task: opts.task, model: opts.model, resume: opts.resume ?? null, readOnly: !!opts.readOnly, prompt: opts.prompt, agent: opts.agent ?? null, role: opts.role });
+    calls.push({ step: opts.step, task: opts.task, model: opts.model, resume: opts.resume ?? null, readOnly: !!opts.readOnly, allow: opts.allow ?? null, prompt: opts.prompt, agent: opts.agent ?? null, role: opts.role });
     const base = { code: 0, timedOut: false, sessionId: `s-${opts.step}-${opts.task}-${calls.length}`, usage: null, limitHit: false, authError: false, quota: null };
     const scripted = script(opts, calls.length, root) ?? {};
     const reportText = scripted.reportText ?? (opts.step === "review" ? APPROVED : DONE);
@@ -756,22 +756,234 @@ test("a raised model is marked on its fix round", async (t) => {
   assert.deepEqual(last.map((f) => [f.round, f.model, f.raised]), [[1, "sonnet", false], [2, "sonnet", false], [3, "opus", true]]);
 });
 
-test("a reviewer's ESCALATE: security line lands in the backlog, with no extra session", async (t) => {
-  const root = project(t);
-  let reviews = 0;
-  const flagged = CHANGES.replace("\n", "\nESCALATE: security - builds a file path from user input\n");
-  const s = sessions((o) => (o.step === "review" ? { reportText: ++reviews === 1 ? flagged : APPROVED } : {}));
-  const r = await runEngine(root, { once: true }, deps(s));
-  assert.equal(r.reason, "task done (once)");
-  assert.deepEqual(s.lines(), ["implement 001", "review 001", "fix 001", "review 001"]);
-  assert.doesNotMatch(s.calls[2].prompt, /ESCALATE/);
-  assert.match(mbText(root, "backlog.md"), /\n- security review suggested by the reviewer: builds a file path from user input \(task 001\)\n/);
-});
-
 test("no ESCALATE line, no security entry in the backlog", async (t) => {
   const root = project(t);
   await runEngine(root, { once: true }, deps(sessions()));
   assert.doesNotMatch(mbText(root, "backlog.md"), /security review/);
+});
+
+// ---------- the security review a reviewer asks for ----------
+
+const ESCALATED = "APPROVED\nESCALATE: security - builds a file path from user input\nALL CHECKS PASSED";
+const UNSAFE = "CHANGES REQUIRED\n- src/one.js:9 - ../ leaves the upload folder - blocking\n- src/one.js:12 - the log names the user - should-fix\nALL CHECKS PASSED";
+const isSecurity = (o) => o.agent === "security-reviewer";
+/** Sessions: the general reviewer gives general[0], general[1], ..., the security reviewer security[0], ...: a report, a partial result or a function; then both approve. */
+const reviewers = (general, security = [], other = () => ({})) => {
+  const left = { general: [...general], security: [...security] };
+  return sessions((o, n, root) => {
+    if (o.step !== "review") return other(o, n, root);
+    const x = left[isSecurity(o) ? "security" : "general"].shift();
+    return typeof x === "string" ? { reportText: x } : typeof x === "function" ? x(root, o) : x;
+  });
+};
+const who = (s) => s.calls.map((c) => (isSecurity(c) ? "security" : c.step));
+const once = (root, s) => runEngine(root, { once: true }, deps(s, { warn: () => {} }));
+/** A gate that fails until a fix session removes the marker file. */
+function failingGate(root) {
+  fs.writeFileSync(path.join(root, "check.js"), 'const fs=require("fs"); if (fs.existsSync(".darkforge/offsets/gate-fail")) { console.log("CHECK FAILED: lint"); process.exit(1) } console.log("ALL CHECKS PASSED")\n');
+  git(root, "commit", "-qam", "gate script");
+  fs.mkdirSync(path.join(root, ".darkforge", "offsets"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".darkforge", "offsets", "gate-fail"), "");
+  return (o) => {
+    if (o.step === "fix") fs.rmSync(path.join(root, ".darkforge", "offsets", "gate-fail"), { force: true });
+    return {};
+  };
+}
+
+test("security: an escalated task gets one read-only security review before the merge, and no backlog line", async (t) => {
+  const root = project(t);
+  const s = reviewers([CHANGES.replace("\n", "\nESCALATE: security - builds a file path from user input\n")]);
+  assert.equal((await once(root, s)).reason, "task done (once)");
+  assert.deepEqual(who(s), ["implement", "review", "fix", "review", "security"]);
+  assert.doesNotMatch(s.calls[2].prompt, /ESCALATE/);
+  const c = s.calls[4];
+  assert.deepEqual([c.step, c.role, c.model, c.readOnly, c.allow, c.resume], ["review", "security-reviewer", "opus", true, [], null]);
+  assert.equal(c.prompt, "Security-only review of branch task/001-one against docs/tasks/001-one.md. Base ref: main. The general review is done: apply only your Security additions and run the gate once.");
+  assert.equal(s.calls[3].allow, null);
+  assert.doesNotMatch(mbText(root, "backlog.md"), /security review|task 001/);
+});
+
+test("security: a blocking defect goes to a fix round, the security session re-checks, should-fix lines go to the backlog", async (t) => {
+  const root = project(t);
+  const s = reviewers([ESCALATED.replace("ALL", "src/one.js:1 - long - should-fix\nALL")], [UNSAFE]);
+  assert.equal((await once(root, s)).reason, "task done (once)");
+  assert.deepEqual(who(s), ["implement", "review", "security", "fix", "security"]);
+  assert.match(s.calls[3].prompt, /^Fix these blocking defects:\n- src\/one\.js:9/);
+  assert.equal(s.calls[4].resume, "s-review-001-3");
+  assert.match(s.calls[4].prompt, /^Re-check only these defects and the commits after [0-9a-f]{7,}; run the gate once\.\n- src\/one\.js:9/);
+  const backlog = mbText(root, "backlog.md");
+  for (const l of ["the log names the user", "src/one.js:1 - long"]) assert.equal(backlog.split(l).length, 2, l);
+  assert.equal(git(root, "status", "--porcelain"), "");
+});
+
+test("security: no second pass after a later escalate line", async (t) => {
+  const root = project(t);
+  const s = reviewers([ESCALATED, ESCALATED], [], failingGate(root));
+  assert.equal((await once(root, s)).reason, "task done (once)");
+  assert.deepEqual(who(s), ["implement", "review", "security", "fix", "review"]);
+});
+
+test("security: an escalate line that first appears after a failed gate still gets its pass before the merge", async (t) => {
+  const root = project(t);
+  const s = reviewers([APPROVED, ESCALATED], [UNSAFE], failingGate(root));
+  assert.equal((await once(root, s)).reason, "task done (once)");
+  assert.deepEqual(who(s), ["implement", "review", "fix", "review", "security", "fix", "security"]);
+  assert.match(git(root, "show", "main:memory-bank/backlog.md"), /the log names the user/);
+});
+
+test("security: no extra pass for a task whose reviewer is the security-reviewer", async (t) => {
+  const root = project(t);
+  const pkg = path.join(root, "docs", "tasks", "001-one.md");
+  fs.writeFileSync(pkg, fs.readFileSync(pkg, "utf8").replace("reviewer/opus", "security-reviewer/opus"));
+  git(root, "commit", "-qam", "reviewer");
+  const s = reviewers([], [ESCALATED]);
+  assert.equal((await once(root, s)).reason, "task done (once)");
+  assert.deepEqual(who(s), ["implement", "security"]);
+  assert.doesNotMatch(mbText(root, "backlog.md"), /task 001/);
+});
+
+test("security: a limit stop during the pass or its fix goes on with the security review only", async (t) => {
+  const root = project(t);
+  const first = reviewers([ESCALATED.replace("ALL", "src/one.js:1 - long - should-fix\nALL")], [{ limitHit: true }]);
+  assert.equal((await once(root, first)).reason, "usage limit");
+  assert.deepEqual([readRun(root).current.step, readRun(root).current.security], ["review", "open"]);
+  const second = reviewers([], [UNSAFE], () => ({ limitHit: true }));
+  assert.equal((await once(root, second)).reason, "usage limit");
+  assert.deepEqual(who(second), ["security", "fix"]);
+  const third = reviewers([]);
+  assert.equal((await once(root, third)).reason, "task done (once)");
+  assert.deepEqual(who(third), ["security"]);
+  assert.match(third.calls[0].prompt, /^Security-only review/);
+  assert.match(mbText(root, "backlog.md"), /src\/one\.js:1 - long/);
+});
+
+test("security: what the session changes or commits never reaches the branch, and its approval of that code does not count", async (t) => {
+  const root = project(t);
+  fs.writeFileSync(path.join(root, "a.txt"), "a\n");
+  git(root, "add", "a.txt");
+  git(root, "commit", "-qm", "a");
+  const edits = (r) => fs.writeFileSync(path.join(r, "a.txt"), "by the reviewer\n");
+  const commits = (r) => {
+    fs.writeFileSync(path.join(r, "fix.txt"), "by the reviewer\n");
+    git(r, "add", "fix.txt");
+    git(r, "commit", "-qm", "reviewer fix");
+  };
+  // A new file alone, such as a gate log, is moved away and the report counts.
+  const strays = (r) => fs.writeFileSync(path.join(r, "gate.log"), "x\n");
+  const s = reviewers([ESCALATED], [UNSAFE, edits, strays]);
+  assert.equal((await once(root, s)).reason, "task done (once)");
+  assert.deepEqual(who(s), ["implement", "review", "security", "fix", "security", "security"]);
+  assert.match(s.calls[5].prompt, /^Security-only review/);
+  assert.equal(git(root, "show", "main:a.txt"), "a");
+  assert.equal(git(root, "status", "--porcelain"), "");
+
+  // Task 002, with a file the implementer left uncommitted.
+  const left = (o, n, r) => {
+    if (o.step === "implement") fs.writeFileSync(path.join(r, "a.txt"), "by the implementer\n");
+    return {};
+  };
+  const twice = reviewers([ESCALATED], [(r) => void (edits(r), commits(r)), (r) => void commits(r)], left);
+  assert.equal((await once(root, twice)).reason, "nothing runnable");
+  assert.deepEqual(who(twice), ["implement", "review", "security", "security"]);
+  assert.match(readRun(root).skipped[0].reason, /security review .*changed the code twice/);
+  assert.equal(git(root, "show", "task/002-two:a.txt"), "by the implementer");
+  assert.doesNotMatch(git(root, "ls-tree", "--name-only", "task/002-two"), /fix\.txt/);
+});
+
+test("security: a session that fails or times out twice sets the task aside, whatever its report says", async (t) => {
+  for (const bad of [{ code: 1 }, { timedOut: true }]) {
+    const root = project(t);
+    const s = reviewers([ESCALATED], [bad, bad]);
+    assert.equal((await once(root, s)).reason, "nothing runnable");
+    assert.deepEqual(who(s), ["implement", "review", "security", "security"]);
+    assert.match(readRun(root).skipped[0].reason, /the security review timed out, failed/);
+  }
+});
+
+test("security: a re-check that fails is done again as a whole review", async (t) => {
+  const root = project(t);
+  const s = reviewers([ESCALATED], [UNSAFE, { code: 1 }]);
+  assert.equal((await once(root, s)).reason, "task done (once)");
+  assert.deepEqual(who(s), ["implement", "review", "security", "fix", "security", "security"]);
+  assert.deepEqual([s.calls[5].resume, s.calls[5].prompt], [null, s.calls[2].prompt]);
+});
+
+test("security: an unreadable report is no approval, and the review after it is a whole one", async (t) => {
+  const root = project(t);
+  const s = reviewers([ESCALATED], ["Looks fine to me"]);
+  assert.equal((await once(root, s)).reason, "task done (once)");
+  assert.deepEqual(who(s), ["implement", "review", "security", "fix", "security"]);
+  assert.deepEqual([s.calls[4].resume, s.calls[4].prompt], [null, s.calls[2].prompt]);
+});
+
+test("security: APPROVED with something under a Blocking heading is asked about", async (t) => {
+  const root = project(t);
+  const s = reviewers([ESCALATED], ["APPROVED\nBlocking:\n- the upload name is not checked\nALL CHECKS PASSED", UNSAFE]);
+  assert.equal((await once(root, s)).reason, "task done (once)");
+  assert.deepEqual(who(s), ["implement", "review", "security", "security", "fix", "security"]);
+  assert.match(s.calls[3].prompt, /the upload name is not checked/);
+  assert.equal(s.calls[3].resume, "s-review-001-3");
+});
+
+test("security: defects left after the fix rounds set the task aside; after the answer both reviews are still due", async (t) => {
+  const root = project(t);
+  const s = reviewers([ESCALATED], [UNSAFE, UNSAFE, UNSAFE, UNSAFE]);
+  assert.equal((await once(root, s)).reason, "nothing runnable");
+  assert.match(readRun(root).skipped[0].reason, /fix rounds exhausted: - src\/one\.js:9/);
+  request(root, { action: "answer", q: "Q-01", text: "use basename" });
+  const stopped = reviewers([{ limitHit: true }]);
+  assert.equal((await once(root, stopped)).reason, "usage limit");
+  assert.deepEqual(who(stopped), ["implement", "review"]);
+  const last = reviewers([]);
+  assert.equal((await once(root, last)).reason, "task done (once)");
+  assert.deepEqual(who(last), ["review", "security"]);
+});
+
+test("security: the escalation outlives a question asked before the general review approved", async (t) => {
+  const root = project(t);
+  const asks = (o) => (o.step === "fix" ? { reportText: "QUESTION: which folder?" } : o.step === "decide" ? { reportText: "NEEDS OWNER: business call" } : {});
+  const s = reviewers([CHANGES.replace("\n", "\nESCALATE: security - paths\n")], [], asks);
+  assert.equal((await once(root, s)).reason, "nothing runnable");
+  request(root, { action: "answer", q: "Q-01", text: "uploads" });
+  const last = reviewers([]);
+  assert.equal((await once(root, last)).reason, "task done (once)");
+  assert.deepEqual(who(last), ["implement", "review", "security"]);
+});
+
+test("security: once per task also after a later question, but not for a branch started anew", async (t) => {
+  for (const anew of [false, true]) {
+    const root = project(t);
+    failingGate(root);
+    const s = reviewers([ESCALATED], [], (o, n, r) => {
+      if (o.step === "implement") git(r, "commit", "-q", "--allow-empty", "-m", "work");
+      return o.step === "fix" ? { reportText: "BLOCKED: no linter" } : {};
+    });
+    assert.equal((await once(root, s)).reason, "nothing runnable");
+    assert.deepEqual(who(s), ["implement", "review", "security", "fix"]);
+    if (anew) git(root, "branch", "-D", "task/001-one");
+    fs.rmSync(path.join(root, ".darkforge", "offsets", "gate-fail"));
+    request(root, { action: "answer", q: "Q-01", text: "installed" });
+    const last = reviewers([ESCALATED]);
+    assert.equal((await once(root, last)).reason, "task done (once)");
+    assert.deepEqual(who(last), ["implement", "review", ...(anew ? ["security"] : [])]);
+  }
+});
+
+test("security: a decision the owner rejects during the pass is fixed and re-checked by the general reviewer", async (t) => {
+  const root = project(t);
+  let impl = 0;
+  const rejects = (r) => {
+    request(r, { action: "decision", id: "D-001", verdict: "reject", note: "use B" });
+    return { reportText: UNSAFE };
+  };
+  const s = reviewers([ESCALATED], [rejects], (o) => {
+    if (o.step === "implement") return { reportText: ++impl === 1 ? "QUESTION: A or B?" : DONE };
+    return o.step === "decide" ? { reportText: "DECIDED: A\nReason: fits" } : {};
+  });
+  assert.equal((await once(root, s)).reason, "task done (once)");
+  assert.deepEqual(who(s), ["implement", "decide", "implement", "review", "security", "fix", "security", "fix", "review"]);
+  assert.doesNotMatch(s.calls[5].prompt, /use B/);
+  assert.match(s.calls[7].prompt, /Owner rejected D-001: use B/);
 });
 
 test("a plain run, task next and task begin: the Blocks cell blocks its task, a number in the question's text does not", async (t) => {

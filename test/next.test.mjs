@@ -43,6 +43,14 @@ test("auto-merge pending is not done", (t) => {
   assert.deepEqual(nextTask(root), { kind: "waiting-merge", ids: ["001"] });
 });
 
+test("the tasks an active run skipped are left out, also while it waits for the usage limit", (t) => {
+  const root = project(t);
+  for (const [status, id] of [["running", "003"], ["stopping", "003"], ["waiting", "003"], ["stopped", "001"]]) {
+    fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ status, skipped: [{ task: "001" }] }));
+    assert.equal(nextTask(root).id, id, status);
+  }
+});
+
 test("skipped task and dependents excluded", (t) => {
   const root = project(t, { rows: { "001": "done", "003": "done" } });
   assert.deepEqual(nextTask(root, { skipped: ["002"] }), { kind: "none", skipped: ["002"] });

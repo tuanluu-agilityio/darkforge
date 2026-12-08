@@ -138,14 +138,18 @@ export function toEvents(line, ctx, now = new Date()) {
   if (o.type === "rate_limit_event" && isObj(o.rate_limit_info)) {
     const i = o.rate_limit_info;
     const w = isObj(i.unifiedWindows) ? i.unifiedWindows : {};
+    const num = (v) => (Number.isFinite(v) ? v : null);
+    const window = (v) => (isObj(v) ? { used: num(v.utilization), resetsAt: num(v.resetsAt) } : null);
     const status = typeof i.status === "string" ? i.status : "unknown";
     return [{
       ...base,
       kind: "quota",
       status,
-      fiveHour: Number.isFinite(w.five_hour?.utilization) ? w.five_hour.utilization : null,
-      sevenDay: Number.isFinite(w.seven_day?.utilization) ? w.seven_day.utilization : null,
-      resetsAt: Number.isFinite(i.resetsAt) ? i.resetsAt : null,
+      fiveHour: num(w.five_hour?.utilization),
+      sevenDay: num(w.seven_day?.utilization),
+      // resetsAt is in epoch seconds.
+      resetsAt: num(i.resetsAt),
+      windows: { fiveHour: window(w.five_hour), sevenDay: window(w.seven_day) },
       limitHit: status === "rejected",
       quotaWarning: status !== "allowed" && status !== "rejected",
     }];
@@ -219,7 +223,7 @@ export async function runSession(root, opts, deps = {}) {
       fs.appendFileSync(log, JSON.stringify(e) + "\n");
       if (e.kind === "init" && e.sessionId) out.sessionId = e.sessionId;
       if (e.kind === "quota") {
-        out.quota = { status: e.status, fiveHour: e.fiveHour, sevenDay: e.sevenDay, resetsAt: e.resetsAt };
+        out.quota = { status: e.status, fiveHour: e.fiveHour, sevenDay: e.sevenDay, resetsAt: e.resetsAt, windows: e.windows };
         if (e.limitHit) out.limitHit = true;
         if (e.quotaWarning) out.quotaWarning = true;
       }

@@ -4,6 +4,7 @@ import path from "node:path";
 import { phasePlans, tableRows } from "./dashboard.mjs";
 import { run as exec } from "./exec.mjs";
 import { blockingQuestions } from "./flow.mjs";
+import { isActive } from "./runfile.mjs";
 
 const read = (file) => {
   try {
@@ -17,7 +18,7 @@ const read = (file) => {
 export function runSkipped(root) {
   try {
     const run = JSON.parse(read(path.join(root, ".darkforge", "run.json")) ?? "null");
-    if (!run || !["running", "stopping"].includes(run.status) || !Array.isArray(run.skipped)) return [];
+    if (!isActive(run) || !Array.isArray(run.skipped)) return [];
     return run.skipped.map((s) => (typeof s === "string" ? s : s?.task)).filter((s) => typeof s === "string");
   } catch {
     return [];

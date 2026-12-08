@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_CONFIG } from "../scripts/lib/config.mjs";
 import { spawnStream } from "../scripts/lib/exec.mjs";
+import { limitWait } from "../scripts/lib/limitwait.mjs";
 import { applyInit } from "../scripts/lib/init.mjs";
 import { commandTooLong, pruneRuns, readEnabledPlugins, redact, runSession, runSettings, sessionArgs, toEvents } from "../scripts/lib/session.mjs";
 
@@ -140,6 +141,7 @@ test("quota event carries utilisation", () => {
   assert.equal(q.fiveHour, 0.2);
   assert.equal(q.sevenDay, 0.48);
   assert.equal(q.limitHit, false);
+  assert.deepEqual(q.windows, { fiveHour: { used: 0.2, resetsAt: 1796119800 }, sevenDay: { used: 0.48, resetsAt: 1796421600 } });
 });
 
 test("limit error sets limitHit; allowed_warning sets quotaWarning, not limitHit", () => {
@@ -155,6 +157,26 @@ test("limit error sets limitHit; allowed_warning sets quotaWarning, not limitHit
   assert.equal(res({ is_error: true, api_error_status: 401, result: "x" }).authError, true);
   assert.equal(res({ is_error: true, api_error_status: null, result: "Not logged in" }).authError, true);
   assert.equal(res({ is_error: true, api_error_status: 500, result: "bad credentials file in repo" }).authError, false);
+});
+
+test("a quota event without windows has null for each", () => {
+  const [q] = toEvents(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", unifiedWindows: { five_hour: "x" } } }), ctx);
+  assert.deepEqual(q.windows, { fiveHour: null, sevenDay: null });
+});
+
+test("limitWait: the rejected quota's reset, else the latest reset of a used-up window, else 30 minutes doubled up to 5 hours", () => {
+  const now = 1_796_000_000_000;
+  const MIN = 60_000;
+  const at = (min) => now / 1000 + min * 60;
+  const windows = (five, seven) => ({ fiveHour: five && { used: five[0], resetsAt: at(five[1]) }, sevenDay: seven && { used: seven[0], resetsAt: at(seven[1]) } });
+  const wait = (quota, attempt = 0) => limitWait(quota, now, attempt) / MIN;
+  assert.equal(wait({ status: "rejected", resetsAt: at(10), windows: windows([1, 10], [1, 5000]) }), 11);
+  assert.equal(wait({ status: "rejected", resetsAt: at(-1), windows: windows([0.99, 20], [0.5, 5000]) }), 21);
+  assert.equal(wait({ status: "allowed", resetsAt: at(10), windows: windows([1, 20], [1, 5000]) }, 3), 5001);
+  assert.equal(wait({ status: "allowed", resetsAt: at(10), windows: windows([0.98, 20], null) }), 30);
+  assert.equal(wait({ status: "rejected", resetsAt: null, windows: windows([1, -5], [1, 0]) }, 1), 60);
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 5000].map((n) => wait(null, n)), [30, 60, 120, 240, 300, 300, 300]);
+  assert.equal(wait({ status: "rejected" }), 30);
 });
 
 test("malformed lines give no events", () => {

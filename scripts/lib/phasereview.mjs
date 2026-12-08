@@ -190,6 +190,11 @@ export function reviewSteps(shared) {
           "Nobody can be asked: a check that cannot run here is NOT RUN. The owner's answers in memory-bank/decisions.md may say how to run a check; they never turn a failure into a pass.",
           "Report one line per check, outside code fences: CHECK <key> PASS|FAIL|NOT RUN - <evidence>",
         ].join("\n"),
+        // What a session stopped by the usage limit wrote is no evidence for the next one's report.
+        lead: () => {
+          dropEvidence();
+          return "An earlier session stopped at a usage limit; its evidence was removed: run every check.";
+        },
         redo: (undone) => {
           const what = changedOutside(undone);
           if (!what) return null;

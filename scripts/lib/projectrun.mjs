@@ -123,7 +123,8 @@ export function projectSteps(ctx) {
    * not on the `last` attempt). `undone`: what Node undid after the session, as in run.cleaned. An unreadable report or a timeout is asked for once
    * more in the same session (with what `redo(undone)` says, when it says something: then no report of the first attempt
    * counts), and so is the report of a session that failed; null when that fails too. `fresh` is the prompt for a new session when o.resume cannot be
-   * resumed. keep(sessionId) is called after each session.
+   * resumed. keep(sessionId) is called after each session. o.lead: see limitwait.mjs; what a session that hit the usage limit
+   * changed is in `undone` too.
    * A read-only session may change nothing, in no way: the open branch's documents are committed first, and whatever it
    * changes or commits is undone.
    */
@@ -138,7 +139,7 @@ export function projectSteps(ctx) {
       const undone = getRun().cleaned.slice(cleaned);
       return { r, undone, report: r.timedOut || r.code !== 0 ? null : read(r.reportText, { last, undone }) };
     };
-    let a = await one(o);
+    let a = await one({ ...o, fresh });
     if (!a.report && o.resume && fresh && !a.r.timedOut && a.r.code !== 0) {
       o = { ...o, resume: undefined, prompt: fresh };
       a = await one(o);
@@ -148,7 +149,8 @@ export function projectSteps(ctx) {
     if (a.report && !retry) return a.report;
     const again = retry ?? `Your last session ended without a report that can be read. Finish the work if it is not done, then report again. First line: ${format}.`;
     const resume = a.r.sessionId ?? undefined;
-    return (await one({ ...o, resume, prompt: resume ? again : [fresh ?? o.prompt, ...(retry ? [retry] : [])].join("\n") }, true)).report;
+    const anew = [fresh ?? o.prompt, ...(retry ? [retry] : [])].join("\n");
+    return (await one({ ...o, resume, prompt: resume ? again : anew, fresh: anew }, true)).report;
   }
 
   /** Set phase n aside with a question; what is on the open branch is committed there. */
@@ -246,6 +248,19 @@ export function projectSteps(ctx) {
     return [...phasePlans(root).map((p) => p.n), ...drafts];
   };
 
+  /** Undo the chief's edit of the roadmap. Returns where a copy of it is, or "". */
+  function undoRoadmap(id) {
+    if (!dirty(ROADMAP_PATH)) return "";
+    let kept = "";
+    if (fs.existsSync(path.join(root, ROADMAP_PATH))) {
+      kept = `.darkforge/runs/${getRun().id}/roadmap-${id}-${Date.now()}.md`;
+      fs.mkdirSync(path.dirname(path.join(root, kept)), { recursive: true });
+      fs.copyFileSync(path.join(root, ROADMAP_PATH), path.join(root, kept));
+    }
+    git1(["restore", "--source=HEAD", "--staged", "--worktree", "--", ROADMAP_PATH]);
+    return kept;
+  }
+
   /**
    * Undo the roadmap edit and drop the branch: { kept }, where a copy of the edit is (or ""), or { stop }. Owner's
    * answers written to the memory bank meanwhile move to the base; a branch with anything else uncommitted on it stays.
@@ -254,15 +269,7 @@ export function projectSteps(ctx) {
     const branch = roadmapBranch(id);
     const on = git1(["branch", "--show-current"]).stdout.trim();
     if (on !== branch) return { stop: `${id} is active, but ${on || "a detached HEAD"} is checked out; switch to ${branch} and start darkforge run --all again` };
-    let kept = "";
-    if (dirty(ROADMAP_PATH)) {
-      if (fs.existsSync(path.join(root, ROADMAP_PATH))) {
-        kept = `.darkforge/runs/${getRun().id}/roadmap-${id}-${Date.now()}.md`;
-        fs.mkdirSync(path.dirname(path.join(root, kept)), { recursive: true });
-        fs.copyFileSync(path.join(root, ROADMAP_PATH), path.join(root, kept));
-      }
-      git1(["restore", "--source=HEAD", "--staged", "--worktree", "--", ROADMAP_PATH]);
-    }
+    const kept = undoRoadmap(id);
     const head = () => git1(["rev-parse", "HEAD"]).stdout.trim();
     const start = head();
     commit(["memory-bank"], "docs: owner records");
@@ -329,6 +336,10 @@ export function projectSteps(ctx) {
           ...(again ? ["The roadmap was restructured just before this; RESTRUCTURE is not available now."] : []),
           `First line of your report: ${format}.`,
         ].join("\n"),
+        // A new chief judges the roadmap as it is, not a half-made change; a resumed one knows its own edit.
+        lead: (resumed) => {
+          if (!resumed) undoRoadmap(id);
+        },
       },
       (text) => {
         const r = parseChief(text, allowed);

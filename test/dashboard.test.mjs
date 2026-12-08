@@ -382,6 +382,22 @@ test("collect includes run activity without contents", (t) => {
   assert.equal(d.run.autoDecisions[0].id, "D-001");
 });
 
+test("collect: a run that waits for the usage limit is active, not stalled, and says until when", (t) => {
+  const root = project(t);
+  const until = "2026-12-14T03:00:00.000Z";
+  const old = new Date(Date.now() - 20 * 60_000).toISOString();
+  const run = { id: "r1", status: "waiting", waitUntil: until, pid: process.pid, heartbeat: new Date().toISOString(), startedAt: old, current: { task: "002", step: "review" } };
+  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify(run));
+  const d = collect(root);
+  assert.deepEqual([d.run.status, d.run.active, d.run.waitUntil, d.run.stalled, d.run.summary], ["waiting", true, until, false, null]);
+  assert.equal(d.flow.mode, "run");
+  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ ...run, status: "stopped" }));
+  assert.deepEqual([collect(root).run.active, collect(root).run.waitUntil], [false, null]);
+  const page = fs.readFileSync(new URL("../templates/dashboard.html", import.meta.url), "utf8");
+  assert.match(page, /const running=\(\)=>!!DATA\.run\?\.active;/);
+  assert.doesNotMatch(page, /status===?"(running|stopping)"/);
+});
+
 test("collect has run null without run.json; a finished run carries its summary", (t) => {
   const root = project(t);
   assert.equal(collect(root).run, null);

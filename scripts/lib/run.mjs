@@ -15,6 +15,7 @@ import { parkTask, startTask } from "./task.mjs";
 import { prLanding } from "./prland.mjs";
 import { oneLine, sessionLimits } from "./sessionlimits.mjs";
 import { readRecords } from "./ledger.mjs";
+import { limitWaits } from "./limitwait.mjs";
 import { nextTask, progressRows, prOpen, unknownDepsText } from "./next.mjs";
 import { approvalStatus } from "./project.mjs";
 import { phaseSections } from "./phasereview.mjs";
@@ -28,7 +29,7 @@ import { pruneRuns, runSession as realRunSession } from "./session.mjs";
 import { readState, writeState } from "./state.mjs";
 import { DIRTY_PATHSPEC, gateNotConfigured } from "./gate.mjs";
 import { sweepTemp } from "./atomic.mjs";
-import { HEARTBEAT_MS, pidAlive, readRun, restartPending, runLock, runView, writeRun } from "./runfile.mjs";
+import { HEARTBEAT_MS, isActive, localTime, pidAlive, readRun, restartPending, runLock, runView, writeRun } from "./runfile.mjs";
 
 export { HEARTBEAT_MS, pidAlive, readRun, runLock, runView, writeRun };
 import { phasePlans } from "./dashboard.mjs";
@@ -224,6 +225,7 @@ export function writeSummary(root, run) {
       L.push(`- ${c.task ?? "-"} ${c.step}: ${[...files, ...commits, ...branches].join("; ")}`);
     }
   }
+  if (run.waits?.length) L.push("", "## Waits for the usage limit", "", ...run.waits.map((w) => `- ${w.task ?? "-"} ${w.step}: ${localTime(w.at)}, until ${localTime(w.until)}`));
   if (run.localMode && run.tasks?.some((t) => t.result === "merged")) {
     L.push("", "## Not pushed (local mode)", "", `Merges stayed on the local ${run.baseBranch}. To publish them: \`git push ${run.remote} ${run.baseBranch}\``);
   }
@@ -339,6 +341,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
       autoDecisions: keep("autoDecisions", []),
       tasks: keep("tasks", []),
       cleaned: keep("cleaned", []),
+      // Waits for the usage limit: [{ task, step, at, until }]; waitUntil is set while the status is `waiting`.
+      waits: keep("waits", []),
+      waitUntil: null,
       questions: always("questions", []),
       answered: always("answered", []),
       answers: always("answers", {}),
@@ -478,9 +483,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
     }
   };
 
-  /** Between sessions: free space, requests, then budget. Throws Halt to stop. */
-  const checkpoint = () => {
-    diskCheck();
+  /** Handle what the owner asked for; a stop request throws Halt. */
+  const ownerRequests = () => {
     for (const r of takeRequests(root)) {
       if (r.action === "stop") {
         // A stop written before this run started (e.g. after stop --now killed the engine) is stale.
@@ -489,15 +493,20 @@ export async function runEngine(root, opts = {}, deps = {}) {
       else if (r.action === "answer") applyAnswer(r);
       else if (r.action === "decision") applyDecision(r);
     }
-    save({ spent: spent() });
     if (run.status === "stopping") throw new Halt(STOP.owner);
+  };
+
+  /** Between sessions: free space, requests, then budget. Throws Halt to stop. */
+  const checkpoint = () => {
+    diskCheck();
+    ownerRequests();
+    save({ spent: spent() });
     if (budget > 0 && run.spent >= budget) throw new Halt(STOP.budget);
   };
 
   const { treeState, undoReadOnly, checkoutState, undoOutside } = sessionLimits({ root, git1, currentBranch, getRun: () => run, save, warn, Fatal });
 
-  /** One claude session. o.readOnly: it may change nothing; o.allow: only these paths (a prefix ends in "/"), and no commit. */
-  const session = async (o) => {
+  const startSession = async (o) => {
     const limited = o.allow ? checkoutState() : null;
     const before = o.readOnly && !limited ? treeState() : null;
     let r;
@@ -510,7 +519,28 @@ export async function runEngine(root, opts = {}, deps = {}) {
       else if (before) undoReadOnly(before, o);
     }
     if (run.current?.sessionPid !== undefined) save({ current: { ...run.current, sessionPid: null } });
-    if (r.quota) save({ quota: { ...r.quota, at: now().toISOString() } });
+    if (r.quota) {
+      // The last known state of each window: the event of a rejected session may lack them.
+      const last = (k) => r.quota.windows?.[k] ?? run.quota?.windows?.[k] ?? null;
+      save({ quota: { ...r.quota, windows: { fiveHour: last("fiveHour"), sevenDay: last("sevenDay") }, at: now().toISOString() } });
+    }
+    return r;
+  };
+
+  const repeatAfterLimit = limitWaits({
+    getRun: () => run, save, now, sleep, warn, start: startSession, checkpoint, ownerRequests, needApproval: () => needApproval(),
+    // With a step open nothing but a session commits here; between tasks the owner's requests do.
+    checkout: () => `${currentBranch() || "a detached HEAD"}${onBase() ? "" : ` at ${git1(["rev-parse", "HEAD"]).stdout.trim()}`}`,
+    changed: (was) => new Halt(`${STOP.limit}: the checkout changed while the run waited; it was on ${was}. Check it, then start darkforge run --all again`),
+  });
+
+  /**
+   * One claude session. o.readOnly: it may change nothing; o.allow: only these paths (a prefix ends in "/"), and no commit.
+   * A whole-project run waits for a usage limit to reset and starts the session again; fresh and lead: see limitwait.mjs.
+   */
+  const session = async ({ fresh, lead, ...o }) => {
+    let r = await startSession(o);
+    if (opts.all && config.run.waitOnLimit) r = await repeatAfterLimit(r, o, { fresh, lead });
     if (r.limitHit) throw new Halt(STOP.limit);
     if (r.authError) throw new Halt(STOP.auth);
     return r;
@@ -770,6 +800,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
             model: impl.model,
             resume: run.current?.implementerSession ?? undefined,
             prompt: `Owner policy decision ${dId}: ${dec.choice}. Continue.`,
+            fresh: `Owner policy decision ${dId}: ${dec.choice}. Continue ${pkg.rel} on branch ${branch}.`,
           });
           cur({ implementerSession: again.sessionId ?? run.current?.implementerSession });
           b2 = parseBuilderReport(again.reportText);
@@ -788,7 +819,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
       checkpoint();
       const cleaned = run.cleaned.length;
       const r = await session({
-        task: id, step: "review", phase: "review", role: by.agent, agent: by.agent, model: by.model, readOnly: true, ...by.limits, resume: resume ?? undefined, prompt,
+        task: id, step: "review", phase: "review", role: by.agent, agent: by.agent, model: by.model, readOnly: true, ...by.limits, resume: resume ?? undefined, prompt, fresh: by.prompt,
       });
       cur({ [by.key]: r.sessionId ?? run.current?.[by.key] });
       return { ...r, failed: r.timedOut || (by === security && (r.code !== 0 || changedCode(run.cleaned.slice(cleaned)))) };
@@ -874,8 +905,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
       // Why each round happened and who fixed it, for the dashboard and the merged task's record.
       const fixes = [...(run.current?.fixes ?? []), { round, why: oneLine(lines[0] ?? ""), model: impl.model, raised: raisedNow }];
       cur({ model: impl.model, agent: impl.agent, fixes });
-      const prompt = `Fix these blocking defects:\n${lines.join("\n")}${resume ? "" : `\nPackage: ${pkg.rel} on branch ${branch}.`}`;
-      const r = await session({ task: id, step: "fix", phase: "fix", role: impl.agent, agent: impl.agent, model: impl.model, resume: resume ?? undefined, prompt });
+      const order = `Fix these blocking defects:\n${lines.join("\n")}`;
+      const fresh = `${order}\nPackage: ${pkg.rel} on branch ${branch}.`;
+      const r = await session({ task: id, step: "fix", phase: "fix", role: impl.agent, agent: impl.agent, model: impl.model, resume: resume ?? undefined, prompt: resume ? order : fresh, fresh });
       cur({ implementerSession: r.sessionId ?? run.current?.implementerSession, model: impl.model });
       if (!(await settle(r))) return null;
       if (notes.length) save({ rejectNotes: { ...run.rejectNotes, [id]: run.rejectNotes[id].filter((n) => !notes.includes(n)) } });
@@ -1167,7 +1199,7 @@ export function spawnEngine(root, args, { stdio = "inherit", onChild = () => {} 
 
 /**
  * Keep a run alive: start the engine (deps.attempt() -> { code, pid }), and when it crashed (exit code 1 with
- * run.json saying `crashed`, or still `running` under the dead engine's pid) start it again after a backoff,
+ * run.json saying `crashed`, or still active under the dead engine's pid) start it again after a backoff,
  * at most run.maxRestarts times in a row. The engine continues the same run id, so its step and the tokens
  * already counted against the budget carry over. Any other exit is final. Returns the exit code.
  */
@@ -1195,7 +1227,7 @@ export async function superviseRun(root, deps = {}) {
     const { code, pid } = await attempt();
     if (code !== 1) return code;
     const r = readRun(root);
-    const died = !!r && r.pid === pid && (r.status === "running" || r.status === "stopping") && !pidAlive(pid);
+    const died = !!r && r.pid === pid && isActive(r) && !pidAlive(pid);
     if (!r || r.pid !== pid || !(r.status === "crashed" || died)) return code;
     const why =
       r.status === "crashed" && r.reason
@@ -1239,7 +1271,7 @@ export async function runCommand(args, ctx) {
       ctx.stdout("no run yet\n");
       return 0;
     }
-    const lines = [`run ${r.id}: ${r.status}${r.reason ? ` (${r.reason})` : ""}`];
+    const lines = [`run ${r.id}: ${r.status}${r.status === "waiting" ? ` until ${localTime(r.waitUntil)}` : ""}${r.reason ? ` (${r.reason})` : ""}`];
     if (r.current?.task) lines.push(`task ${r.current.task}, step ${r.current.step}, round ${r.current.round ?? 0}`);
     lines.push(`tokens ${r.spent ?? 0}${r.budget ? ` of ${r.budget}` : ""}`);
     for (const s of r.skipped ?? []) lines.push(`skipped ${s.task}: ${s.reason}`);

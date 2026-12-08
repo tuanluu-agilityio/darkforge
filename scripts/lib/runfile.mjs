@@ -47,7 +47,8 @@ export function pidAlive(pid) {
 export const HEARTBEAT_MS = 60_000;
 const HEARTBEAT_STALE_MS = 5 * HEARTBEAT_MS;
 
-const isActive = (r) => !!r && (r.status === "running" || r.status === "stopping");
+/** run.json says that an engine owns the run; `waiting` is a whole-project run that waits for the usage limit. */
+export const isActive = (r) => !!r && ["running", "stopping", "waiting"].includes(r.status);
 const isStale = (r, now) => {
   const beat = Date.parse(r.heartbeat ?? "");
   return !(pidAlive(r.pid) && Number.isFinite(beat) && now - beat < HEARTBEAT_STALE_MS);
@@ -62,6 +63,14 @@ export function runLock(root, now = Date.now()) {
   if (!isActive(r)) return { held: false, pid: null, stale: false };
   const stale = isStale(r, now);
   return { held: !stale, pid: r.pid ?? null, stale };
+}
+
+/** "2026-12-09 05:04" in local time. */
+export function localTime(iso) {
+  const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime())) return "an unknown time";
+  const two = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
 /** True while `darkforge run` waits to start a crashed engine again. */

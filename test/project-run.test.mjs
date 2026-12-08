@@ -13,7 +13,7 @@ import { specHash } from "../scripts/lib/project.mjs";
 import { lintMemory } from "../scripts/lib/memory.mjs";
 import { planProblems } from "../scripts/lib/plancheck.mjs";
 import { phaseChecks, phaseTokens, projectSteps } from "../scripts/lib/projectrun.mjs";
-import { readRun, runEngine, writeRequest, writeRun } from "../scripts/lib/run.mjs";
+import { readRun, runEngine, runLock, writeRequest, writeRun } from "../scripts/lib/run.mjs";
 import { allowedPath } from "../scripts/lib/sessionlimits.mjs";
 import { readState, writeState } from "../scripts/lib/state.mjs";
 import { startTask } from "../scripts/lib/task.mjs";
@@ -37,6 +37,8 @@ const packageText = (id) => `# Task ${id}: T${id}\n\nAgent: builder · Model: so
 const row = (id, status = "done") => `| ${id} | task/${id}-x | orchestrator | - | ${status} | - |\n`;
 const approval = (spec) => JSON.stringify({ id: "A1", approvedAt: "2026-12-01T00:00:00Z", files: { "docs/spec.md": specHash(spec) }, changes: [] });
 
+/** A usage limit ends the run. */
+const STOPS = { waitOnLimit: false };
 const PHASES = { 1: "none", 2: "1", 3: "none" };
 const ONE = { 1: { "001": "none", "002": "001" } };
 
@@ -174,7 +176,7 @@ test("--all and --once or --package-only print the usage", async (t) => {
 });
 
 test("an open phase step: a plain run refuses and keeps it, with run.phases; --all continues it", async (t) => {
-  const root = projectRepo(t, { planned: {} });
+  const root = projectRepo(t, { planned: {}, run: STOPS });
   let ended = false;
   const carries = [];
   const steps = fakeSteps({
@@ -450,7 +452,7 @@ test("--all: a PR that never merges stops the run; requests are handled meanwhil
 });
 
 test("--all: an answer and a rejected decision that arrive during the wait are both kept", async (t) => {
-  const { root } = autoHub(t, { tasks: { "001": "none", "002": "none" }, queuePolls: 1, squash: true });
+  const { root } = autoHub(t, { tasks: { "001": "none", "002": "none" }, queuePolls: 1, squash: true, config: { run: STOPS } });
   const s = sessions((o) => {
     if (o.task === "001" && o.step === "implement" && !o.prompt.startsWith("Owner answer")) return { reportText: "BLOCKED: need a key" };
     if (o.step === "package") return { limitHit: true };
@@ -1232,7 +1234,7 @@ test("plan: an owner's answer that arrives while the roadmap branch is open reac
 
 test("plan: an interrupted chief, manager or checker is started again; finished sessions are not", async (t) => {
   for (const step of ["chief", "manager", "plan-check"]) {
-    const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+    const root = projectRepo(t, { phases: { 1: "none" }, planned: {}, run: STOPS });
     let hit = false;
     const s = planners((o, r) => {
       if (o.step !== step || hit) return undefined;
@@ -1434,7 +1436,7 @@ for (const [name, first] of Object.entries(overridden)) {
 }
 
 test("review: the third failing review asks the owner; phase 3 goes on; the answer starts a new review and a new count", async (t) => {
-  const root = projectRepo(t, { planned: { 1: { "001": "none" }, 3: { "005": "none" } } });
+  const root = projectRepo(t, { planned: { 1: { "001": "none" }, 3: { "005": "none" } }, run: STOPS });
   // A stop between the reviews does not start the count again.
   let stopped = false;
   const once = everyone((o, r) => {
@@ -1603,7 +1605,7 @@ test("review: APPROVED with a blocking line that names no place is asked again; 
 
 test("review: code committed on the branch between a stop and the next run is reviewed from the start", async (t) => {
   for (const step of ["verify", "end"]) {
-    const root = projectRepo(t, ONE_TASK);
+    const root = projectRepo(t, { ...ONE_TASK, run: STOPS });
     let hit = false;
     const s = everyone((o) => {
       if (o.step !== step || hit) return undefined;
@@ -1764,7 +1766,7 @@ test("review: a refused finish takes the records back and asks; the answer finis
 
 test("review: a limit stop in each session; finished sessions are not repeated", async (t) => {
   for (const step of ["review", "verify", "end", "fix"]) {
-    const root = projectRepo(t, ONE_TASK);
+    const root = projectRepo(t, { ...ONE_TASK, run: STOPS });
     let hit = false;
     const s = everyone((o) => {
       if (o.step === step && isReview(o) && !hit) {
@@ -1826,7 +1828,7 @@ test("review: a decision rejected while fix tasks are set aside waits for them: 
 });
 
 test("review: an interrupted review whose row is on the base already is not continued under its id", async (t) => {
-  const root = projectRepo(t, ONE_TASK);
+  const root = projectRepo(t, { ...ONE_TASK, run: STOPS });
   let hit = false;
   const s = everyone((o) => {
     if (o.step !== "verify" || hit) return undefined;
@@ -1944,4 +1946,259 @@ test("phaseChecks: the phase's own checks first, then those of reviewed phases",
   assert.deepEqual(phaseChecks(root, 3), [{ key: "R3.1", check: "check 3" }]);
   fs.appendFileSync(path.join(root, "memory-bank", "progress.md"), row("P1R", "changes required") + row("P2R2"));
   assert.deepEqual(phaseChecks(root, 3).map((c) => c.key), ["R3.1", "R2.1"]);
+});
+
+// ---------- waiting for the usage limit ----------
+
+const NOTE = "An earlier session stopped at a usage limit; continue from what is on the branch.\n";
+const LIMIT = { code: 1, limitHit: true, reportText: "usage limit reached" };
+const MINUTE = 60_000;
+/** A clock that only `sleep` moves; during(k) runs in the k-th sleep. */
+function clock(during = () => {}, start = Date.now()) {
+  const c = { at: start, sleeps: [] };
+  c.now = () => new Date(c.at);
+  c.sleep = async (ms) => {
+    c.at += ms;
+    c.sleeps.push(ms);
+    assert.ok(c.sleeps.length < 100_000, "the wait does not end");
+    await during(c.sleeps.length);
+  };
+  return c;
+}
+const timed = (c) => ({ now: c.now, sleep: c.sleep });
+/** script(o, root) gives the result of the first `times` sessions that `match`. */
+const first = (match, script, times = 1) => {
+  let n = 0;
+  return (o, root) => (match(o) && n++ < times ? script(o, root) : undefined);
+};
+
+test("limit: an implementer that hits the limit waits for the reset and is started again; the summary has the wait", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  const seen = [];
+  const c = clock((k) => k === 1 && seen.push(readRun(root), runLock(root)));
+  const resetsAt = Math.ceil(c.at / 1000) + 600;
+  const half = first((o) => o.step === "implement", (_o, r) => {
+    put(r, "src/half.js", "1\n");
+    return { ...LIMIT, quota: { status: "rejected", resetsAt } };
+  });
+  const s = planners((o, r) => half(o, r) ?? (o.step === "implement" ? void commit(r, "whole") : undefined));
+  const r = await all(root, deps(s, fakeSteps(), timed(c)));
+  assert.equal(r.reason, "project done");
+  assert.deepEqual(s.lines, ["implement 001", "implement 001", "review 001"]);
+  const [before, again] = s.of("implement");
+  assert.equal(again.prompt, NOTE + before.prompt);
+  assert.equal(again.resume, undefined);
+  const until = new Date((resetsAt + 60) * 1000).toISOString();
+  assert.deepEqual([seen[0].status, seen[0].waitUntil, seen[0].current.step, seen[0].current.sessionPid ?? null], ["waiting", until, "implement", null]);
+  assert.equal(seen[1].held, true, "no second run starts");
+  assert.ok(Math.max(...c.sleeps) <= 5000);
+  assert.ok(c.at >= Date.parse(until) && c.at < Date.parse(until) + 5000);
+  assert.equal(readRun(root).waitUntil, null);
+  assert.deepEqual(readRun(root).waits.map((w) => [w.task, w.step, w.until]), [["001", "implement", until]]);
+  assert.match(fs.readFileSync(r.summaryFile, "utf8"), /## Waits for the usage limit\n\n- 001 implement: /);
+  assert.ok(git(root, "ls-tree", "-r", "--name-only", "main").includes("src/half.js"));
+});
+
+test("limit: a fake clock that jumps (a computer that slept) ends the wait at the next look", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  const c = clock((k) => k === 3 && (c.at += 8 * 24 * 60 * MINUTE));
+  const s = planners(first((o) => o.step === "implement", () => ({ ...LIMIT, quota: { status: "rejected", resetsAt: Math.ceil(c.at / 1000) + 7 * 24 * 3600 } })));
+  assert.equal((await all(root, deps(s, fakeSteps(), timed(c)))).reason, "project done");
+  assert.equal(c.sleeps.length, 3);
+});
+
+test("limit: without a reset time the wait doubles, and starts again after a session got through", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  const twice = first((o) => o.step === "implement", () => LIMIT, 2);
+  const once = first((o) => o.step === "review", () => LIMIT);
+  const s = planners((o, r) => twice(o, r) ?? once(o, r));
+  assert.equal((await all(root, deps(s, fakeSteps(), timed(clock())))).reason, "project done");
+  assert.deepEqual(readRun(root).waits.map((w) => (Date.parse(w.until) - Date.parse(w.at)) / MINUTE), [30, 60, 30]);
+  // A read-only prompt is repeated as it was.
+  const [before, again] = s.of("review");
+  assert.equal(again.prompt, before.prompt);
+});
+
+test("limit: the chief is started again from the roadmap as it was", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  const s = planners((() => {
+    let n = 0;
+    return (o, r) => {
+      if (o.step !== "chief") return undefined;
+      if (n++) return void assert.equal(read(r, "docs/roadmap.md"), roadmapText({ 1: "none" }));
+      put(r, "docs/roadmap.md", "# half\n");
+      put(r, "src/a.js", "outside\n");
+      return LIMIT;
+    };
+  })());
+  const waiting = [];
+  const c = clock((k) => k === 1 && waiting.push(exists(root, "src/a.js"), readRun(root).status));
+  assert.equal((await plan(root, s, timed(c))).reason, "project done");
+  assert.deepEqual(s.lines.slice(0, 3), ["chief RM01", "chief RM01", "manager P1"]);
+  assert.deepEqual(waiting, [false, "waiting"]);
+  assert.deepEqual(s.of("chief")[1].allow, ["docs/roadmap.md"]);
+  assert.ok(s.of("chief")[1].prompt.startsWith(NOTE));
+});
+
+test("limit: the approval is checked before a waiting chief is started again", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  const c = clock((k) => k === 1 && fs.appendFileSync(path.join(root, "docs", "spec.md"), "more\n"));
+  const s = planners(first((o) => o.step === "chief", () => LIMIT));
+  assert.equal((await plan(root, s, timed(c))).reason, "approval changed");
+  assert.deepEqual(s.lines, ["chief RM01"]);
+});
+
+test("limit: a stop request ends the wait; the next run tries the session at once", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  const c = clock((k) => k === 2 && writeRequest(root, "stop"));
+  const s = planners(first((o) => o.step === "review", () => LIMIT));
+  const r = await all(root, deps(s, fakeSteps(), timed(c)));
+  assert.deepEqual([r.status, r.reason, c.sleeps.length, readRun(root).waitUntil], ["stopped", "stopped by owner", 2, null]);
+  const later = clock();
+  assert.equal((await all(root, deps(s, fakeSteps(), timed(later)))).reason, "project done");
+  assert.deepEqual(s.lines, ["implement 001", "review 001", "review 001"]);
+  assert.deepEqual(later.sleeps, []);
+});
+
+test("limit: an engine killed while it waits: the next one takes the run over and tries the session at once", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  const s = planners(first((o) => o.step === "review", () => LIMIT));
+  const c = clock(() => {
+    throw new Error("killed");
+  });
+  await assert.rejects(all(root, deps(s, fakeSteps(), timed(c))), /killed/);
+  // As a kill leaves it.
+  const { id } = writeRun(root, { status: "waiting", pid: 999999, waitUntil: new Date(Date.now() + 3600_000).toISOString() });
+  const later = clock();
+  assert.equal((await all(root, deps(s, fakeSteps(), timed(later)))).reason, "project done");
+  assert.deepEqual([later.sleeps.length, readRun(root).id, readRun(root).waitUntil], [0, id, null]);
+});
+
+test("limit: an answer and a rejected decision are handled during the wait, and the open branch gets no commit from them", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: { 1: { "001": "none" } } });
+  fs.appendFileSync(path.join(root, "memory-bank", "decisions.md"), "| D-009 | 2026-12-01 | (auto, pending owner) a. Reason: b | 001 |\n");
+  commit(root, "decision");
+  let head;
+  const c = clock((k) => {
+    if (k === 1) {
+      head = git(root, "rev-parse", "HEAD");
+      writeRequest(root, "answer", { q: "Q-09", text: "blue" });
+      writeRequest(root, "decision", { id: "D-009", verdict: "reject", note: "use B" });
+    }
+    if (k !== 2) return;
+    assert.deepEqual(readRun(root).rejectNotes["001"], ["Owner rejected D-009: use B"]);
+    assert.match(read(root, "memory-bank/decisions.md"), /Answer to Q-09: blue/);
+    assert.equal(git(root, "rev-parse", "HEAD"), head);
+  });
+  const s = planners(first((o) => o.step === "review", () => LIMIT));
+  assert.equal((await all(root, deps(s, fakeSteps(), timed(c)))).reason, "project done");
+  assert.deepEqual(s.lines, ["implement 001", "review 001", "review 001", "fix 001", "review 001"]);
+  assert.match(git(root, "show", "main:memory-bank/decisions.md"), /Answer to Q-09: blue/);
+});
+
+test("limit: between tasks an answer is committed on the base during the wait, and the run goes on", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  fs.appendFileSync(path.join(root, "memory-bank", "decisions.md"), "| D-009 | 2026-12-01 | (auto, pending owner) a. Reason: b | 001 |\n");
+  commit(root, "decision");
+  writeRequest(root, "decision", { id: "D-009", verdict: "reject", note: "use B" });
+  const c = clock((k) => {
+    if (k === 1) writeRequest(root, "answer", { q: "Q-09", text: "blue" });
+    if (k === 2) assert.match(git(root, "show", "main:memory-bank/decisions.md"), /Answer to Q-09: blue/);
+  });
+  const limit = first((o) => o.step === "package", () => LIMIT);
+  const s = planners((o, r) => limit(o, r) ?? (o.step === "package" ? void addFixTask(r, 1, "002") : undefined));
+  assert.equal((await all(root, deps(s, fakeSteps(), timed(c)))).reason, "project done");
+  assert.deepEqual(s.lines.slice(0, 2), ["package null", "package null"]);
+  assert.deepEqual(readRun(root).followUps, []);
+});
+
+test("limit: tokens of the limited session count: a budget that is reached stops the run instead of waiting", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  const c = clock();
+  const s = planners(first((o) => o.step === "implement", (_o, r) => {
+    fs.appendFileSync(path.join(r, ".darkforge", "ledger.jsonl"), `${JSON.stringify({ task: "001", tokens: 150 })}\n`);
+    return LIMIT;
+  }));
+  const r = await runEngine(root, { all: true, budget: 100 }, deps(s, fakeSteps(), timed(c)));
+  assert.deepEqual([r.reason, readRun(root).spent, c.sleeps], ["budget reached", 150, []]);
+});
+
+test("limit: a checkout that the owner changed during the wait stops the run before the session", async (t) => {
+  for (const change of [(r) => git(r, "switch", "-q", "main"), (r) => git(r, "commit", "-q", "--allow-empty", "-m", "owner")]) {
+    const root = projectRepo(t, ONE_TASK);
+    const c = clock((k) => k === 1 && change(root));
+    const s = planners(first((o) => o.step === "review", () => LIMIT));
+    assert.match((await all(root, deps(s, fakeSteps(), timed(c)))).reason, /^usage limit: the checkout changed while the run waited; it was on task\/001-t001 /);
+    assert.deepEqual(s.lines, ["implement 001", "review 001"]);
+  }
+});
+
+test("limit: a resumed session is resumed again; when that fails a new one gets the whole order", async (t) => {
+  for (const gone of [false, true]) {
+    const root = projectRepo(t, ONE_TASK);
+    let fixes = 0;
+    let reviews = 0;
+    const s = planners((o) => {
+      if (o.step === "review" && ++reviews === 1) return { reportText: "CHANGES REQUIRED\nsrc/a.js:1 x blocking" };
+      if (o.step === "review" && reviews === 2) return LIMIT;
+      if (o.step === "fix" && ++fixes === 1) return LIMIT;
+      return gone && o.resume ? { code: 1, reportText: "No conversation found" } : undefined;
+    });
+    assert.equal((await all(root, deps(s, fakeSteps(), timed(clock())))).reason, "project done");
+    const fix = s.of("fix");
+    const review = s.of("review");
+    assert.deepEqual(fix.map((o) => o.resume ?? null), ["s-implement-001", "s-implement-001", ...(gone ? [null] : [])]);
+    assert.deepEqual(review.map((o) => o.resume ?? null), [null, "s-review-001", "s-review-001", ...(gone ? [null] : [])]);
+    assert.equal(fix[1].prompt, NOTE + fix[0].prompt);
+    if (!gone) continue;
+    assert.match(fix[2].prompt, /^An earlier session[^]*src\/a\.js:1 x blocking\nPackage: docs\/tasks\/001-t001\.md on branch/);
+    assert.equal(review[3].prompt, review[0].prompt);
+  }
+});
+
+test("limit: evidence that a limited verifier left does not make a later bare PASS count", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  let n = 0;
+  const s = everyone((o, r) => {
+    if (o.step !== "verify") return undefined;
+    n += 1;
+    if (n === 1) return { ...verified(r, o), ...LIMIT };
+    if (n > 2) return verified(r, { ...o, prompt: s.of("verify")[0].prompt });
+    assert.equal(exists(r, evidenceOf(1)), false);
+    return { reportText: "CHECK R1.1 PASS - as before" };
+  });
+  assert.equal((await real(root, s, timed(clock()))).reason, "project done");
+  const [, again, third] = s.of("verify");
+  assert.match(again.prompt, /^An earlier session stopped at a usage limit; its evidence was removed: run every check\./);
+  assert.deepEqual(again.allow, ["docs/testing/"]);
+  assert.match(third.prompt, /ended without a report that can be read/);
+});
+
+test("limit: what a limited verifier changed outside its rights is undone before the wait, and the checks run again", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  let n = 0;
+  const s = everyone((o, r) => {
+    if (o.step !== "verify") return undefined;
+    n += 1;
+    if (n === 1) {
+      put(r, "src/a.js", "patched\n");
+      return LIMIT;
+    }
+    return verified(r, { ...o, prompt: s.of("verify")[0].prompt });
+  });
+  const undone = [];
+  const c = clock((k) => k === 1 && undone.push(exists(root, "src/a.js")));
+  assert.equal((await real(root, s, timed(c))).reason, "project done");
+  assert.deepEqual(undone, [false]);
+  assert.equal(s.of("verify").length, 3);
+  assert.match(s.of("verify")[2].prompt, /^Your changes outside docs\/testing\/ \(src\/a\.js\) were undone/);
+});
+
+test("limit: run.waitOnLimit false, and a plain run, stop", async (t) => {
+  for (const [run, opts] of [[STOPS, { all: true }], [{}, {}], [{}, { once: true }]]) {
+    const root = projectRepo(t, { ...ONE_TASK, run });
+    const c = clock();
+    const r = await runEngine(root, opts, deps(sessions(() => LIMIT), fakeSteps(), timed(c)));
+    assert.deepEqual([r.status, r.reason, c.sleeps], ["stopped", "usage limit", []]);
+  }
 });

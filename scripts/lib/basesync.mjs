@@ -155,8 +155,9 @@ function localRecords(root, upstream, ref) {
 
 /**
  * Why the questions of the local base and the remote base cannot be merged: an id that stands for two different
- * questions, or "". An answered question is gone from activeContext.md, so a question still open on one side counts
- * as the one answered on the other only when that side's history (`seen`: further commits to search) had it.
+ * questions, or "". An answered question is gone from activeContext.md, so for a question still open on one side the
+ * other side's history is searched (`seen`: further commits to search). Only rows with that id and another text there,
+ * and none with this text, are a clash: an answer may be recorded on a branch that never had the question.
  */
 function questionClash(root, local, upstream, seen = []) {
   const git = gitIn(root);
@@ -166,10 +167,15 @@ function questionClash(root, local, upstream, seen = []) {
   const a = side(local, [local]);
   const b = side(upstream, [upstream, ...seen]);
   const old = new Set(entries(show(git(["merge-base", local, upstream]).stdout.trim(), ACTIVE)).map((e) => e.key));
-  const had = (s, e) => git(["log", "-1", "--format=%H", "--full-history", "-m", `-S${e.key}`, ...s.history, "--", ACTIVE]).stdout.trim() !== "";
+  const otherInHistory = (s, e) => {
+    const added = git(["log", "--format=", "--full-history", "-m", "-p", "-U0", "--no-color", "--no-ext-diff", `-G${e.id}`, ...s.history, "--", ACTIVE]).stdout;
+    const rows = textLines(added).filter((l) => l.startsWith("+")).map((l) => l.slice(1));
+    const texts = parseQuestions(["## Waiting on owner", ...rows.filter((l) => !l.startsWith("#"))].join("\n")).filter((q) => q.id === e.id).map((q) => q.text);
+    return texts.length > 0 && !texts.includes(e.q?.text ?? e.key);
+  };
   const clash = (x, y) =>
     x.open.find((e) => {
-      if (y.answered.has(e.id)) return !x.answered.has(e.id) && !had(y, e);
+      if (y.answered.has(e.id)) return !x.answered.has(e.id) && otherInHistory(y, e);
       const same = y.open.filter((o) => o.id === e.id);
       return same.length > 0 && !same.some((o) => o.key === e.key || old.has(o.key) || old.has(e.key));
     });
@@ -207,20 +213,18 @@ export function syncBase(root, remote, base, { landed = null } = {}) {
 }
 
 /**
- * On a resumed task branch: merge what the base gained meanwhile; why(message) and false on a refusal. The local base
- * when it is the remote one plus records (this also takes the owner's own resolution of a refused merge), else the
- * remote base. The branch may have carried records that exist nowhere else but on the local base: in the files those
+ * On a resumed task branch: merge what the base gained meanwhile; on a refusal false, after why(message, the base it
+ * tried to merge). That is the local base when it is the remote one plus records (this also takes the owner's own
+ * resolution of a refused merge), else the remote base. The branch may have carried records that exist nowhere else but on the local base: in the files those
  * touch, the one-sided rule does not apply.
  */
 export function updateResumed(root, remote, base, { why = () => {} } = {}) {
   const upstream = `${remote}/${base}`;
   const local = `refs/heads/${base}`;
   const records = localRecords(root, upstream, local);
-  const r =
-    records && isAncestor(gitIn(root), upstream, local)
-      ? mergeRecords(root, local)
-      : mergeRecords(root, upstream, { strict: (p) => !!records?.includes(p) });
-  if (!r.ok) why(r.message);
+  const useLocal = records && isAncestor(gitIn(root), upstream, local);
+  const r = useLocal ? mergeRecords(root, local) : mergeRecords(root, upstream, { strict: (p) => !!records?.includes(p) });
+  if (!r.ok) why(r.message, useLocal ? `the local ${base}` : upstream);
   return r.ok;
 }
 

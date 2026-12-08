@@ -8,7 +8,7 @@ import { carryLocal, syncBase } from "../scripts/lib/basesync.mjs";
 import { resetRunner } from "../scripts/lib/exec.mjs";
 import { beginTask, finishTask } from "../scripts/lib/flow.mjs";
 import { lintMemory } from "../scripts/lib/memory.mjs";
-import { readRun, runEngine } from "../scripts/lib/run.mjs";
+import { readRun, runEngine, writeRequest, writeRun } from "../scripts/lib/run.mjs";
 import { addQuestion, answerQuestion, recordTaskDone, setDecisionVerdict } from "../scripts/lib/runmemory.mjs";
 import { git, hub } from "./helpers/hub.mjs";
 
@@ -255,7 +255,9 @@ for (const answered of [false, true]) {
     const { root } = hub(t);
     remoteCommit(root, () => {
       ask(root, "which colour", "001");
-      if (answered) answerQuestion(root, "Q-01", "blue");
+      if (!answered) return;
+      commit(root, "docs: Q-01");
+      answerQuestion(root, "Q-01", "blue");
     });
     ask(root, "which key", "002");
     commit(root, "docs: Q-01");
@@ -312,4 +314,50 @@ test("run: such a conflict sets the task aside with the reason; once the owner h
   assert.equal((await runEngine(root, {}, deps(sessions()))).reason, "phase done");
   const tech = show(root, "origin/main", "techContext.md");
   assert.ok(/^mine$/m.test(tech) && /^theirs$/m.test(tech), tech);
+});
+
+for (const squash of [false, true]) {
+  test(`${squash ? "squash" : "merge"}: an answer recorded on a branch that never had the question counts as its answer`, async (t) => {
+    const { root } = hub(t, { tasks: ["001", "002"], squash });
+    ask(root, "which key", "001");
+    commit(root, "docs: Q-01");
+    // Started by hand, so without the local records; the run continues it.
+    assert.ok(beginTask(root, "002").ok);
+    writeRun(root, { id: "r1", status: "stopped", current: { task: "002", step: "implement", round: 0 } });
+    const s = sessions((o, r) => {
+      if (o.task === "002" && o.step === "implement") writeRequest(r, "answer", { q: "Q-01", text: "the test key" });
+      return {};
+    });
+    assert.equal((await runEngine(root, {}, deps(s))).reason, "phase done");
+    assert.deepEqual(readRun(root).tasks.map((x) => x.id), ["002", "001"]);
+    assert.equal(count(show(root, "origin/main", "decisions.md"), /Answer to Q-01/g), 1);
+    assert.equal(count(show(root, "origin/main", "activeContext.md"), /Q-01/g), 0);
+  });
+}
+
+test("run: a parked branch that conflicts with the local base names the local base, and merging it by hand helps", async (t) => {
+  const { root } = hub(t, { tasks: ["001"] });
+  const note = (text) => fs.writeFileSync(path.join(root, "docs", "note.md"), text);
+  const s = sessions((o) => {
+    if (o.step !== "implement") return {};
+    note("branch\n");
+    return { reportText: "BLOCKED: need a key" };
+  });
+  await runEngine(root, {}, deps(s));
+  answerQuestion(root, "Q-01", "the test key");
+  note("owner\n");
+  commit(root, "docs: answer and note");
+  await runEngine(root, {}, deps(sessions()));
+  assert.match(readRun(root).skipped[0].reason, /from the local main: a conflict outside memory-bank\/: docs\/note\.md/);
+  assert.match(show(root, "main", "activeContext.md"), /the owner merges the local main into task\/001-t001 by hand/);
+
+  answerQuestion(root, "Q-02", "merged");
+  commit(root, "docs: answer");
+  git(root, "switch", "-q", "task/001-t001");
+  spawnSync("git", ["merge", "-q", "main"], { cwd: root });
+  note("both\n");
+  commit(root, "merge main");
+  git(root, "switch", "-q", "main");
+  assert.equal((await runEngine(root, {}, deps(sessions()))).reason, "phase done");
+  assert.equal(git(root, "show", "origin/main:docs/note.md"), "both");
 });

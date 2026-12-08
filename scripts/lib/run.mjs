@@ -572,13 +572,17 @@ export async function runEngine(root, opts = {}, deps = {}) {
     // A parked branch: bring in what the base gained meanwhile (answers, merged tasks); base wins memory-bank conflicts.
     const shared = git.remote && !localMode;
     let refusal = "a conflict outside memory-bank/";
-    const why = (message) => (refusal = message);
+    let merging = base;
+    const why = (message, ref = base) => {
+      refusal = message;
+      merging = ref;
+    };
     // The owner's way out of a refused merge of records: the local base then holds both sides.
     const byHand = `the owner merges ${base} into the local ${git.baseBranch} by hand`;
     if (!wasActive && /resumed/.test(b.message)) {
       if (!(shared ? updateResumed(root, git.remote, git.baseBranch, { why }) : mergeMemory(root, base))) {
-        const records = !/outside memory-bank/.test(refusal);
-        skipWithQuestion(id, `could not update the parked branch from ${base}: ${refusal}`, records ? byHand : `the owner merges ${base} into ${branch} by hand`);
+        const records = merging === base && !/outside memory-bank/.test(refusal);
+        skipWithQuestion(id, `could not update the parked branch from ${merging}: ${refusal}`, records ? byHand : `the owner merges ${merging} into ${branch} by hand`);
         return;
       }
     }

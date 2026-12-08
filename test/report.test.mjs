@@ -219,3 +219,17 @@ test("chief: none in other forms and fence lines are not defects; prose stays", 
   const r = parseChief("CONTINUE\n## Defects\nNone of the tests run\n```\nsrc/a.mjs:2 blocking\n```\n", ["CONTINUE"]);
   assert.deepEqual(r.defects, ["None of the tests run", "src/a.mjs:2 blocking"]);
 });
+
+test("chief: defect lines that look like headings stay defects; only plain titles open a section", () => {
+  const A = ["CONTINUE"];
+  assert.deepEqual(parseChief("CONTINUE\n## Defects\n**Defect 1** src/a.mjs:3 **blocking**\n- src/b.mjs:1 blocking\n", A).defects, ["**Defect 1** src/a.mjs:3 **blocking**", "src/b.mjs:1 blocking"]);
+  assert.deepEqual(parseChief("CONTINUE\n## Defects\n**src/a.mjs:3 blocking defect**\n", A).defects, ["**src/a.mjs:3 blocking defect**"]);
+  assert.deepEqual(parseChief("CONTINUE\n## Defects\n### Defect 1: src/a.mjs:3 is blocking\n", A).defects, ["### Defect 1: src/a.mjs:3 is blocking"]);
+  for (const h of ["## Defects (2)", "## Open defects:", "**Defects found:**", "**Defects**:", "**Defects:**"]) {
+    assert.deepEqual(parseChief(`CONTINUE\n${h}\n- a.mjs:1 blocking\n`, A).defects, ["a.mjs:1 blocking"], h);
+  }
+  const hand = parseChief("CONTINUE\n## Handoff\nx\n### Defects fixed in phase 1\ny\n## Defects\n- none\n", A);
+  assert.equal(hand.handoff, "x\n### Defects fixed in phase 1\ny");
+  assert.deepEqual(hand.defects, []);
+  assert.equal(parseChief("CONTINUE\n**Brief** now\nBuild\n", A).brief, "");
+});

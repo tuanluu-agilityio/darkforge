@@ -115,10 +115,19 @@ const escapeRe = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** The section a heading line opens: any heading level or a whole-line bold, a trailing colon allowed. */
 function sectionOf(line) {
-  const m = line.match(/^\s*(?:#{1,6}\s*(.*?)|\*\*(.*?)\*\*:?)\s*$/);
+  const m = line.match(/^\s*(?:#{1,6}\s*(.*?)|\*\*([^*]+)\*\*:?)\s*$/);
   if (!m) return null;
-  const text = (m[1] ?? m[2]).replace(/[#*_`\s]+$/, "").replace(/\s*:$/, "").replace(/^[*_`\s]+/, "").replace(/[*_`\s]+$/, "").trim();
-  if (/\bdefects?\b/i.test(text)) return "defects";
+  const text = (m[1] ?? m[2])
+    .replace(EMPHASIS, "")
+    .replace(/[#\s]+$/, "")
+    .replace(/\s*:$/, "")
+    .replace(/\s*\(\d+\)$/, "")
+    .replace(/\s*:$/, "")
+    .trim();
+  const words = text.split(/\s+/);
+  // A plain title: at most 4 words, letters only. Anything longer or with a path, number or mark is content.
+  if (words.length > 4 || !words.every((w) => /^[A-Za-z]+$/.test(w))) return null;
+  if (words.some((w) => /^defects?$/i.test(w))) return "defects";
   const w = text.toLowerCase();
   return ["brief", "log", "handoff"].includes(w) ? w : null;
 }

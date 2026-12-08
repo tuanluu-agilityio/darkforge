@@ -966,24 +966,83 @@ test("security: once per task also after a later question, but not for a branch 
     const last = reviewers([ESCALATED]);
     assert.equal((await once(root, last)).reason, "task done (once)");
     assert.deepEqual(who(last), ["implement", "review", ...(anew ? ["security"] : [])]);
+    // The old engine's line, for an escalation the run does not act on any more.
+    assert.equal(mbText(root, "backlog.md").split("security review suggested").length, anew ? 1 : 2);
   }
 });
 
-test("security: a decision the owner rejects during the pass is fixed and re-checked by the general reviewer", async (t) => {
-  const root = project(t);
+/** Task 001 with an automatic decision that the owner rejects during the first security session; other: the fix sessions. */
+function rejecting(root, security, fix = () => ({})) {
   let impl = 0;
   const rejects = (r) => {
     request(r, { action: "decision", id: "D-001", verdict: "reject", note: "use B" });
     return { reportText: UNSAFE };
   };
-  const s = reviewers([ESCALATED], [rejects], (o) => {
+  return reviewers([ESCALATED], [rejects, ...security], (o) => {
     if (o.step === "implement") return { reportText: ++impl === 1 ? "QUESTION: A or B?" : DONE };
-    return o.step === "decide" ? { reportText: "DECIDED: A\nReason: fits" } : {};
+    if (o.step === "decide") return { reportText: o.prompt.includes("A or B") ? "DECIDED: A\nReason: fits" : "NEEDS OWNER: business call" };
+    return fix(o);
   });
+}
+const UNTIL_REJECTED = ["implement", "decide", "implement", "review", "security", "fix", "security", "fix"];
+
+test("security: a decision rejected during the pass is fixed, re-checked by the general reviewer, then by the security session", async (t) => {
+  const root = project(t);
+  const s = rejecting(root, [APPROVED, UNSAFE]);
   assert.equal((await once(root, s)).reason, "task done (once)");
-  assert.deepEqual(who(s), ["implement", "decide", "implement", "review", "security", "fix", "security", "fix", "review"]);
+  assert.deepEqual(who(s), [...UNTIL_REJECTED, "review", "security", "fix", "security"]);
   assert.doesNotMatch(s.calls[5].prompt, /use B/);
   assert.match(s.calls[7].prompt, /Owner rejected D-001: use B/);
+  assert.match(s.calls[9].prompt, /^Re-check only the commits after [0-9a-f]{40}/);
+  assert.equal(s.calls[9].resume, "s-review-001-7");
+  assert.doesNotMatch(mbText(root, "backlog.md"), /security review/);
+});
+
+test("security: the re-check of a rejected decision's fix shares the limit of fix rounds", async (t) => {
+  const root = project(t);
+  const s = rejecting(root, [APPROVED, UNSAFE, UNSAFE]);
+  assert.equal((await once(root, s)).reason, "nothing runnable");
+  assert.deepEqual(who(s), [...UNTIL_REJECTED, "review", "security", "fix", "security"]);
+  assert.match(readRun(root).skipped[0].reason, /fix rounds exhausted/);
+});
+
+test("security: the fix of a decision rejected during the pass and its security check survive a stop and a park", async (t) => {
+  for (const parked of [false, true]) {
+    const root = project(t);
+    const s = rejecting(root, [APPROVED], (o) => (!o.prompt.includes("use B") ? {} : parked ? { reportText: "QUESTION: which B?" } : { limitHit: true }));
+    assert.equal((await once(root, s)).reason, parked ? "nothing runnable" : "usage limit");
+    assert.deepEqual(who(s), [...UNTIL_REJECTED, ...(parked ? ["decide"] : [])]);
+    if (parked) request(root, { action: "answer", q: "Q-01", text: "B2" });
+    const last = reviewers([]);
+    assert.equal((await once(root, last)).reason, "task done (once)");
+    assert.deepEqual(who(last), [...(parked ? ["implement"] : []), "review", "fix", "review", "security"]);
+    assert.match(last.calls.find((c) => c.step === "fix").prompt, /Owner rejected D-001: use B/);
+    assert.deepEqual(readRun(root).rejectNotes["001"], []);
+  }
+});
+
+test("security: a merged task that is reverted and built again gets its own security review", async (t) => {
+  // left: the engine died after the merge, before it forgot the task's entry.
+  for (const left of [false, true]) {
+    const root = project(t);
+    const builds = (o, n, r) => {
+      if (o.step !== "implement") return {};
+      fs.writeFileSync(path.join(r, "one.js"), "1\n");
+      git(r, "add", "one.js");
+      git(r, "commit", "-qm", "work");
+      return {};
+    };
+    const s = reviewers([ESCALATED], [], builds);
+    const d = deps(s, { warn: () => {} });
+    assert.equal((await runEngine(root, { once: true }, d)).reason, "task done (once)");
+    assert.deepEqual(readRun(root).security, {});
+    const entry = { escalate: "paths", done: git(root, "rev-parse", "HEAD^2~1") };
+    if (left) writeRun(root, { security: { "001": entry } });
+    git(root, "revert", "--no-edit", "-m", "1", "HEAD");
+    const again = reviewers([ESCALATED], [], builds);
+    assert.equal((await once(root, again)).reason, "task done (once)");
+    assert.deepEqual(who(again), ["implement", "review", "security"]);
+  }
 });
 
 test("a plain run, task next and task begin: the Blocks cell blocks its task, a number in the question's text does not", async (t) => {

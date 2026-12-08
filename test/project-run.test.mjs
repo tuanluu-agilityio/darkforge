@@ -1902,6 +1902,43 @@ test("review: the chief gets fix rounds, security notes and changed dependency f
   assert.match(prompt, /web\/package\.json/);
 });
 
+const ESCALATED = "APPROVED\nESCALATE: security - paths\nALL CHECKS PASSED";
+
+test("--all: the security note says when the implementer worked after the approval, also across a park", async (t) => {
+  for (const parked of [false, true]) {
+    const root = projectRepo(t, { phases: { 1: "none" }, planned: { 1: { "001": "none" } } });
+    put(root, "check.js", 'const bad = require("fs").existsSync(".darkforge/offsets/bad"); console.log(bad ? "CHECK FAILED: lint" : "ALL CHECKS PASSED"); process.exit(bad ? 1 : 0)\n');
+    commit(root, "gate");
+    put(root, ".darkforge/offsets/bad", "");
+    const s = sessions((o, r) => {
+      if (o.agent === "reviewer") return { reportText: ESCALATED };
+      if (o.step === "implement") git(r, "commit", "-q", "--allow-empty", "-m", "work");
+      if (o.step !== "fix") return {};
+      fs.rmSync(path.join(r, ".darkforge/offsets/bad"));
+      return parked ? { reportText: "BLOCKED: no linter" } : {};
+    });
+    let r = await all(root, deps(s));
+    if (parked) {
+      assert.equal(r.reason, "waiting on owner: Q-01");
+      writeRequest(root, "answer", { q: "Q-01", text: "installed" });
+      r = await all(root, deps(s));
+    }
+    assert.equal(r.reason, "project done");
+    assert.equal(readRun(root).phases[1].tasks["001"].escalate, "paths (security review: approved; code changed after it)");
+  }
+});
+
+test("--all: a stop while an escalated task's PR waits: the next run keeps the security note and forgets the entry", async (t) => {
+  const { root } = autoHub(t, { tasks: { "001": "none" }, queuePolls: 3, config: { run: { mergeWaitMinutes: 1 } } });
+  const s = sessions((o) => (o.agent === "reviewer" ? { reportText: ESCALATED } : {}));
+  assert.equal((await all(root, deps(s))).reason, "waiting for PR merge");
+  assert.deepEqual(Object.keys(readRun(root).security), ["001"]);
+  for (let i = 0; i < 4 && (await all(root, deps(s))).reason === "waiting for PR merge"; i++);
+  assert.equal(readRun(root).reason, "project done");
+  assert.equal(readRun(root).phases[1].tasks["001"].escalate, "paths (security review: approved)");
+  assert.deepEqual(readRun(root).security, {});
+});
+
 test("phaseChecks: the phase's own checks first, then those of reviewed phases", (t) => {
   const root = projectRepo(t);
   assert.deepEqual(phaseChecks(root, 3), [{ key: "R3.1", check: "check 3" }]);

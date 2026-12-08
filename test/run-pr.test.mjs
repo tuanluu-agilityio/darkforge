@@ -466,6 +466,16 @@ for (const squash of [false, true]) {
   });
 }
 
+test("auto-merge: the security entry of a task is kept until its PR has landed", async (t) => {
+  const { root } = hub(t, { tasks: ["001"], queuePolls: 3, config: AUTO });
+  const s = sessions((o) => (o.agent === "reviewer" ? { reportText: "APPROVED\nESCALATE: security - paths\nALL CHECKS PASSED" } : {}));
+  assert.equal((await runEngine(root, {}, deps(s))).reason, "waiting for PR merge");
+  assert.deepEqual(Object.keys(readRun(root).security), ["001"]);
+  for (let i = 0; i < 6 && (await runEngine(root, {}, deps(s))).reason === "waiting for PR merge"; i++);
+  assert.equal(readRun(root).reason, "phase done");
+  assert.deepEqual(readRun(root).security, {});
+});
+
 test("auto-merge: a run started on the branch the manual flow left goes to the base first", async (t) => {
   const { root } = hub(t, { tasks: ["001"], queuePolls: 1000, config: AUTO });
   assert.ok(beginTask(root, "001").ok);

@@ -346,7 +346,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
       followUps: always("followUps", []),
       lastD: always("lastD", 0),
       phases: always("phases", {}),
-      // Security escalations, kept while a task is set aside: task id -> { escalate, done (the commit its security review approved) }.
+      // Security escalations, kept until the task has merged: task id -> { escalate, done (the commit its security review
+      // approved), changed (the implementer worked after it), again (a later escalate line is in the backlog) }.
       security: always("security", {}),
       // The owner's verdicts on decisions whose row is not on the base yet: [{ id, verdict, note }].
       verdicts: always("verdicts", []),
@@ -518,8 +519,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
   // ---------- the base branch, and PRs that merge later ----------
 
   const shared = !!git.remote && !localMode;
+  const forgetSecurity = (ids) => save({ security: Object.fromEntries(Object.entries(run.security).filter(([id]) => !ids.includes(id))) });
   const { toBase, land, otherPending, settlePending, settleBase, leaveTaskBranch, settleRows } = prLanding({
-    root, git, shared, git1, currentBranch, commitOnBase, prMerged, getRun: () => run, save, fail: (message) => new Halt(`${STOP.base}: ${message}`),
+    root, git, shared, git1, currentBranch, commitOnBase, prMerged, getRun: () => run, save, forgetSecurity, fail: (message) => new Halt(`${STOP.base}: ${message}`),
   });
 
   /** Look every minute, at most run.mergeWaitMinutes long; the owner's requests are handled between looks. */
@@ -675,7 +677,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
   const phaseNotes = ({ id, rounds }, c) => {
     const n = opts.all ? planOfTask(id)?.n : undefined;
     if (n === undefined) return run.phases;
-    const escalate = c?.escalate ? `${c.escalate} (security review: ${c.security === "done" ? "approved" : "did not run"})` : "";
+    const ended = c?.security !== "done" ? "did not run" : c.changed ? "approved; code changed after it" : "approved";
+    const escalate = c?.escalate ? `${c.escalate} (security review: ${ended})` : "";
     return { ...run.phases, [n]: { ...run.phases[n], tasks: { ...run.phases[n]?.tasks, [id]: { rounds, escalate } } } };
   };
 
@@ -703,10 +706,24 @@ export async function runEngine(root, opts = {}, deps = {}) {
     const cRound = () => run.current?.round ?? 0;
     const keepSecurity = (patch) => save({ security: { ...run.security, [id]: { ...run.security[id], ...patch } } });
     const was = from ? null : run.security[id];
-    // `done` counts only on the branch that was reviewed, not on one started anew.
-    if (was) cur({ escalate: was.escalate, security: was.done && git1(["merge-base", "--is-ancestor", was.done, "HEAD"]).code === 0 ? "done" : null });
-    /** current.security "open": the general review has approved. No longer so once its code is worked on again. */
-    const reopened = () => (run.current?.security === "open" ? { security: null } : {});
+    if (was) {
+      // `done` counts only on the branch that was reviewed: not on one started anew, nor once that commit has merged (a reverted task).
+      const inside = (ref) => git1(["merge-base", "--is-ancestor", was.done, ref]).code === 0;
+      const done = !!was.done && inside("HEAD") && !inside(base);
+      cur({ escalate: was.escalate, security: done ? "done" : null, changed: done && !!was.changed });
+    }
+    /**
+     * Before the implementer works, unless it fixes what the security review found. current.security "open" (the general
+     * review has approved) no longer holds then; after "done" the code is no longer the approved one.
+     */
+    const working = () => {
+      if (run.current?.security === "open") cur({ security: null });
+      // With the security-reviewer as the task's own reviewer, it re-checks every change.
+      else if (run.current?.security === "done" && rev.agent !== security.agent) {
+        cur({ changed: true });
+        keepSecurity({ changed: true });
+      }
+    };
 
     const general = { ...rev, key: "reviewerSession", prompt: `Review branch ${branch} against ${pkg.rel}. Base ref: ${base}.` };
     // model-routing § Security escalation. allow: []: whatever the session changes or commits is undone.
@@ -817,6 +834,10 @@ export async function runEngine(root, opts = {}, deps = {}) {
       if (rv.escalate && !run.current?.escalate) {
         cur({ escalate: oneLine(rv.escalate) });
         keepSecurity({ escalate: oneLine(rv.escalate) });
+      } else if (rv.escalate && run.current.changed && !run.security[id]?.again) {
+        // Once per task: the owner decides about the code that came after the security review.
+        appendBacklog(root, [`security review suggested by the reviewer, for code changed after the first one: ${oneLine(rv.escalate)} (task ${id})`]);
+        keepSecurity({ again: true });
       }
       if (by !== security) return rv;
       // A re-check does not repeat the should-fix lines either. A session without a clear report is not resumed: the next one reviews everything.
@@ -825,15 +846,16 @@ export async function runEngine(root, opts = {}, deps = {}) {
       return loose.length ? { ...rv, approved: false, conflict: true, blocking: loose } : rv;
     }
 
-    /** One fix round with these lines, then a re-review by the same reviewer. Returns the review, or null when the task was skipped. */
-    async function fixRound(lines, by = general) {
+    /** One fix round with these lines, then a re-review by the same reviewer. `notes`, those of the owner's rejections, count as handled once the fix is done. Returns the review, or null when the task was skipped. */
+    async function fixRound(lines, by = general, notes = []) {
       const round = cRound() + 1;
       if (round > config.escalation.askOwnerAfterFixRounds) {
         askOwner(id, `fix rounds exhausted: ${lines[0]}`, `the owner decides how to fix: ${lines[0]}`);
         return null;
       }
       checkpoint();
-      cur({ step: "fix", round, ...(by === general ? reopened() : {}) });
+      if (by === general) working();
+      cur({ step: "fix", round });
       const prevHead = git1(["rev-parse", "HEAD"]).stdout.trim();
       const raise = config.escalation.raiseAfterFixRounds;
       let resume = run.current?.implementerSession ?? null;
@@ -856,6 +878,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
       const r = await session({ task: id, step: "fix", phase: "fix", role: impl.agent, agent: impl.agent, model: impl.model, resume: resume ?? undefined, prompt });
       cur({ implementerSession: r.sessionId ?? run.current?.implementerSession, model: impl.model });
       if (!(await settle(r))) return null;
+      if (notes.length) save({ rejectNotes: { ...run.rejectNotes, [id]: run.rejectNotes[id].filter((n) => !notes.includes(n)) } });
       const last = run.current?.[by.key] ?? null;
       if (by === security && !last) return review(security);
       return review(by, last, `Re-check only these defects and the commits after ${prevHead}; run the gate once.\n${lines.join("\n")}`);
@@ -872,32 +895,40 @@ export async function runEngine(root, opts = {}, deps = {}) {
         checkpoint();
         const notes = by === general ? run.rejectNotes[id] ?? [] : [];
         if (rv.approved && !notes.length) return rv;
-        if (notes.length) save({ rejectNotes: { ...run.rejectNotes, [id]: [] } });
-        rv = await fixRound([...(rv.approved ? [] : rv.blocking), ...notes], by);
+        rv = await fixRound([...(rv.approved ? [] : rv.blocking), ...notes], by, notes);
         if (!rv) return null;
       }
     }
 
     /** reviewLoop, then once per task the security review a reviewer asked for. Returns the general review, or null when the task was skipped. */
     async function approval(rv) {
+      let seen = null; // the commit the security session has approved
       for (;;) {
         rv = await reviewLoop(rv);
         if (!rv || !run.current?.escalate || run.current.security === "done") return rv;
-        if (rev.agent !== security.agent) {
-          cur({ security: "open", shouldFix: rv.shouldFix });
-          if (!(await reviewLoop(await review(security), security))) return null;
-          appendBacklog(root, run.current.securityShouldFix.map((l) => `${l} (task ${id})`));
-          keepSecurity({ done: git1(["rev-parse", "HEAD"]).stdout.trim() });
+        if (rev.agent === security.agent) {
+          cur({ security: "done" });
+          return rv;
         }
-        // Once more through the loop: the owner may have rejected a decision meanwhile.
-        cur({ security: "done" });
+        cur({ security: "open", shouldFix: rv.shouldFix });
+        const resume = seen ? run.current.securitySession ?? null : null;
+        const first = resume ? await review(security, resume, `Re-check only the commits after ${seen}, a change the owner asked for; run the gate once.`) : await review(security);
+        if (!(await reviewLoop(first, security))) return null;
+        seen = git1(["rev-parse", "HEAD"]).stdout.trim();
+        // A decision the owner rejected meanwhile belongs to this pass: its fix is a fix round, then both reviewers check it.
+        if (run.rejectNotes[id]?.length) continue;
+        appendBacklog(root, run.current.securityShouldFix.map((l) => `${l} (task ${id})`));
+        keepSecurity({ done: seen, changed: false, again: false });
+        cur({ security: "done", changed: false });
+        return rv;
       }
     }
 
     let builder = run.current?.builder ?? { status: "done", decisions: [], howToTry: "" };
     if (!from || from === "implement") {
       checkpoint();
-      cur({ step: "implement", ...reopened() });
+      working();
+      cur({ step: "implement" });
       const answer = run.answers[id];
       const prompt = answer
         ? `Owner answer to ${answer}. The branch already has your earlier commits; continue from them. Package: ${pkg.rel} on branch ${branch}.`
@@ -972,6 +1003,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
       return;
     }
     const merged = entry(f);
+    // A PR that waits is not on the base yet: land() forgets the entry.
+    if (!f.pending) forgetSecurity([id]);
     save({ current: null, tasks: [...run.tasks, merged], phases: phaseNotes(merged, run.current), pending: f.pending ? [...otherPending(f.pending), f.pending] : run.pending });
     // Also when gh merged at once: it then has deleted the branch and switched to the base itself.
     if (f.pending) settleBase();
@@ -1010,6 +1043,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     else if (open?.kind === "merge") {
       parkLeft();
       const merged = await waitForPr({ id: open.task, branch: open.branch, head: open.head }, { again: true });
+      if (merged) forgetSecurity([open.task]);
       const entry = merged ? open.entry : null;
       save({ current: null, ...(entry ? { tasks: [...run.tasks, entry], phases: phaseNotes(entry, open) } : {}) });
     } else if (open && state.task === open.task) {

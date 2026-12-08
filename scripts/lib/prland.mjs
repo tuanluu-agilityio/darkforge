@@ -14,9 +14,9 @@ const lastLine = (s) => oneLine(String(s).split("\n").filter((l) => l.trim()).at
 
 /**
  * ctx, from the engine: root, git (config), shared (the base is the remote's), git1, currentBranch, commitOnBase,
- * prMerged, getRun, save; fail(message) makes the error that stops the run.
+ * prMerged, getRun, save, forgetSecurity(ids) for tasks that have merged; fail(message) makes the error that stops the run.
  */
-export function prLanding({ root, git, shared, git1, currentBranch, commitOnBase, prMerged, getRun, save, fail }) {
+export function prLanding({ root, git, shared, git1, currentBranch, commitOnBase, prMerged, getRun, save, forgetSecurity, fail }) {
   const toBase = () => {
     if (currentBranch() === git.baseBranch) return;
     const r = git1(["switch", git.baseBranch]);
@@ -31,6 +31,7 @@ export function prLanding({ root, git, shared, git1, currentBranch, commitOnBase
   const land = (pr) => {
     const r = landPr(root, pr);
     if (r && !r.ok) throw fail(lastLine(r.message));
+    if (r) forgetSecurity([pr.id]);
     if (r && progressRows(root).get(pr.id)?.status.includes("pending")) {
       markDone(root, [pr.id]);
       commitOnBase(["memory-bank"], `docs: ${pr.id} merged`);
@@ -86,6 +87,7 @@ export function prLanding({ root, git, shared, git1, currentBranch, commitOnBase
       merged.push(id);
     }
     if (!merged.length) return false;
+    forgetSecurity(merged);
     updateBase();
     save({ pending: getRun().pending.filter((pr) => !merged.includes(pr.id)) });
     markDone(root, merged);

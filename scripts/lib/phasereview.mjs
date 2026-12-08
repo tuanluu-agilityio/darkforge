@@ -16,7 +16,6 @@ const evidenceFile = (n) => `${TESTING}phase-${n}-acceptance.md`;
 const LOOK = "the owner checks why the session cannot finish";
 /** What a review changes itself; any other change means other code than the one reviewed. */
 const RECORDS = ["memory-bank", "docs/plans", "docs/tasks", "docs/testing", "docs/roadmap.md"];
-/** Reports of parseReviewReport that name no defect to fix. */
 /** Manifest and lock files of the common package managers, by file name. */
 const DEPENDENCIES = new RegExp(
   `^(${[

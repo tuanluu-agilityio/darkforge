@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { DEFAULT_CONFIG } from "../scripts/lib/config.mjs";
 import { spawnStream } from "../scripts/lib/exec.mjs";
 import { applyInit } from "../scripts/lib/init.mjs";
-import { pruneRuns, readEnabledPlugins, redact, runSession, runSettings, sessionArgs, toEvents } from "../scripts/lib/session.mjs";
+import { commandTooLong, pruneRuns, readEnabledPlugins, redact, runSession, runSettings, sessionArgs, toEvents } from "../scripts/lib/session.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = fs.readFileSync(path.join(here, "fixtures", "stream", "approved.jsonl"), "utf8");
@@ -261,4 +261,26 @@ test("final #4: redact PowerShell env, Basic auth, URL userinfo, -u, --password,
   ];
   for (const [s, secret] of samples) assert.ok(!redact(s).includes(secret), `leaked in: ${redact(s)}`);
   assert.equal(redact("git push -u origin main"), "git push -u origin main");
+});
+
+test("a command line the system cannot take is refused before the session starts", async (t) => {
+  const root = tmp(t);
+  applyInit(root, { config: { project: { name: "p" } } });
+  let started = 0;
+  const go = (prompt, spawnStream = async () => ({ code: ++started, timedOut: false })) =>
+    runSession(root, { runId: "r1", task: "P1R", step: "verify", phase: "review", role: "verifier", agent: "verifier", model: "m", prompt }, { spawnStream, userPlugins: {} });
+  await assert.rejects(go("x".repeat(200_000)), (e) => e.code === "PROMPT_TOO_LONG" && /verify session of P1R/.test(e.message));
+  assert.equal(started, 0);
+  for (const code of ["ENAMETOOLONG", "E2BIG"]) await assert.rejects(go("p", async () => { throw Object.assign(new Error(code), { code }); }), { code: "PROMPT_TOO_LONG" });
+});
+
+test("commandTooLong counts the whole quoted command line on Windows, each argument elsewhere", () => {
+  const fits = (args, platform) => !commandTooLong("claude", args, platform);
+  assert.ok(fits(["-p", "x".repeat(31_000)], "win32"));
+  assert.ok(!fits(["-p", "x".repeat(32_700)], "win32"));
+  assert.ok(!fits(["x".repeat(16_500), "x".repeat(16_500)], "win32"));
+  assert.ok(!fits(['"'.repeat(17_000)], "win32"));
+  assert.ok(!fits(['\\"'.repeat(9_000)], "win32"));
+  assert.ok(fits(["x".repeat(120_000), "x".repeat(120_000)], "linux"));
+  assert.ok(!fits(["€".repeat(50_000)], "linux"));
 });

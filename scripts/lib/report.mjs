@@ -75,6 +75,43 @@ export function parseReviewReport(text) {
   return { approved: false, blocking: ["reviewer report unreadable"], shouldFix: [], gateLine, escalate: "" };
 }
 
+const NOUN = "(?:defects?|issues?|findings?|problems?|items?|points?)";
+// "no open blocking defects", "0 blocking", "non-blocking", "none of these is blocking"; "blocking: none", "blocking (0)".
+// Only these words may stand between: "has no authorization check, blocking" is a defect.
+const NOT_BLOCKING = [
+  new RegExp(`(?<![\\w.:])(?:no|0|zero|non|not|none|nothing|never|without|(?:is|are|was|were)n['’]t)(?:[\\s-]+(?:is|are|was|were|an?|any|of|the|these|them|those|which|above|open|other|known|new|remaining|further|found|considered|should-fix|or|and|${NOUN}))*[\\s-]+blocking\\b`, "gi"),
+  new RegExp(`\\bblocking\\b(?:\\s+${NOUN})?(?:\\s+(?:are|is|was|were))?\\s*[:=(–—-]*\\s*(?:none|nil|n/a|0|zero)(?:\\s+found)?\\s*(?=$|[.,;)|/])`, "gi"),
+  /\bno\s+\w+,\s+blocking or (?:otherwise|not)\b/gi,
+];
+const BLOCKING_HEADING = new RegExp(`^(?:#+\\s*)?blocking(?:\\s+${NOUN})?\\s*:?$`, "i");
+const ANY_HEADING = /^(?:#+\s|should-fix\b[^:]*:?$)/i;
+
+/**
+ * Every line of a review report that calls something blocking, also one that names no place, and the lines under a
+ * heading "Blocking". Wider than parseReviewReport, for a report that says APPROVED; "no blocking defects" and the like
+ * do not count.
+ */
+export function blockingLines(text) {
+  const body = lines(text).map((l) => l.trim()).filter((l) => l && !ESCALATE.test(l));
+  const plain = (l) => l.replace(/[*_`]+/g, "").trim();
+  const rest = (l) => NOT_BLOCKING.reduce((s, re) => s.replace(re, " "), plain(l));
+  const out = [];
+  for (let i = 0; i < body.length; i++) {
+    if (!BLOCKING_HEADING.test(plain(body[i]))) {
+      if (severity(rest(body[i])) === "blocking") out.push(body[i]);
+      continue;
+    }
+    for (; i + 1 < body.length && !ANY_HEADING.test(plain(body[i + 1])); i++) {
+      const l = body[i + 1];
+      const isItem = /^(?:[-*+]|\d+[.)])\s/.test(l);
+      // The last line is the gate's.
+      if (isNone(l.replace(/^[-*+]\s+/, "")) || rest(l) !== plain(l) || (i + 2 === body.length && !isItem)) break;
+      out.push(`blocking: ${l}`);
+    }
+  }
+  return out;
+}
+
 /** Decision session: DECIDED: <choice> with Reason/Alternatives/Assumptions, or NEEDS OWNER: <what>. */
 export function parseDecision(text) {
   const first = firstLine(text);

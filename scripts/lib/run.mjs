@@ -500,6 +500,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
     let r;
     try {
       r = await runSession(root, { runId: run.id, ...o, onSpawn: (p) => save({ current: { ...(run.current ?? {}), sessionPid: p } }) });
+    } catch (e) {
+      throw e?.code === "PROMPT_TOO_LONG" ? new Halt(e.message) : e;
     } finally {
       if (limited) undoOutside(limited, o);
       else if (before) undoReadOnly(before, o);

@@ -8,13 +8,11 @@ import { PLAN_PATHS, memoryProblems, planProblems, taskBranches } from "./planch
 import { readProject } from "./project.mjs";
 import { appendBacklog } from "./runmemory.mjs";
 import { archivePhase, tickChecklist, writeHandoff } from "./projectmemory.mjs";
-import { parseChecks, parseChief, parseManager, parseReviewReport } from "./report.mjs";
+import { blockingLines, parseChecks, parseChief, parseManager, parseReviewReport } from "./report.mjs";
 import { oneLine } from "./sessionlimits.mjs";
 
 const TESTING = "docs/testing/";
 const evidenceFile = (n) => `${TESTING}phase-${n}-acceptance.md`;
-/** Characters of a report that is pasted into a prompt: a prompt is a command-line argument. */
-const PASTE_MAX = 12_000;
 const LOOK = "the owner checks why the session cannot finish";
 /** What a review changes itself; any other change means other code than the one reviewed. */
 const RECORDS = ["memory-bank", "docs/plans", "docs/tasks", "docs/testing", "docs/roadmap.md"];
@@ -103,22 +101,22 @@ export function phaseSections(root, run) {
 /**
  * `shared`, from projectSteps: ctx and its helpers. Returns reviewPhase(n, id, carry).
  *
- * run.current: step (review, verify, end, fix, finish) and what is finished: base, report, blocking, shouldFix of the
- * reviewer; failed of the verifier; verdict, defects, question, handoff, log of the phase end; written, retried, open,
+ * run.current: step (review, verify, end, fix, finish), the commit the review began `at`, and what is finished:
+ * base, report, blocking, shouldFix of the reviewer; failed of the verifier; verdict, defects, question, handoff, log of the phase end; written, retried, open,
  * todo of the fix tasks; before (the commit the records were written on) and recorded.
- * run.phases[n]: review (a run.current that was set aside with a question, and the commit it was `at`); failed (ids of the
+ * run.phases[n]: review (a run.current that was set aside with a question); failed (ids of the
  * reviews that did not pass since the owner was last asked); owed (a question to ask once the review has merged); tasks
  * { id: { rounds, escalate } }, from run.mjs; result { id, verdict, evidence }, for the summary.
  */
 export function reviewSteps(shared) {
-  const { ctx, ask, askPhase, decide, settled, finishStep, recordBranch, memoryStop, commit, phase, savePhase, cur, startCommit, managerText, chiefText, managerModel, chiefModel } = shared;
+  const { ctx, ask, part, askPhase, decide, settled, finishStep, recordBranch, memoryStop, commit, phase, savePhase, cur, startCommit, managerText, chiefText, managerModel, chiefModel } = shared;
   const { root, config, getRun, save, git1 } = ctx;
   const head = () => git1(["rev-parse", "HEAD"]).stdout.trim();
   const planOf = (n) => phasePlans(root).find((p) => p.n === n);
 
   /** Set the phase aside with a question; after the answer the review goes on from run.current with `patch`. */
   function setAside(n, reason, condition, patch = {}) {
-    savePhase(n, { review: { at: head(), ...getRun().current, ...patch } });
+    savePhase(n, { review: { ...getRun().current, ...patch } });
     askPhase(n, reason, condition);
     return {};
   }
@@ -146,14 +144,21 @@ export function reviewSteps(shared) {
           ...settled(n),
         ].join("\n"),
       },
-      (text) => {
+      (text, { last }) => {
         const x = parseReviewReport(text);
-        return UNCLEAR.includes(x.blocking[0]) ? null : { ...x, text };
+        if (UNCLEAR.includes(x.blocking[0])) return null;
+        if (!x.approved && !x.conflict) return { ...x, text };
+        const blocking = blockingLines(text);
+        const loose = blocking.filter((l) => !x.blocking.includes(l));
+        if (!loose.length || last) return { ...x, blocking, text };
+        return {
+          retry: `Your report starts with APPROVED but calls this blocking:\n${part(`${id}-blocking`, loose.join("\n"))}\nReport again in the same format: CHANGES REQUIRED if any of it is blocking, each defect with file:line, or APPROVED with it marked should-fix. Do not review again.`,
+        };
       },
       FORMATS.review,
     );
     if (!r) return setAside(n, `the reviewer of phase ${n} timed out or gave no usable report, twice`, LOOK);
-    cur({ step: "verify", base, report: r.text.trim().slice(0, PASTE_MAX), blocking: r.blocking, shouldFix: r.shouldFix });
+    cur({ step: "verify", base, report: r.text.trim(), blocking: r.blocking, shouldFix: r.shouldFix });
     return null;
   }
 
@@ -161,18 +166,28 @@ export function reviewSteps(shared) {
     const checks = phaseChecks(root, n);
     const keys = checks.map((c) => c.key);
     const evidence = evidenceFile(n);
+    // The file of an earlier review is no evidence for this one.
+    fs.rmSync(path.join(root, evidence), { recursive: true, force: true, maxRetries: 3 });
+    commit([TESTING], `docs: phase ${n} is verified again`);
     const r = await ask(
       {
         task: id, step: "verify", phase: "review", role: "verifier", agent: "verifier", model: config.routing.low.implementer.model, allow: [TESTING],
         prompt: [
           `Run the acceptance checks of phase ${n} and of the phases reviewed before it:`,
-          ...checks.map((c) => `${c.key}: ${c.check}`),
+          part(`${id}-checks`, checks.map((c) => `${c.key}: ${c.check}`).join("\n")),
           `Record the raw output in ${evidence} (replace what is there; no secrets). Change nothing else and run no git command that changes anything.`,
           "Nobody can be asked: a check that cannot run here is NOT RUN. The owner's answers in memory-bank/decisions.md may say how to run a check; they never turn a failure into a pass.",
           "Report one line per check, outside code fences: CHECK <key> PASS|FAIL|NOT RUN - <evidence>",
         ].join("\n"),
       },
-      (text) => {
+      (text, { last, undone }) => {
+        const changes = undone.filter((c) => c.paths.length || c.commits?.length);
+        if (changes.length) {
+          const paths = [...new Set(changes.flatMap((c) => c.paths))];
+          const what = paths.length ? `${paths.slice(0, 10).join(", ")}${paths.length > 10 ? ` and ${paths.length - 10} more` : ""}` : "the git history";
+          if (last) return { changed: `running the checks changes ${what}; results not counted` };
+          return { retry: `Your changes outside ${TESTING} (${what}) were undone, so your results do not count: run the checks on the code as it is. Change and commit nothing, write ${evidence} again, then report one line per check: CHECK <key> PASS|FAIL|NOT RUN - <evidence>` };
+        }
         const x = parseChecks(text, keys);
         return x.failed.filter((f) => f.why === "not reported").length === keys.length || !fs.existsSync(path.join(root, evidence)) ? null : x;
       },
@@ -181,7 +196,7 @@ export function reviewSteps(shared) {
     commit([TESTING], `docs: phase ${n} acceptance evidence`);
     if (!r) return setAside(n, `the verifier of phase ${n} timed out or left no usable report and evidence, twice`, LOOK);
     const text = (key) => checks.find((c) => c.key === key).check;
-    cur({ step: "end", failed: r.failed.map((f) => `check ${f.key} (${text(f.key)}) did not pass: ${oneLine(f.why, 300)}`) });
+    cur({ step: "end", failed: r.changed ? [r.changed] : r.failed.map((f) => `check ${f.key} (${text(f.key)}) did not pass: ${oneLine(f.why, 300)}`) });
     return null;
   }
 
@@ -203,10 +218,10 @@ export function reviewSteps(shared) {
           ...settled(n),
           `Tokens: ${tokensText(root, readProject(root), n)}.`,
           `Fix rounds per task: ${ids.map((t) => `${t}: ${noted[t]?.rounds ?? "unknown"}`).join(", ")}.`,
-          `Security notes of the task reviewers: ${notes.join("; ") || "none"}.`,
-          `Manifest and lock files changed since ${base}: ${changed.join(", ") || "none"}.`,
-          `Acceptance checks (evidence: ${evidenceFile(n)}): ${failed.length ? `\n${failed.join("\n")}` : "all passed"}`,
-          `The phase reviewer's report:\n${report}`,
+          `Security notes of the task reviewers: ${part(`${id}-notes`, notes.join("; ")) || "none"}.`,
+          `Manifest and lock files changed since ${base}: ${part(`${id}-dependencies`, changed.join(", ")) || "none"}.`,
+          `Acceptance checks (evidence: ${evidenceFile(n)}): ${failed.length ? `\n${part(`${id}-failed`, failed.join("\n"))}` : "all passed"}`,
+          `The phase reviewer's report:\n${part(`${id}-report`, report)}`,
           `First line of your report: ${FORMATS.end}.`,
         ].join("\n"),
       },
@@ -263,10 +278,11 @@ export function reviewSteps(shared) {
 
   async function fixSession(n, id) {
     const { manager } = phase(n);
-    const { defects, todo } = getRun().current;
+    const { defects } = getRun().current;
+    const todo = part(`${id}-todo`, getRun().current.todo ?? "");
     const order = [
       `The review ${id} of phase ${n} found defects. You are on branch task/${id}-review. Write one fix task per defect: a row in the table under "## Tasks" of ${planOf(n).file}, with the next free number, and a package. The rows that are there stay; go on from fix tasks that an earlier session wrote. Plan nothing else. The defects:`,
-      ...defects.map((d) => `- ${d}`),
+      part(`${id}-defects`, defects.map((d) => `- ${d}`).join("\n")),
       ...settled(n),
     ].join("\n");
     const r = await ask(
@@ -311,7 +327,7 @@ export function reviewSteps(shared) {
         cur({ open: r.detail || `the manager of phase ${n} reported ${r.kind.toUpperCase()} without saying what is missing` });
       }
       // decide sets the phase aside itself when the question goes to the owner.
-      savePhase(n, { review: { at: head(), ...getRun().current, ...again } });
+      savePhase(n, { review: { ...getRun().current, ...again } });
       const d = await decide(n, getRun().current.open);
       if (!d) return {};
       savePhase(n, { review: null });
@@ -391,13 +407,12 @@ export function reviewSteps(shared) {
     const r = phase(n).review;
     return r?.task === id && git1(["rev-parse", "--verify", "-q", `refs/heads/task/${id}-review`]).code === 0 ? r : null;
   };
-  const codeChanged = (since) => git1(["diff", "--quiet", since, "HEAD", "--", ".", ...RECORDS.map((p) => `:(exclude)${p}`)]).code !== 0;
+  const codeChanged = (since) => !since || git1(["diff", "--quiet", since, "HEAD", "--", ".", ...RECORDS.map((p) => `:(exclude)${p}`)]).code !== 0;
   const rowOnBase = (id) => new RegExp(`^\\|\\s*${id}\\s*\\|`, "m").test(git1(["show", `${ctx.base}:memory-bank/progress.md`]).stdout);
 
   return async function reviewPhase(n, id, carry) {
     const branch = `task/${id}-review`;
     const start = { kind: "review", phase: n, task: id, step: "review" };
-    let kept = null;
     if (carry) {
       // Its branch was merged by hand: the id is used, so the loop gives the next review a new one.
       if (carry.step !== "finish" && rowOnBase(id)) return {};
@@ -407,8 +422,7 @@ export function reviewSteps(shared) {
         askPhase(n, `phase ${n} has no auto check in its Scope, so nothing can show that it is finished`, `the owner puts a requirement in the Scope of phase ${n} in docs/roadmap.md, or removes the phase`);
         return {};
       }
-      kept = keptReview(n, id);
-      save({ current: kept ?? start });
+      save({ current: keptReview(n, id) ?? start });
     }
     const opened = ctx.openBranch(id, "review");
     if (!opened.ok && !opened.condition) {
@@ -416,8 +430,15 @@ export function reviewSteps(shared) {
       return { stop: `cannot start ${branch}: ${oneLine(opened.message, 500)}` };
     }
     if (!opened.ok) return setAside(n, opened.message, opened.condition);
-    // Fix tasks are still needed; any other result is about the code as it was.
-    if (kept && kept.step !== "fix" && codeChanged(kept.at)) save({ current: start });
+    const { at, verdict, before } = getRun().current;
+    // Fix tasks are still needed; any other result, of a set-aside or an interrupted review, is about the code as it was.
+    if (verdict !== "FIX" && codeChanged(at)) {
+      if (before) {
+        takeBack(id, before);
+        savePhase(n, { owed: null, result: null });
+      }
+      save({ current: { ...start, at: head() } });
+    }
     if (phase(n).review) savePhase(n, { review: null });
 
     const { step } = getRun().current;

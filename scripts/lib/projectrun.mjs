@@ -1,4 +1,5 @@
 // The phase steps of df run --all: planning a phase when the run reaches it. Its review is in phasereview.mjs.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { phasePlans } from "./dashboard.mjs";
@@ -23,6 +24,9 @@ const NEVER = "Never decide anything on the list `Never decide alone` in docs/sp
 const ANSWER = "the owner answers this question";
 /** Characters of a phase question that the owner gets to see: it holds the options and the chief's reason. */
 const QUESTION_MAX = 1000;
+/** Characters of one part of a prompt; of a longer one the prompt has the start, and a file the whole. */
+const PART_MAX = 3000;
+const PART_START = 1500;
 
 const CHIEF_ROLE = `You are the chief of an approved project that an unattended darkforge run builds phase by phase. You judge at project level; you write no code and no plans. Read what the prompt names and nothing else unless you must search for it. Run no git command that changes anything.`;
 
@@ -105,31 +109,43 @@ export function projectSteps(ctx) {
     if (git1(["diff", "--cached", "--quiet", "--", ...paths]).code !== 0) must(["commit", "-q", "-m", message, "--", ...paths]);
   };
 
+  /** A part of a prompt that may be long: a prompt is a command-line argument, and Windows takes about 32,000 characters. */
+  function part(name, text) {
+    if (text.length <= PART_MAX) return text;
+    const rel = `.darkforge/runs/${getRun().id}/${name}-${crypto.createHash("sha256").update(text).digest("hex").slice(0, 12)}.md`;
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), `${text}\n`);
+    return `${text.slice(0, PART_START)}\n(cut here; read all of it in ${rel} before you start)`;
+  }
+
   /**
-   * One session whose report `read(text)` can read (null: it cannot). An unreadable report or a timeout is asked for once
+   * One session whose report `read(text, { last, undone })` can read (null: it cannot; { retry }: what to ask for instead,
+   * not on the `last` attempt). `undone`: what Node undid after the session, as in run.cleaned. An unreadable report or a timeout is asked for once
    * more in the same session, and so is the report of a session that failed; null when that fails too. `fresh` is the prompt for a new session when o.resume cannot be
    * resumed. keep(sessionId) is called after each session.
    * A read-only session may change nothing, in no way: the open branch's documents are committed first, and whatever it
    * changes or commits is undone.
    */
   async function ask({ fresh = null, keep = () => {}, ...o }, read, format) {
-    const one = async (x) => {
+    const one = async (x, last = false) => {
       ctx.checkpoint();
       if (x.role === "chief") ctx.needApproval();
       if (x.readOnly) commit([...PLAN_PATHS, "memory-bank"], `wip: before ${x.step} of ${x.task}`);
+      const cleaned = getRun().cleaned.length;
       const r = await ctx.session(x.readOnly ? { ...x, allow: [] } : x);
       keep(r.sessionId);
-      return { r, report: r.timedOut || r.code !== 0 ? null : read(r.reportText) };
+      return { r, report: r.timedOut || r.code !== 0 ? null : read(r.reportText, { last, undone: getRun().cleaned.slice(cleaned) }) };
     };
     let a = await one(o);
     if (!a.report && o.resume && fresh && !a.r.timedOut && a.r.code !== 0) {
       o = { ...o, resume: undefined, prompt: fresh };
       a = await one(o);
     }
-    if (a.report) return a.report;
-    const again = `Your last session ended without a report that can be read. Finish the work if it is not done, then report again. First line: ${format}.`;
+    const retry = a.report?.retry;
+    if (a.report && !retry) return a.report;
+    const again = retry ?? `Your last session ended without a report that can be read. Finish the work if it is not done, then report again. First line: ${format}.`;
     const resume = a.r.sessionId ?? undefined;
-    return (await one({ ...o, resume, prompt: resume ? again : (fresh ?? o.prompt) })).report;
+    return (await one({ ...o, resume, prompt: resume ? again : [fresh ?? o.prompt, ...(retry ? [retry] : [])].join("\n") }, true)).report;
   }
 
   /** Set phase n aside with a question; what is on the open branch is committed there. */
@@ -150,7 +166,8 @@ export function projectSteps(ctx) {
     // The row of an answer may still be on another branch.
     const last = getRun().answers[`P${n}`];
     if (last && !answers.some((a) => a.includes(`${last.split(":")[0]}:`))) answers.push(`Owner answer to ${last}`);
-    return [...answers, ...rows.filter((c) => c.at(-2) === `P${n}`).map((c) => `Decision ${c[1]}: ${c[3]}`)];
+    const all = [...answers, ...rows.filter((c) => c.at(-2) === `P${n}`).map((c) => `Decision ${c[1]}: ${c[3]}`)];
+    return all.length ? [part(`P${n}-decisions`, all.join("\n"))] : [];
   }
 
   /**
@@ -166,7 +183,7 @@ export function projectSteps(ctx) {
     const d = await ask(
       {
         task: `P${n}`, step: "decide", phase: "orchestrator", role: "chief", systemText: `${ctx.decider}\n${NEVER}`, model: chiefModel, readOnly: true,
-        prompt: [`Phase ${n} of docs/roadmap.md, its manager at work on the checked-out branch. The question: ${question}`, ...settled(n), `Answer with ${FORMATS.decide}.`].join("\n"),
+        prompt: [`Phase ${n} of docs/roadmap.md, its manager at work on the checked-out branch. The question: ${part(`P${n}-question`, question)}`, ...settled(n), `Answer with ${FORMATS.decide}.`].join("\n"),
       },
       (text) => {
         const r = parseDecision(text);
@@ -364,12 +381,12 @@ export function projectSteps(ctx) {
   /** One manager session with run.current.todo, or the start of its work. Null when its report cannot be read. */
   async function managerSession(n) {
     const { manager, brief } = phase(n);
-    const { todo } = getRun().current;
+    const todo = part(`P${n}-todo`, getRun().current.todo ?? "");
     const drafts = draftFiles();
     const fresh = [
       `Plan phase ${n}.`,
       `You are on branch task/P${n}-plan.`,
-      ...(brief ? [`The chief's brief:\n${brief}`] : []),
+      ...(brief ? [`The chief's brief:\n${part(`P${n}-brief`, brief)}`] : []),
       ...settled(n),
       ...(drafts.length ? [`An earlier session already wrote these files; continue from them: ${drafts.join(", ")}`] : []),
       ...(todo ? [todo] : []),
@@ -379,7 +396,7 @@ export function projectSteps(ctx) {
       {
         task: `P${n}`, step: "manager", phase: "implement", role: "manager", systemText: MANAGER, model: managerModel, allow: PLAN_PATHS,
         resume: manager ?? undefined,
-        prompt: manager ? (todo ?? goOn) : fresh,
+        prompt: manager ? todo || goOn : fresh,
         fresh,
         keep: (id) => savePhase(n, { manager: id ?? null }),
       },
@@ -538,7 +555,7 @@ export function projectSteps(ctx) {
     planPhase,
     decide,
     reviewPhase: reviewSteps({
-      ctx, ask, askPhase, decide, settled, finishStep, recordBranch, memoryStop, commit, phase, savePhase, cur, startCommit,
+      ctx, ask, part, askPhase, decide, settled, finishStep, recordBranch, memoryStop, commit, phase, savePhase, cur, startCommit,
       managerText: MANAGER, chiefText: `${CHIEF_ROLE} docs/spec.md is locked. ${NEVER} The owner's answers are in memory-bank/decisions.md.`, managerModel, chiefModel,
     }),
   };

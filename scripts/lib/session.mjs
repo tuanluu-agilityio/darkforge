@@ -64,6 +64,16 @@ export function sessionArgs({ prompt, model, systemFile, settingsFile, resume, r
   return a;
 }
 
+/**
+ * Whether the system would refuse this command line. Windows: 32,767 characters for all of it, with every argument
+ * quoted and the quotes in it escaped. Elsewhere: 128 KiB for one argument.
+ */
+export function commandTooLong(command, args, platform = process.platform) {
+  if (platform !== "win32") return args.some((a) => Buffer.byteLength(a) > 130_000);
+  const quoted = (a) => a.replace(/(\\*)("|$)/g, (_, slashes, quote) => slashes + slashes + (quote && '\\"')).length + 3;
+  return [command, ...args].reduce((n, a) => n + quoted(a), 0) > 32_000;
+}
+
 /** Replace values that look like credentials with [redacted]. */
 export function redact(text) {
   return String(text)
@@ -229,10 +239,15 @@ export async function runSession(root, opts, deps = {}) {
     }
   };
 
+  // A restart would run into the same limit: the engine stops the run on this code.
+  const tooLong = () =>
+    Object.assign(new Error(`the prompt is too long to start the ${opts.step} session of ${opts.task ?? "the run"} (${opts.prompt.length} characters on the command line)`), { code: "PROMPT_TOO_LONG" });
+  if (commandTooLong(config.run.claudeCommand, args)) throw tooLong();
   let r;
   try {
     r = await spawn(config.run.claudeCommand, args, { cwd: root, env, onLine, onSpawn: opts.onSpawn, timeoutMs: opts.timeoutMs ?? config.run.sessionTimeoutMinutes * 60_000 });
   } catch (e) {
+    if (e?.code === "ENAMETOOLONG" || e?.code === "E2BIG") throw tooLong();
     if (e?.code === "ENOENT" || e?.code === "EINVAL") {
       throw new Error(`cannot start ${config.run.claudeCommand}; set run.claudeCommand in .darkforge/config.json to the claude executable (${e.code})`);
     }

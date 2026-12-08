@@ -1462,24 +1462,143 @@ test("review: the third failing review asks the owner; phase 3 goes on; the answ
   assert.deepEqual([statusOf(root, "P1R4"), statusOf(root, "P1R5")], ["changes required", "done"]);
 });
 
-test("review: what the verifier does outside docs/testing is undone; ignored build output stays", async (t) => {
+/** A verifier that changes code, commits it and leaves ignored build output. */
+const meddle = (r, o) => {
+  put(r, "src/a.js", "2\n");
+  put(r, "test/a.test.js", "skip\n");
+  const report = verified(r, o);
+  commit(r, "mine");
+  return report;
+};
+for (const twice of [false, true]) {
+  test(`review: checks run on code the verifier changed ${twice ? "twice do not count" : "are run again on the real code"}`, async (t) => {
+    const root = projectRepo(t, ONE_TASK);
+    put(root, "src/a.js", "1\n");
+    fs.appendFileSync(path.join(root, ".gitignore"), "\nout/\n");
+    commit(root, "code");
+    let sessionsOf1 = 0;
+    let asked = null; // the resumed session knows the list of the first prompt
+    const s = everyone((o, r) => {
+      if (o.step !== "verify") return undefined;
+      put(r, "out/x", "build\n");
+      if (o.task !== "P1R") return undefined;
+      asked ??= o;
+      return ++sessionsOf1 === 1 || twice ? meddle(r, asked) : verified(r, asked);
+    });
+    assert.equal((await real(root, s)).reason, "project done");
+    assert.equal(read(root, "src/a.js"), "1\n");
+    assert.ok(!exists(root, "test/a.test.js") && exists(root, "out/x"));
+    const [first, second] = s.of("verify");
+    assert.deepEqual([first.task, second.task, second.resume], ["P1R", "P1R", "s-verify-P1R"]);
+    assert.match(second.prompt, /changes.*were undone.*run the checks on the code as it is/i);
+    assert.equal(statusOf(root, "P1R"), twice ? "changes required" : "done");
+    if (twice) assert.match(s.of("fix")[0].prompt, /- running the checks changes src\/a\.js, test\/a\.test\.js; results not counted/);
+    // Ignored output alone never counts.
+    if (twice) assert.equal(s.of("verify").filter((o) => o.task === "P1R2").length, 1);
+  });
+}
+
+test("review: the evidence of an earlier review does not count for the next one", async (t) => {
   const root = projectRepo(t, ONE_TASK);
-  put(root, "src/a.js", "1\n");
-  fs.appendFileSync(path.join(root, ".gitignore"), "\nout/\n");
-  commit(root, "code");
+  const s = everyone((o) => {
+    if (o.step === "end" && o.task === "P1R") return { reportText: FIX };
+    return o.step === "verify" && o.task === "P1R2" ? { reportText: "CHECK R1.1 PASS - exit 0" } : undefined;
+  });
+  assert.equal((await real(root, s)).reason, "waiting on owner: Q-01");
+  assert.equal(s.of("verify").filter((o) => o.task === "P1R2").length, 2);
+  assert.equal(statusOf(root, "P1R2"), undefined);
+  assert.deepEqual(readRun(root).cleaned, []);
+});
+
+test("review: long check lists, reports, defects and decisions do not make a prompt too long to start", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  const long = (i) => `check "${i}" ${"x".repeat(900)}`;
+  put(root, "docs/spec.md", read(root, "docs/spec.md").replace("check 1", Array.from({ length: 60 }, (_, i) => long(i)).join("; ")));
+  put(root, ".darkforge/approval.json", approval(read(root, "docs/spec.md")));
+  fs.appendFileSync(path.join(root, "memory-bank", "decisions.md"), Array.from({ length: 60 }, (_, i) => `| D-${100 + i} | 2026-12-01 | (auto, confirmed) ${long(i)} | P1 |\n`).join(""));
+  commit(root, "long");
+  const whole = (o, r) => [o.prompt, ...[...o.prompt.matchAll(/read all of it in (\S+\.md)/g)].map((m) => read(r, m[1]))].join("\n");
+  const seen = {};
   const s = everyone((o, r) => {
+    assert.ok(JSON.stringify(o.prompt).length < 30_000, `${o.step}: ${o.prompt.length}`);
+    if (!isReview(o)) return undefined;
+    seen[`${o.step} ${o.task}`] = whole(o, r);
+    if (o.step === "review" && o.task === "P1R") return { reportText: `CHANGES REQUIRED\n${Array.from({ length: 60 }, (_, i) => `src/a.js:${i} ${long(i)} blocking`).join("\n")}\nALL CHECKS PASSED` };
     if (o.step !== "verify") return undefined;
-    put(r, "src/a.js", "2\n");
-    put(r, "test/a.test.js", "skip\n");
-    put(r, "out/x", "build\n");
-    const report = verified(r, o);
-    commit(r, "mine");
-    return report;
+    const all = { ...o, prompt: whole(o, r) };
+    return verified(r, all, o.task === "P1R" ? keysIn(all) : []);
   });
   assert.equal((await real(root, s)).reason, "project done");
-  assert.equal(read(root, "src/a.js"), "1\n");
-  assert.ok(!exists(root, "test/a.test.js") && exists(root, "out/x"));
-  assert.equal(git(root, "show", `main:${evidenceOf(1)}`), "raw output of P1R");
+  assert.ok(seen["verify P1R"].includes(`R1.60: ${long(59)}`));
+  assert.ok(seen["end P1R"].includes("check R1.60 ") && seen["end P1R"].includes("src/a.js:59 "));
+  assert.ok(seen["fix P1R"].includes("check R1.60 ") && seen["fix P1R"].includes("src/a.js:59 "));
+  assert.ok(seen["review P1R"].includes("Decision D-159"));
+  assert.equal(git(root, "status", "--porcelain"), "");
+});
+
+test("a session whose command line is too long stops the run with the reason", async (t) => {
+  const root = projectRepo(t);
+  const s = sessions(() => {
+    throw Object.assign(new Error("the prompt is too long to start the session"), { code: "PROMPT_TOO_LONG" });
+  });
+  const r = await all(root, deps(s));
+  assert.equal(r.status, "stopped");
+  assert.match(r.reason, /the prompt is too long to start the session/);
+});
+
+test("review: APPROVED with a blocking line that names no place is asked again; then the line is a defect", async (t) => {
+  const loose = "APPROVED\n- R1 upload has no authorization check, blocking\nALL CHECKS PASSED";
+  for (const twice of [false, true]) {
+    const root = projectRepo(t, ONE_TASK);
+    let n = 0;
+    const s = everyone((o) => (o.step === "review" && o.task === "P1R" && (++n === 1 || twice) ? { reportText: loose } : undefined));
+    assert.equal((await real(root, s)).reason, "project done");
+    const [, second] = s.of("review").filter((o) => o.task === "P1R");
+    assert.equal(second.resume, "s-review-P1R");
+    assert.match(second.prompt, /no authorization check, blocking/);
+    assert.equal(statusOf(root, "P1R"), twice ? "changes required" : "done");
+    if (twice) assert.match(s.of("fix")[0].prompt, /- R1 upload has no authorization check, blocking/);
+  }
+});
+
+test("review: code committed on the branch between a stop and the next run is reviewed from the start", async (t) => {
+  for (const step of ["verify", "end"]) {
+    const root = projectRepo(t, ONE_TASK);
+    let hit = false;
+    const s = everyone((o) => {
+      if (o.step !== step || hit) return undefined;
+      hit = true;
+      return { limitHit: true };
+    });
+    assert.equal((await real(root, s)).reason, "usage limit");
+    put(root, "src/a.js", "owner\n");
+    commit(root, "owner's code");
+    s.lines.length = 0;
+    assert.equal((await real(root, s)).reason, "project done");
+    assert.deepEqual(s.lines, ["review P1R", "verify P1R", "end P1R"]);
+  }
+});
+
+test("review: code committed after the records were written takes them back and starts the review again", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  // The run ends with everything recorded and not merged.
+  const s = everyone();
+  const factory = (ctx) => projectSteps({ ...ctx, finishAndWait: async (id, ...rest) => {
+    if (id === "P1R" && !exists(root, ".git/once")) {
+      put(root, ".git/once", "");
+      throw new Error("engine died");
+    }
+    return ctx.finishAndWait(id, ...rest);
+  } });
+  await assert.rejects(all(root, deps(s, factory)), /engine died/);
+  assert.equal(readRun(root).current.recorded, true);
+  put(root, "src/a.js", "owner\n");
+  commit(root, "owner's code");
+  s.lines.length = 0;
+  assert.equal((await all(root, deps(s, factory))).reason, "project done");
+  assert.deepEqual(s.lines, ["review P1R", "verify P1R", "end P1R"]);
+  assert.equal(read(root, "memory-bank/chief.md").match(/- P1R: /g).length, 1);
+  assert.deepEqual(lintMemory(root).problems, []);
 });
 
 const broken = { "timed out": { timedOut: true, reportText: "" }, "failed after a good report": { code: 1 }, empty: { reportText: "" } };

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseBuilderReport, parseDecision, parseReviewReport, parseManager, parseChief, parseChecks } from "../scripts/lib/report.mjs";
+import { blockingLines, parseBuilderReport, parseDecision, parseReviewReport, parseManager, parseChief, parseChecks } from "../scripts/lib/report.mjs";
 
 test("builder DONE with decisions and how to try", () => {
   const r = parseBuilderReport("DONE\nGate: ALL CHECKS PASSED\nDecisions:\n- CSV over JSON\n- keep order\nHow to try: npm start, open /sum\n");
@@ -232,4 +232,23 @@ test("chief: defect lines that look like headings stay defects; only plain title
   assert.equal(hand.handoff, "x\n### Defects fixed in phase 1\ny");
   assert.deepEqual(hand.defects, []);
   assert.equal(parseChief("CONTINUE\n**Brief** now\nBuild\n", A).brief, "");
+});
+
+test("blockingLines: what a reviewer calls blocking, with or without a place", () => {
+  const of = (...body) => blockingLines(["APPROVED", ...body, "ALL CHECKS PASSED"].join("\n"));
+  for (const l of [
+    "- R1 upload has no authorization check, blocking", "src/a.js:1 leak, blocking", "**Blocking**: tokens in the log", "blocking - no authorization check on upload",
+    "handler reports no problems, blocking", "R2 slow (should-fix); R1 open to all (blocking)", "This is not tested, blocking",
+  ]) assert.deepEqual(of(l), [l], l);
+  for (const l of [
+    "No blocking defects.", "0 blocking, 2 should-fix", "2 should-fix, 0 blocking", "should-fix: 1, blocking: 0", "Blocking: none", "Blocking defects: none.", "**Blocking:** none", "- blocking (none)",
+    "src/a.js:1 slow, non-blocking", "Non blocking: naming", "nonblocking note", "This is not blocking.", "None of these is blocking", "Nothing blocking found", "No open blocking issues",
+    "none of the defects are blocking", "without any blocking defects", "No defects, blocking or otherwise", "src/a.js:3 blocking I/O in a loop, should-fix", "ESCALATE: security - blocking call",
+    "These aren't blocking", "no blocking or should-fix defects", "No blocking defects were found",
+  ]) assert.deepEqual(of(l), [], l);
+  assert.deepEqual(of("## Blocking", "", "none"), []);
+  assert.deepEqual(of("## Blocking", "## Should-fix", "- slow"), []);
+  assert.deepEqual(of("## Blocking defects", "- R1 open to all", "- R2 too"), ["blocking: - R1 open to all", "blocking: - R2 too"]);
+  assert.deepEqual(blockingLines("APPROVED, but R1 is open to all: blocking"), ["APPROVED, but R1 is open to all: blocking"]);
+  assert.deepEqual(blockingLines("APPROVED - no blocking defects"), []);
 });

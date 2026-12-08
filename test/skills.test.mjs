@@ -181,3 +181,8 @@ test('grill: project mode covers the whole project and writes answers as it goes
   for (const s of ['## Project mode', 'docs/spec.md', 'at least one automated check', '`manual`', 'Decision rights', 'Security sketch', 'spike candidate', 'as it is given'])
     assert.ok(t.includes(s), `grill lacks "${s}"`);
 });
+
+test('prototype: ui mode can cover the whole project', () => {
+  const t = read('prototype');
+  for (const s of ['docs/prototypes/project/', 'docs/spec.md', '## Walkthrough']) assert.ok(t.includes(s), `prototype lacks "${s}"`);
+});

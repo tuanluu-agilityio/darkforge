@@ -3,12 +3,13 @@ import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { carryLocal, syncBase } from "../scripts/lib/basesync.mjs";
 import { resetRunner } from "../scripts/lib/exec.mjs";
 import { beginTask, finishTask } from "../scripts/lib/flow.mjs";
 import { lintMemory } from "../scripts/lib/memory.mjs";
 import { readRun, runEngine } from "../scripts/lib/run.mjs";
-import { addQuestion, answerQuestion, recordTaskDone } from "../scripts/lib/runmemory.mjs";
+import { addQuestion, answerQuestion, recordTaskDone, setDecisionVerdict } from "../scripts/lib/runmemory.mjs";
 import { git, hub } from "./helpers/hub.mjs";
 
 afterEach(() => resetRunner());
@@ -132,7 +133,8 @@ test("carryLocal keeps what the remote gained meanwhile, and both sides' questio
   commit(root, "docs: Q-01");
   git(root, "switch", "-q", "-c", "task/x", "origin/main");
   assert.equal(carryLocal(root, "origin", "main"), true);
-  assert.match(git(root, "show", "HEAD:memory-bank/progress.md"), /^\| 001 \|/m);
+  const progress = git(root, "show", "HEAD:memory-bank/progress.md");
+  for (const id of ["001", "X1"]) assert.equal(count(progress, new RegExp(`^\\| ${id} \\|`, "gm")), 1, progress);
   const active = git(root, "show", "HEAD:memory-bank/activeContext.md");
   assert.match(active, /Task 001 done\./);
   assert.match(active, /^\| Q-01 \|/m);
@@ -164,4 +166,150 @@ test("hub: a queued PR reads as not merged for queuePolls lookups, then it has l
   assert.ok(f.ok, f.message);
   assert.match(git(root, "show", "main:memory-bank/progress.md"), /^\| 001 \|/m);
   assert.ok(log.some((l) => l.startsWith("gh pr view 1")));
+});
+
+// ---------- both sides changed the same memory-bank file ----------
+
+const row = (id) => `| ${id} | - | - | - | done | - |\n`;
+const ask = (root, text, blocks) => addQuestion(root, { text, blocks, condition: "answered" });
+const show = (root, ref, name) => git(root, "show", `${ref}:memory-bank/${name}`);
+/** The call fails, says why, and leaves HEAD and the tree as they were. */
+function refuses(root, call, why) {
+  const head = git(root, "rev-parse", "HEAD");
+  assert.match(call(), why);
+  assert.equal(git(root, "rev-parse", "HEAD"), head);
+  assert.equal(git(root, "status", "--porcelain"), "");
+  assert.equal(merging(root), false);
+}
+const syncMessage = (root) => {
+  const r = syncBase(root, "origin", "main");
+  assert.equal(r.ok, false);
+  // The run shows the last line only.
+  return r.message.split("\n").at(-1);
+};
+const carryMessage = (root) => {
+  let message = "";
+  assert.equal(carryLocal(root, "origin", "main", { why: (m) => (message = m) }), false);
+  return message;
+};
+
+for (const squash of [false, true]) {
+  const how = squash ? "squash" : "merge";
+
+  test(`${how}: progress rows added on the remote and on the local base both survive a run`, async (t) => {
+    const { root } = hub(t, { tasks: ["001"], squash });
+    remoteCommit(root, () => append(root, "memory-bank/progress.md", row("R1")));
+    append(root, "memory-bank/progress.md", row("X1"));
+    commit(root, "docs: X1");
+    assert.equal((await runEngine(root, {}, deps(sessions()))).reason, "phase done");
+    const progress = show(root, "origin/main", "progress.md");
+    for (const id of ["R1", "X1", "001"]) assert.equal(count(progress, new RegExp(`^\\| ${id} \\|`, "gm")), 1, progress);
+    assert.equal(git(root, "rev-parse", "main"), git(root, "rev-parse", "origin/main"));
+  });
+
+  for (const verdict of ["approve", "reject"]) {
+    test(`${how}: a decision the owner settled (${verdict}) does not come back as pending with a resumed branch`, async (t) => {
+      const { root } = hub(t, { tasks: ["001", "002"], squash, config: { run: { autonomy: "decide-safe" } } });
+      let first = true;
+      const s = sessions((o) => {
+        if (o.step === "decide") return { reportText: `DECIDED: choice ${o.task}\nReason: spec\nAlternatives: none\nAssumptions: none` };
+        if (o.step !== "implement" || !first) return {};
+        if (!o.prompt.startsWith("Owner policy decision")) return { reportText: "QUESTION: which one" };
+        return o.task === "001" ? { reportText: "BLOCKED: need a key" } : {};
+      });
+      await runEngine(root, {}, deps(s));
+      assert.match(show(root, "origin/main", "decisions.md"), /^\| D-002 \|.*pending owner/m);
+      first = false;
+      setDecisionVerdict(root, "D-002", verdict, "use (the) other");
+      answerQuestion(root, "Q-01", "the test key", new Date(), 2);
+      commit(root, "docs: owner");
+      assert.equal((await runEngine(root, {}, deps(sessions()))).reason, "phase done");
+      const decisions = show(root, "origin/main", "decisions.md");
+      assert.equal(count(decisions, /^\| D-002 \|/gm), 1, decisions);
+      assert.match(decisions, verdict === "approve" ? /^\| D-002 \|.*\(auto, confirmed\)/m : /^\| D-002 \|.*\(auto, rejected: use \(the\) other\)/m);
+      assert.equal(count(decisions, /^\| D-001 \|/gm), 1, decisions);
+      assert.equal(count(decisions, /Answer to Q-01/g), 1, decisions);
+    });
+  }
+}
+
+test("a verdict wins over pending whichever side it is on", (t) => {
+  const pending = "| D-001 | 2026-12-01 | (auto, pending owner) a. Reason: b | 001 |\n";
+  for (const local of [true, false]) {
+    const { root } = hub(t);
+    const add = (tag, id) => append(root, "memory-bank/decisions.md", pending.replace("pending owner", tag) + `| ${id} | 2026-12-01 | x | owner |\n`);
+    remoteCommit(root, () => add(local ? "pending owner" : "rejected: no (a)", "D-002"));
+    add(local ? "rejected: no (a)" : "pending owner", "D-003");
+    commit(root, "docs: decisions");
+    assert.equal(syncBase(root, "origin", "main").ok, true);
+    const decisions = show(root, "HEAD", "decisions.md");
+    assert.equal(count(decisions, /^\| D-001 \|/gm), 1, decisions);
+    assert.match(decisions, /^\| D-001 \|.*rejected: no \(a\)/m);
+    assert.match(decisions, /D-002[\s\S]*D-003/);
+    resetRunner();
+  }
+});
+
+for (const answered of [false, true]) {
+  test(`one id for two different questions${answered ? ", one of them answered," : ""} stops the merge and names the id`, (t) => {
+    const { root } = hub(t);
+    remoteCommit(root, () => {
+      ask(root, "which colour", "001");
+      if (answered) answerQuestion(root, "Q-01", "blue");
+    });
+    ask(root, "which key", "002");
+    commit(root, "docs: Q-01");
+    refuses(root, () => syncMessage(root), /Q-01/);
+    git(root, "switch", "-q", "-c", "task/x", "origin/main");
+    refuses(root, () => carryMessage(root), /Q-01/);
+  });
+}
+
+test("a question answered on the remote is dropped from the local base, not taken for another one", (t) => {
+  const { root } = hub(t);
+  ask(root, "which key", "001");
+  commit(root, "docs: Q-01");
+  git(root, "push", "-q", "origin", "main");
+  remoteCommit(root, () => answerQuestion(root, "Q-01", "blue"));
+  ask(root, "which colour", "002");
+  commit(root, "docs: Q-02");
+  assert.deepEqual(syncBase(root, "origin", "main"), { ok: true, message: "" });
+  const active = show(root, "HEAD", "activeContext.md");
+  assert.equal(count(active, /Q-01/g), 0, active);
+  assert.equal(count(active, /^\| Q-02 \|/gm), 1, active);
+  assert.deepEqual(lintMemory(root).problems, []);
+});
+
+test("another memory-bank file changed on both sides stops the merge and names the file", (t) => {
+  const { root } = hub(t);
+  remoteCommit(root, () => append(root, "memory-bank/techContext.md", "theirs\n"));
+  append(root, "memory-bank/techContext.md", "mine\n");
+  commit(root, "docs: tech");
+  refuses(root, () => syncMessage(root), /memory-bank\/techContext\.md/);
+  git(root, "switch", "-q", "-c", "task/x", "origin/main");
+  refuses(root, () => carryMessage(root), /memory-bank\/techContext\.md/);
+});
+
+test("run: such a conflict sets the task aside with the reason; once the owner has merged, the task goes on and keeps both", async (t) => {
+  const { root } = hub(t, { tasks: ["001"], squash: true });
+  append(root, "memory-bank/techContext.md", "mine\n");
+  commit(root, "docs: tech");
+  // 001 carries the local record and is parked; then the remote changes the same file.
+  await runEngine(root, {}, deps(blocks("001")));
+  remoteCommit(root, () => append(root, "memory-bank/techContext.md", "theirs\n"));
+  answerQuestion(root, "Q-01", "the test key");
+  commit(root, "docs: answer");
+  assert.equal((await runEngine(root, {}, deps(sessions()))).reason, "nothing runnable");
+  assert.match(readRun(root).skipped[0].reason, /memory-bank\/techContext\.md/);
+  assert.match(show(root, "main", "techContext.md"), /mine/);
+
+  // The owner merges by hand, as the question asks.
+  spawnSync("git", ["merge", "-q", "origin/main"], { cwd: root });
+  const file = path.join(root, "memory-bank", "techContext.md");
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8").split(/\r?\n/).filter((l) => !/^[<=>]{7}/.test(l)).join("\n"));
+  answerQuestion(root, "Q-02", "merged");
+  commit(root, "merge");
+  assert.equal((await runEngine(root, {}, deps(sessions()))).reason, "phase done");
+  const tech = show(root, "origin/main", "techContext.md");
+  assert.ok(/^mine$/m.test(tech) && /^theirs$/m.test(tech), tech);
 });

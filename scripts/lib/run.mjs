@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { carryLocal, mergeMemory } from "./basesync.mjs";
+import { carryLocal, mergeMemory, updateResumed } from "./basesync.mjs";
 import { findProjectRoot, loadConfig } from "./config.mjs";
 import { killPid, run as exec } from "./exec.mjs";
 import { beginTask, findPackage, finishTask, taskTokens } from "./flow.mjs";
@@ -570,15 +570,21 @@ export async function runEngine(root, opts = {}, deps = {}) {
     }
     const branch = `task/${id}-${pkg.slug}`;
     // A parked branch: bring in what the base gained meanwhile (answers, merged tasks); base wins memory-bank conflicts.
+    const shared = git.remote && !localMode;
+    let refusal = "a conflict outside memory-bank/";
+    const why = (message) => (refusal = message);
+    // The owner's way out of a refused merge of records: the local base then holds both sides.
+    const byHand = `the owner merges ${base} into the local ${git.baseBranch} by hand`;
     if (!wasActive && /resumed/.test(b.message)) {
-      if (!mergeMemory(root, base)) {
-        skipWithQuestion(id, `could not update the parked branch from ${base}: a conflict outside memory-bank/`, `the owner merges ${base} into ${branch} by hand`);
+      if (!(shared ? updateResumed(root, git.remote, git.baseBranch, { why }) : mergeMemory(root, base))) {
+        const records = !/outside memory-bank/.test(refusal);
+        skipWithQuestion(id, `could not update the parked branch from ${base}: ${refusal}`, records ? byHand : `the owner merges ${base} into ${branch} by hand`);
         return;
       }
     }
     // Records committed on the local base (questions, answers, follow-up packages) reach the remote with this task.
-    if (!wasActive && git.remote && !localMode && !carryLocal(root, git.remote, git.baseBranch)) {
-      skipWithQuestion(id, `could not bring the records of the local ${git.baseBranch} into ${branch}: a conflict outside memory-bank/`, `the owner merges the local ${git.baseBranch} into ${branch} by hand`);
+    if (!wasActive && shared && !carryLocal(root, git.remote, git.baseBranch, { why })) {
+      skipWithQuestion(id, `could not bring the records of the local ${git.baseBranch} into the branch: ${refusal}`, byHand);
       return;
     }
     const st = readState(root);

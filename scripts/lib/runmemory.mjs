@@ -28,7 +28,7 @@ export function setSection(text, heading, body) {
   return out.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\n*$/, "\n");
 }
 
-function sectionLines(text, heading) {
+export function sectionLines(text, heading) {
   const ls = text.split(/\r?\n/);
   const start = ls.findIndex((l) => l.trim() === heading);
   if (start < 0) return [];
@@ -49,16 +49,22 @@ export const openQuestions = (root) => parseQuestions(read(file(root, "activeCon
 const isPlaceholder = (l) => /^\s*(none|-)\.?\s*$/i.test(l);
 const isTableLine = (l) => /^\s*\|.*\|\s*$/.test(l);
 
-/** Rewrite the questions table; other lines in the section (free-form Q-NN written by skills) are kept. */
-function writeQuestions(root, questions) {
-  const f = file(root, "activeContext.md");
-  const text = read(f);
-  const free = sectionLines(text, "## Waiting on owner").filter((l) => l.trim() && !isTableLine(l) && !isPlaceholder(l) && !/^\s*<!--.*-->\s*$/.test(l));
+/** The other lines under `## Waiting on owner`: free-form Q-NN written by skills. */
+export const questionNotes = (text) =>
+  sectionLines(text, "## Waiting on owner").filter((l) => l.trim() && !isTableLine(l) && !isPlaceholder(l) && !/^\s*<!--.*-->\s*$/.test(l));
+
+/** The text of an activeContext.md with this questions table; the free-form lines are kept unless given. */
+export function setQuestions(text, questions, free = questionNotes(text)) {
   const table = questions.length
     ? ["| ID | Question | Blocks |", "|---|---|---|", ...questions.map((q) => `| ${q.id} | ${cell(q.text)} | ${cell(q.blocks)} |`)]
     : [];
   const body = [...free, ...(free.length && table.length ? [""] : []), ...table];
-  fs.writeFileSync(f, setSection(text, "## Waiting on owner", body.length ? body : ["None."]));
+  return setSection(text, "## Waiting on owner", body.length ? body : ["None."]);
+}
+
+function writeQuestions(root, questions) {
+  const f = file(root, "activeContext.md");
+  fs.writeFileSync(f, setQuestions(read(f), questions));
 }
 
 const maxId = (text, prefix) => Math.max(0, ...[...text.matchAll(new RegExp(`\\b${prefix}-(\\d+)\\b`, "g"))].map((m) => Number(m[1])));

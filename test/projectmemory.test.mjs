@@ -259,13 +259,14 @@ test("appendChiefLog overflow takes reviewed phases first, then open ones, the c
   const text = mb(root, "chief.md");
   assert.ok(lines(text).length <= 80);
   assert.ok(text.includes("- note 1\n"), "open phase 1 is untouched while a reviewed phase has lines");
-  assert.ok(!text.includes("- p2 e29\n") || !text.includes("- note 2\n"), "reviewed phase 2 went first");
+  assert.ok(!text.includes("- note 2\n") && !text.includes("- p2 e21\n") && text.includes("- p2 e22\n"), "the 23 oldest lines of reviewed phase 2 went first");
   assert.ok(text.includes("- p3 e59"));
   appendChiefLog(root, 3, Array.from({ length: 60 }, (_, i) => `- p3 f${i}`));
   const after = mb(root, "chief.md");
   assert.ok(lines(after).length <= 80);
   assert.ok(!after.includes("- note 1\n") && after.includes("- p3 f59"), "then the open phase, before the current one's lines");
-  assert.ok(after.includes("- p3 e59") || after.includes("- p3 f0"));
+  assert.equal(lines(after).length, 79);
+  assert.ok(!after.includes("- p2 e29\n") && !after.includes("- p3 e44\n") && after.includes("- p3 e45\n"), "phase 2 and 1 gone, then the 45 oldest of the current phase");
 });
 
 test("writeHandoff and chief log drop fences and comment marks; a cut ends with (cut)", (t) => {
@@ -295,4 +296,15 @@ test("recordStep sanitises the id and inserts the row after the table", (t) => {
   assert.ok(text.includes("| P/1 | b | a | m | done | - |\n\nNotes after the table.\n"));
   recordStep(root, { id: "P|1", branch: "b", agent: "a", model: "m", status: "done", where: "w" });
   assert.equal(mb(root, "progress.md"), text);
+});
+
+test("archivePhase of an earlier reviewed phase keeps the real review order", (t) => {
+  const root = project(t);
+  chiefWith(root, [1, 2, 3]);
+  reviewed(root, [1, 2, 3]);
+  archivePhase(root, 1); // a late follow-up of phase 1: 2 and 3 are still the last two reviewed
+  assert.deepEqual(chiefPhases(root), [2, 3]);
+  const arch = mb(root, "archive/phase-1.md");
+  assert.ok(arch.includes("- note 1\n") && !arch.includes("- note 2"));
+  ok(root);
 });

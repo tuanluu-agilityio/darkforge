@@ -232,7 +232,8 @@ export function archivePhase(root, phase) {
   const cf = load(file(root, "chief.md"));
   const chief = parseChief(cf.text);
   // Reviewed phases in review order, this one as the latest; their sections move except for the last two.
-  const reviewed = [...reviewedPhases(root).filter((k) => k !== phase), phase];
+  const done = reviewedPhases(root);
+  const reviewed = done.includes(phase) ? done : [...done, phase];
   const keep = reviewed.slice(-2);
   const old = cf.text ? chief.sections.filter((s) => s.k !== null && reviewed.includes(s.k) && !keep.includes(s.k)) : [];
   const movedChief = new Map(old.filter((s) => s.entries.length).map((s) => [s.k, s.entries]));

@@ -9,6 +9,8 @@ import { main } from "../scripts/darkforge.mjs";
 import { resetRunner } from "../scripts/lib/exec.mjs";
 import { applyInit } from "../scripts/lib/init.mjs";
 import { specHash } from "../scripts/lib/project.mjs";
+import { lintMemory } from "../scripts/lib/memory.mjs";
+import { phaseTokens, planProblems, projectSteps } from "../scripts/lib/projectrun.mjs";
 import { readRun, runEngine, writeRequest, writeRun } from "../scripts/lib/run.mjs";
 import { allowedPath } from "../scripts/lib/sessionlimits.mjs";
 import { readState, writeState } from "../scripts/lib/state.mjs";
@@ -157,8 +159,8 @@ test("--all: an unusable roadmap is a stop reason that names the problem", async
   assert.match(r.reason, /phase 2 depends on "9"/);
 });
 
-test("--all: the real phase steps stop the run with a clear message until they exist", async (t) => {
-  const root = projectRepo(t, { planned: {} });
+test("--all: the real phase review stops the run with a clear message until it exists", async (t) => {
+  const root = projectRepo(t, { planned: { 1: { "001": "none" } } });
   const r = await all(root, deps(sessions(), undefined, { projectSteps: undefined }));
   assert.equal(r.status, "stopped");
   assert.match(r.reason, /phase 1/);
@@ -670,4 +672,391 @@ test("allow: a branch the session only looked at keeps the commit the owner made
   assert.equal(git(root, "log", "-1", "--format=%s", "owner"), "owner's work");
   for (const b of ["parked", "rewound"]) assert.equal(git(root, "rev-parse", b), git(root, "rev-parse", "main"));
   assert.deepEqual(cleaned.branches, ["parked", "rewound"]);
+});
+
+// ---------- planning a phase ----------
+
+const TASK_OF = { 1: "001", 2: "003", 3: "005", 4: "007" };
+const phaseOf = (o) => Number(o.prompt.match(/[Pp]hase (\d+)/)?.[1] ?? 0);
+/** What a manager writes for phase n: one task. */
+const writePlanFiles = (root, n, model = "sonnet") => {
+  const id = TASK_OF[n];
+  put(root, `docs/plans/phase-${n}-x.md`, planText(n, { [id]: "none" }));
+  put(root, `docs/tasks/${id}-t${id}.md`, packageText(id).replace("Model: sonnet", `Model: ${model}`));
+};
+const DECIDED = "DECIDED: json\nReason: spec\nAlternatives: csv\nAssumptions: none";
+
+/** Sessions of a run that plans: the chief says GO, the manager writes one task, the checker approves. over(o, root) first. */
+const planners = (over = () => undefined) => {
+  const prompts = [];
+  const s = sessions((o, root) => {
+    prompts.push(o);
+    const r = over(o, root);
+    if (r) return r;
+    if (o.step === "chief") return { reportText: `GO phase ${phaseOf(o)}\n\n## Brief\nbrief ${phaseOf(o)}\n\n## Log\n- start of ${phaseOf(o)}` };
+    if (o.step === "manager") {
+      const n = Number(o.task.slice(1));
+      writePlanFiles(root, n);
+      return { reportText: "PLANNED: the plan\nAssumptions:\n- short messages" };
+    }
+    if (o.step === "plan-check") return { reportText: "APPROVED" };
+    if (o.step === "decide") return { reportText: DECIDED };
+    return {};
+  });
+  s.of = (step) => prompts.filter((o) => o.step === step);
+  return s;
+};
+/** The real planning step with the fake review. */
+const planSteps = () => fakeSteps({ planPhase: (ctx, n, carry) => projectSteps(ctx).planPhase(n, carry) });
+const plan = (root, s, extra = {}) => all(root, deps(s, planSteps(), extra));
+const questions = (root) => git(root, "show", "main:memory-bank/activeContext.md").split(/\r?\n/).filter((l) => l.startsWith("| Q-"));
+const branches = (root) => git(root, "branch", "--format=%(refname:short)").split(/\r?\n/);
+const steps = (s) => s.lines.map((l) => l.split(" ")[0]);
+
+test("plan: chief, manager, checker, then the tasks; the plan and the chief's log are on the base", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  const s = planners();
+  assert.equal((await plan(root, s)).reason, "project done");
+  assert.deepEqual(s.lines, ["chief RM01", "manager P1", "plan-check P1", "implement 001", "review 001"]);
+  assert.match(git(root, "show", "main:memory-bank/progress.md"), /^\| P1 \| task\/P1-plan \| manager \| opus \| done \|/m);
+  assert.match(git(root, "show", "main:memory-bank/chief.md"), /## Phase 1\n\n- start of 1/);
+  assert.deepEqual(branches(root), ["main"]);
+  assert.deepEqual(lintMemory(root).problems, []);
+  const [chief] = s.of("chief");
+  assert.match(chief.prompt, /^Phase start: phase 1\./);
+  assert.deepEqual(chief.allow, ["docs/roadmap.md"]);
+  const [manager] = s.of("manager");
+  assert.match(manager.prompt, /^Plan phase 1\.[^]*brief 1/);
+  assert.deepEqual(manager.allow, ["docs/plans/", "docs/tasks/"]);
+  assert.match(s.of("plan-check")[0].prompt, /- short messages/);
+  assert.equal(s.of("plan-check")[0].readOnly, true);
+});
+
+test("plan: in PR flow with auto-merge each plan and roadmap change is merged before the run goes on", async (t) => {
+  const phases = { 1: "none", 2: "1" };
+  const { root } = autoHub(t, { phases, tasks: { "001": "none" }, queuePolls: 1, squash: true });
+  const s = planners((o, r) => {
+    if (o.step !== "chief" || /not available/.test(o.prompt)) return undefined;
+    put(r, "docs/roadmap.md", read(r, "docs/roadmap.md").replace("Estimate: 1000\n\nAcceptance:\n- check 2", "Estimate: 2000\n\nAcceptance:\n- check 2"));
+    return { reportText: "RESTRUCTURE: larger than thought" };
+  });
+  // A real review merges its row; this one pushes it.
+  const st = fakeSteps({
+    planPhase: (ctx, n, carry) => projectSteps(ctx).planPhase(n, carry),
+    reviewPhase: async (ctx, _n, id) => {
+      fs.appendFileSync(path.join(ctx.root, "memory-bank", "progress.md"), row(id));
+      commit(ctx.root, id);
+      git(ctx.root, "push", "-q", "origin", "main");
+    },
+  });
+  assert.equal((await all(root, deps(s, st))).reason, "project done");
+  assert.deepEqual(s.lines, ["implement 001", "review 001", "chief RM01", "chief RM02", "manager P2", "plan-check P2", "implement 003", "review 003"]);
+  git(root, "fetch", "-q", "origin");
+  assert.match(git(root, "show", "origin/main:memory-bank/progress.md"), /^\| RM01 \|.*\| done \|[^]*^\| P2 \|.*\| done \|/m);
+  assert.match(git(root, "show", "origin/main:docs/roadmap.md"), /Estimate: 2000/);
+  assert.deepEqual(branches(root), ["main"]);
+});
+
+test("plan: a question for the owner sets the phase aside, the next one is planned; the answer continues the branch", async (t) => {
+  const root = projectRepo(t, { planned: {} });
+  const spec = read(root, "docs/spec.md");
+  let answered = false;
+  const s = planners((o, r) => {
+    if (o.step === "manager" && o.task === "P1" && !answered) {
+      put(r, "docs/plans/notes.md", "draft\n");
+      return { reportText: "QUESTION: json or csv" };
+    }
+    if (o.step === "manager" && o.task === "P1") assert.equal(git(r, "branch", "--show-current"), "task/P1-plan");
+    return o.step === "decide" ? { reportText: "NEEDS OWNER: file formats are on the list" } : undefined;
+  });
+  assert.equal((await plan(root, s)).reason, "waiting on owner: Q-01");
+  assert.deepEqual(s.lines, ["chief RM01", "manager P1", "decide P1", "chief RM01", "manager P3", "plan-check P3", "implement 005", "review 005"]);
+  assert.match(s.of("decide")[0].systemText, /Never decide anything on the list .Never decide alone. in docs\/spec\.md\.$/);
+  assert.equal(questions(root).length, 1);
+  assert.match(questions(root)[0], /json or csv \(file formats are on the list\).*\| P1 \|$/);
+  assert.equal(git(root, "show", "task/P1-plan:docs/plans/notes.md"), "draft");
+  assert.equal(git(root, "status", "--porcelain"), "");
+
+  answered = true;
+  s.lines.length = 0;
+  writeRequest(root, "answer", { q: "Q-01", text: "csv please" });
+  await plan(root, s);
+  assert.deepEqual(s.lines.slice(0, 3), ["manager P1", "plan-check P1", "implement 001"]);
+  const again = s.of("manager").at(-2);
+  assert.equal(again.resume, "s-manager-P1");
+  assert.match(again.prompt, /D-\d+[^]*json or csv[^]*csv please/);
+  assert.match(s.of("plan-check").find((o) => o.task === "P1").prompt, /csv please/);
+  assert.equal(read(root, "docs/spec.md"), spec);
+});
+
+test("plan: a saved manager session that cannot be resumed is replaced by a fresh one that knows what is there", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  let answered = false;
+  const s = planners((o, r) => {
+    if (o.step === "decide") return { reportText: "NEEDS OWNER: yours" };
+    if (o.step !== "manager") return undefined;
+    if (!answered) {
+      writePlanFiles(r, 1);
+      return { reportText: "QUESTION: json or csv" };
+    }
+    return o.resume ? { code: 1, reportText: "No conversation found" } : undefined;
+  });
+  await plan(root, s);
+  answered = true;
+  writeRequest(root, "answer", { q: "Q-01", text: "csv please" });
+  assert.equal((await plan(root, s)).reason, "project done");
+  assert.equal(s.of("chief").length, 1);
+  const [, resumed, fresh] = s.of("manager");
+  assert.ok(resumed.resume && !fresh.resume);
+  assert.match(fresh.prompt, /^Plan phase 1\.[^]*brief 1[^]*csv please[^]*docs\/plans\/phase-1-x\.md/);
+});
+
+test("plan: DECIDED is recorded and the manager is resumed with its id; the fourth question goes to the owner", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  let left = 1;
+  const s = planners((o) => (o.step === "manager" && left-- > 0 ? { reportText: "BLOCKED: json or csv" } : undefined));
+  assert.equal((await plan(root, s)).reason, "project done");
+  assert.match(git(root, "show", "main:memory-bank/decisions.md"), /^\| D-001 \|.*\(auto, pending owner\) json\..*\| P1 \|$/m);
+  assert.equal(s.of("manager")[1].resume, "s-manager-P1");
+  assert.match(s.of("manager")[1].prompt, /^Decision D-001: json/);
+
+  const other = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  const asks = planners((o) => (o.step === "manager" ? { reportText: "QUESTION: again" } : undefined));
+  assert.equal((await plan(other, asks)).reason, "waiting on owner: Q-01");
+  assert.deepEqual([asks.of("manager").length, asks.of("decide").length], [4, 3]);
+});
+
+test('plan: run.autonomy "ask" sends the first question to the owner', async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {}, run: { autonomy: "ask" } });
+  const s = planners((o) => (o.step === "manager" ? { reportText: "QUESTION: json or csv" } : undefined));
+  assert.equal((await plan(root, s)).reason, "waiting on owner: Q-01");
+  assert.deepEqual(steps(s), ["chief", "manager"]);
+});
+
+test("plan: a decision the owner rejects while the phase is planned goes back to the manager", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  let asked = false;
+  let rejected = false;
+  const s = planners((o, r) => {
+    if (o.step === "manager" && !asked) {
+      asked = true;
+      return { reportText: "QUESTION: json or csv" };
+    }
+    if (o.step === "plan-check" && !rejected) {
+      rejected = true;
+      writeRequest(r, "decision", { id: "D-001", verdict: "reject", note: "use csv" });
+    }
+    return undefined;
+  });
+  assert.equal((await plan(root, s)).reason, "project done");
+  assert.deepEqual(steps(s).slice(0, 7), ["chief", "manager", "decide", "manager", "plan-check", "manager", "plan-check"]);
+  assert.match(s.of("manager")[2].prompt, /Owner rejected D-001: use csv/);
+});
+
+test("plan: a package with a banned model goes back to the manager before any checker session", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  const cfg = JSON.parse(read(root, ".darkforge/config.json"));
+  put(root, ".darkforge/config.json", JSON.stringify({ ...cfg, models: { ...cfg.models, banned: ["fable"] } }));
+  commit(root, "ban");
+  let first = true;
+  const s = planners((o, r) => {
+    if (o.step !== "manager" || !first) return undefined;
+    first = false;
+    writePlanFiles(r, 1, "fable");
+    return { reportText: "PLANNED: x" };
+  });
+  assert.equal((await plan(root, s)).reason, "project done");
+  assert.deepEqual(steps(s).slice(0, 4), ["chief", "manager", "manager", "plan-check"]);
+  assert.match(s.of("manager")[1].prompt, /"fable" is banned/);
+});
+
+test("plan: a checker that never approves: the fix rounds, one decision, one last round, then a question", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  const s = planners((o) => (o.step === "plan-check" ? { reportText: "CHANGES REQUIRED\ndocs/plans/phase-1-x.md:3 no test for R1 blocking" } : undefined));
+  assert.equal((await plan(root, s)).reason, "waiting on owner: Q-01");
+  const round = ["manager", "plan-check"];
+  assert.deepEqual(steps(s), ["chief", ...round, ...round, ...round, ...round, "decide", ...round]);
+  assert.match(s.of("manager")[1].prompt, /no test for R1/);
+  assert.match(s.of("manager").at(-1).prompt, /^Decision D-001: json[^]*no test for R1/);
+  assert.match(questions(root)[0], /no test for R1.*\| P1 \|$/);
+  assert.ok(git(root, "ls-tree", "-r", "--name-only", "task/P1-plan").includes("docs/plans/phase-1-x.md"));
+});
+
+const SPLIT = roadmapText({ 1: "none", 2: "1" }).replace("Scope: R2", "Scope: R2, R3").replace("- check 2", "- check 2\n- check 3");
+/** A project whose phase 2 holds R2 and R3. */
+function splitRepo(t) {
+  const root = projectRepo(t, { phases: PHASES, planned: {} });
+  put(root, "docs/roadmap.md", SPLIT);
+  commit(root, "two phases");
+  return root;
+}
+
+test("plan: a valid restructure is merged and the loop goes on; the next phase start may not restructure again", async (t) => {
+  const root = splitRepo(t);
+  const next = roadmapText(PHASES);
+  const s = planners((o, r) => {
+    if (o.step !== "chief" || s.of("chief").length > 2) return undefined;
+    put(r, "docs/roadmap.md", s.of("chief").length === 1 ? next : "# gone\n");
+    return { reportText: "RESTRUCTURE: phase 2 was too large\n## Log\n- split 2" };
+  });
+  assert.equal((await plan(root, s)).reason, "project done");
+  assert.deepEqual(s.lines.slice(0, 5), ["chief RM01", "chief RM02", "chief RM02", "manager P1", "plan-check P1"]);
+  assert.equal(s.of("chief")[2].resume, "s-chief-RM02");
+  assert.equal(read(root, "docs/roadmap.md"), next);
+  assert.match(read(root, "memory-bank/chief.md"), /- RM01, roadmap changed: phase 2 was too large\n- split 2/);
+  assert.match(read(root, "memory-bank/progress.md"), /^\| RM01 \| task\/RM01-roadmap \| chief \|.*\| done \|/m);
+  assert.deepEqual(branches(root), ["main"]);
+});
+
+test("plan: a restructure that drops R2 or changes the Scope of a drafted phase is discarded and asked", async (t) => {
+  const root = splitRepo(t);
+  const s = planners((o, r) => {
+    if (o.step !== "chief") return undefined;
+    put(r, "docs/roadmap.md", SPLIT.replace("Scope: R2, R3", "Scope: R3"));
+    return { reportText: "RESTRUCTURE: R2 is not needed" };
+  });
+  assert.equal((await plan(root, s)).reason, "waiting on owner: Q-01");
+  assert.match(questions(root)[0], /requirement R2 is in no phase.*\| P1 \|$/);
+  assert.equal(read(root, "docs/roadmap.md"), SPLIT);
+  assert.deepEqual(branches(root), ["main"]);
+
+  // Phase 2 has a plan file only on a branch that is set aside.
+  const drafted = splitRepo(t);
+  git(drafted, "switch", "-q", "-c", "task/P2-plan");
+  writePlanFiles(drafted, 2);
+  commit(drafted, "draft");
+  git(drafted, "switch", "-q", "main");
+  const s2 = planners((o, r) => {
+    if (o.step !== "chief") return undefined;
+    put(r, "docs/roadmap.md", roadmapText(PHASES));
+    return { reportText: "RESTRUCTURE: split" };
+  });
+  await plan(drafted, s2);
+  assert.match(questions(drafted)[0], /phase 2 is planned or built/);
+});
+
+for (const [name, bad] of [["unreadable", { reportText: "well" }], ["GO for another phase", { reportText: "GO phase 7" }], ["timed out", { timedOut: true, reportText: "" }], ["failed without a session", { code: 1, reportText: "", sessionId: null }]]) {
+  test(`plan: a chief report twice ${name} gives a question`, async (t) => {
+    const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+    const s = planners((o) => (o.step === "chief" ? bad : undefined));
+    assert.equal((await plan(root, s)).reason, "waiting on owner: Q-01");
+    assert.deepEqual(s.lines, ["chief RM01", "chief RM01"]);
+    assert.equal(s.of("chief")[1].resume, bad.sessionId === null ? undefined : "s-chief-RM01");
+    assert.match(questions(root)[0], /no readable report.*\| P1 \|$/);
+    assert.deepEqual(branches(root), ["main"]);
+  });
+}
+
+for (const step of ["manager", "plan-check", "decide"]) {
+  test(`plan: a ${step} session that never reports ends in a question`, async (t) => {
+    const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+    const s = planners((o) => {
+      if (o.step === step) return { reportText: "" };
+      return step === "decide" && o.step === "manager" ? { reportText: "QUESTION: json or csv" } : undefined;
+    });
+    assert.equal((await plan(root, s)).reason, "waiting on owner: Q-01");
+    assert.equal(s.of(step).length, 2);
+  });
+}
+
+test("plan: an owner's answer that arrives while the roadmap branch is open reaches the base", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  let first = true;
+  const s = planners((o, r) => {
+    if (o.step !== "chief" || !first) return undefined;
+    first = false;
+    put(r, "docs/roadmap.md", "# scribble\n");
+    writeRequest(r, "answer", { q: "Q-09", text: "blue" });
+    return { reportText: "well" };
+  });
+  assert.equal((await plan(root, s)).reason, "project done");
+  assert.match(git(root, "show", "main:memory-bank/decisions.md"), /Answer to Q-09: blue/);
+  assert.equal(read(root, "docs/roadmap.md"), roadmapText({ 1: "none" }));
+  assert.deepEqual(branches(root), ["main"]);
+});
+
+test("plan: an interrupted chief, manager or checker is started again; finished sessions are not", async (t) => {
+  for (const step of ["chief", "manager", "plan-check"]) {
+    const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+    let hit = false;
+    const s = planners((o, r) => {
+      if (o.step !== step || hit) return undefined;
+      hit = true;
+      if (step === "chief") put(r, "docs/roadmap.md", "# half\n");
+      return { limitHit: true };
+    });
+    assert.equal((await plan(root, s)).reason, "usage limit");
+    const c = readRun(root).current;
+    assert.deepEqual([c.kind, c.phase, c.step], { chief: ["roadmap", 1, "chief"], manager: ["plan", 1, "manager"], "plan-check": ["plan", 1, "check"] }[step]);
+    assert.equal((await plan(root, s)).reason, "project done");
+    const want = ["chief", "manager", "plan-check", "implement", "review"];
+    want.splice(want.indexOf(step), 0, step);
+    assert.deepEqual(steps(s), want);
+  }
+});
+
+test("plan: a refused finish is a question; the answer continues on the plan branch", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  put(root, "check.js", 'console.log("broken gate"); process.exit(1)\n');
+  commit(root, "gate fails");
+  const s = planners();
+  assert.equal((await plan(root, s)).reason, "waiting on owner: Q-01");
+  assert.match(questions(root)[0], /could not be merged: .*\| P1 \|$/);
+  put(root, "check.js", 'console.log("ALL CHECKS PASSED")\n');
+  commit(root, "gate fixed");
+  writeRequest(root, "answer", { q: "Q-01", text: "fixed" });
+  assert.equal((await plan(root, s)).reason, "project done");
+  assert.equal(s.of("chief").length, 1);
+  assert.equal(read(root, "memory-bank/chief.md").match(/start of 1/g).length, 1);
+});
+
+test("plan: a P1 row without a plan is asked, not planned for ever", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  fs.appendFileSync(path.join(root, "memory-bank", "progress.md"), row("P1"));
+  commit(root, "row");
+  const s = planners();
+  assert.equal((await plan(root, s)).reason, "waiting on owner: Q-01");
+  assert.deepEqual(s.lines, []);
+});
+
+test("plan: a new RM number has no progress row, archived row or branch", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  fs.appendFileSync(path.join(root, "memory-bank", "progress.md"), row("RM02"));
+  put(root, "memory-bank/archive/phase-9.md", `# Phase 9 archive\n\n## Progress\n\n| Task | Branch | Agent | Model | Status | Tokens |\n|---|---|---|---|---|---|\n${row("RM04")}`);
+  commit(root, "rows");
+  git(root, "branch", "task/RM05-roadmap");
+  const s = planners();
+  await plan(root, s);
+  assert.equal(s.lines[0], "chief RM06");
+});
+
+test("planProblems: plan file, tasks, ids, packages and agents", (t) => {
+  const root = projectRepo(t, { phases: PHASES, planned: ONE });
+  assert.deepEqual(planProblems(root, 1), []);
+  assert.match(planProblems(root, 3)[0], /^no plan file/);
+  const write = (tasks) => put(root, "docs/plans/phase-3-x.md", planText(3, tasks));
+  const has = (re) => assert.ok(planProblems(root, 3).some((p) => re.test(p)), `${re}: ${planProblems(root, 3).join("\n")}`);
+  write({});
+  has(/no task/);
+  write({ "001": "none", P4: "none", "009": "none" });
+  has(/task 001: the id is used in docs\/plans\/phase-1-x\.md/);
+  has(/"P4" cannot be a task id/);
+  has(/task 009: no package/);
+  write({ "005": "none" });
+  put(root, "docs/tasks/005-t005.md", packageText("005"));
+  assert.deepEqual(planProblems(root, 3), []);
+  git(root, "branch", "task/005-old");
+  has(/task 005: the id was used before/);
+  git(root, "branch", "-D", "task/005-old");
+  put(root, "docs/tasks/005-t005.md", packageText("005").replace("Agent: builder", "Agent: wizard"));
+  has(/no agent "wizard"/);
+  put(root, "docs/plans/phase-3-y.md", planText(3, {}));
+  has(/more than one plan file/);
+});
+
+test("phaseTokens: planning, tasks and reviews of one phase", (t) => {
+  const root = projectRepo(t);
+  const rec = (task, tokens) => JSON.stringify({ task, tokens });
+  put(root, ".darkforge/ledger.jsonl", [rec("P1", 1), rec("001", 10), rec("P1R2", 100), rec("P11", 1000), rec(null, 1000)].join("\n") + "\n");
+  assert.equal(phaseTokens(root, 1), 111);
 });

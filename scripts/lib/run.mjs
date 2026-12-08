@@ -379,6 +379,12 @@ export async function runEngine(root, opts = {}, deps = {}) {
     if (n !== run.lastD) save({ lastD: n });
     return ids;
   };
+  /** Record a decision the run made for a task or a phase (P2); returns its D id. */
+  const autoDecision = (task, dec) => {
+    const id = usedD(addAutoDecision(root, { task, ...dec }, now(), run.lastD));
+    save({ autoDecisions: [...run.autoDecisions, { id, task, choice: dec.choice, state: "pending" }] });
+    return id;
+  };
   const git1 = (args) => exec("git", args, { cwd: root });
   const currentBranch = () => git1(["branch", "--show-current"]).stdout.trim();
   /** Between tasks, and not on the branch that mergeTask leaves checked out after it enabled auto-merge. */
@@ -623,7 +629,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     while (run.followUps.length && onBase()) {
       checkpoint();
       const [f, ...rest] = run.followUps;
-      const plan = phasePlans(root).find((p) => p.tasks.some((t) => t.id === f.task)) ?? phasePlans(root).at(-1);
+      const plan = phasePlans(root).find((p) => f.task === `P${p.n}` || p.tasks.some((t) => t.id === f.task)) ?? phasePlans(root).at(-1);
       let names = [];
       try {
         names = fs.readdirSync(path.join(root, "docs", "tasks"));
@@ -694,8 +700,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
             askOwner(id, `${b2.detail} (${dec.what})`, "the owner answers this question");
             return null;
           }
-          const dId = usedD(addAutoDecision(root, { task: id, ...dec }, now(), run.lastD));
-          save({ autoDecisions: [...run.autoDecisions, { id: dId, task: id, choice: dec.choice, state: "pending" }] });
+          const dId = autoDecision(id, dec);
           checkpoint();
           cur({ step: "implement" });
           const again = await session({
@@ -934,7 +939,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
   async function runProject() {
     needApproval();
     const steps = (deps.projectSteps ?? projectSteps)({
-      root, config, getRun: () => run, save, session, checkpoint, openBranch, finishAndWait, askOwner, note, now, git1, base, localMode,
+      root, config, getRun: () => run, save, session, checkpoint, needApproval, openBranch, finishAndWait, askOwner, autoDecision, decider: DECIDER, note, now, git1, base, localMode,
     });
     if (carry) await doTask(carry.task, taskStep(carry));
     else if (open?.kind === "merge") {

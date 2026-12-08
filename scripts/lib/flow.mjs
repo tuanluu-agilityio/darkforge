@@ -66,6 +66,24 @@ export function parseHeader(text) {
   };
 }
 
+/** The header of a task's package (see parseHeader) with its `slug`, or { error } when the task cannot be run under this config. */
+export function checkPackage(root, id, config) {
+  const pkg = findPackage(root, id);
+  if (pkg.error) return { error: pkg.error };
+  const rel = path.relative(root, pkg.file).split(path.sep).join("/");
+  const h = parseHeader(fs.readFileSync(pkg.file, "utf8"));
+  if (h.error) return { error: `${rel}: ${h.error}` };
+  if (h.branch !== `task/${id}-${pkg.slug}`) {
+    return { error: `${rel}: header Branch "${h.branch}" does not match the file name (expected task/${id}-${pkg.slug})` };
+  }
+  if (h.implementer.agent === h.reviewer.agent) return { error: `${rel}: implementer and reviewer are the same agent (${h.reviewer.agent})` };
+  for (const who of [h.implementer, h.reviewer]) {
+    const d = decide({ subagent_type: `darkforge:${who.agent}`, model: who.model }, config);
+    if (!d.allow) return { error: `${rel}: ${d.reason}` };
+  }
+  return { ...h, slug: pkg.slug };
+}
+
 /** Open questions under "## Waiting on owner" whose row names the task id. */
 export function blockingQuestions(root, id) {
   const text = read(path.join(root, "memory-bank", "activeContext.md"));
@@ -100,19 +118,8 @@ export function beginTask(root, id, { noPush = false } = {}) {
   const loaded = loadConfig(root);
   if (!loaded.ok) return fail(loaded.error);
   const config = loaded.config;
-  const pkg = findPackage(root, id);
-  if (pkg.error) return fail(`refused: ${pkg.error}`);
-  const rel = path.relative(root, pkg.file).split(path.sep).join("/");
-  const h = parseHeader(fs.readFileSync(pkg.file, "utf8"));
-  if (h.error) return fail(`refused: ${rel}: ${h.error}`);
-  if (h.branch !== `task/${id}-${pkg.slug}`) {
-    return fail(`refused: ${rel}: header Branch "${h.branch}" does not match the file name (expected task/${id}-${pkg.slug})`);
-  }
-  if (h.implementer.agent === h.reviewer.agent) return fail(`refused: ${rel}: implementer and reviewer are the same agent (${h.reviewer.agent})`);
-  for (const who of [h.implementer, h.reviewer]) {
-    const d = decide({ subagent_type: `darkforge:${who.agent}`, model: who.model }, config);
-    if (!d.allow) return fail(`refused: ${rel}: ${d.reason}`);
-  }
+  const h = checkPackage(root, id, config);
+  if (h.error) return fail(`refused: ${h.error}`);
   const blocked = blockingQuestions(root, id);
   if (blocked.length) return fail(`refused: task ${id} is blocked by ${blocked.join(", ")} under "## Waiting on owner" in memory-bank/activeContext.md`);
 
@@ -137,7 +144,7 @@ export function beginTask(root, id, { noPush = false } = {}) {
       return { ok: true, message: block(id, h, base, "resumed") };
     }
   }
-  const s = startTask(root, id, pkg.slug, { noPush });
+  const s = startTask(root, id, h.slug, { noPush });
   if (!s.ok) return s;
   writeState(root, { implementer: h.implementer, reviewer: h.reviewer, round: 0 });
   return { ok: true, message: block(id, h, base) };

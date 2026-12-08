@@ -8,8 +8,8 @@ import { DIRTY_PATHSPEC, gateFresh } from "./gate.mjs";
 import { lintMemory } from "./memory.mjs";
 import { writeState } from "./state.mjs";
 
-const ID_RE = /^[A-Za-z0-9]+$/;
-const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+export const ID_RE = /^[A-Za-z0-9]+$/;
+export const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const MEMORY_FILES = ["memory-bank/progress.md", "memory-bank/activeContext.md"];
 const NO_REQUIRED_RE = /no required checks/i;
 const NO_CHECKS_RE = /no checks reported/i;
@@ -59,7 +59,8 @@ function config(root, { noPush = false } = {}) {
   return git;
 }
 
-const PLAN_ID_RE = /^P\d+$/i;
+/** The branches that carry only documents: a phase plan, and a roadmap change of a whole-project run. */
+const PLAN_BRANCH_RE = /^task\/(P\d+-plan|RM\d+-roadmap)$/i;
 const PLAN_DIRS = ["docs/", "memory-bank/"];
 /** The project approval branch (darkforge project approve): Node, never a model session, writes these two files there. */
 const APPROVE_BRANCH_RE = /^task\/P0A-approve$/i;
@@ -252,7 +253,7 @@ function checkPreconditions(root, git, id) {
     throw new Stop(`refused: memory bank not updated on this branch (vs ${base}); missing: ${missing.join(", ")}`);
   }
   const approving = APPROVE_BRANCH_RE.test(branch);
-  if (approving || (PLAN_ID_RE.test(id) && branch === `task/${id}-plan`)) {
+  if (approving || PLAN_BRANCH_RE.test(branch)) {
     const constraintsPath = gitPath(loadConfig(root).config.constraintsPath);
     const allowed = approving ? APPROVE_FILES : [];
     const extra = planBranchViolations(changed, constraintsPath, allowed);

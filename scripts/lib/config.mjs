@@ -24,6 +24,8 @@ export const DEFAULT_CONFIG = {
   run: {
     autonomy: "decide-safe",
     budgetTokens: 0,
+    projectBudgetTokens: 0,
+    spikes: "ask",
     sessionTimeoutMinutes: 45,
     stallWarnMinutes: 10,
     allowPush: false,
@@ -44,6 +46,7 @@ const ENUMS = {
   "git.mergeMethod": ["merge", "squash", "rebase"],
   superpowers: ["auto", "off"],
   "run.autonomy": ["decide-safe", "ask"],
+  "run.spikes": ["ask", "auto"],
 };
 const NULLABLE = new Set(["git.remote"]);
 const STRING_ARRAYS = ["models.tiers", "models.banned", "riskAreas", "git.requiredChecks", "run.denyRead", "run.keepPlugins"];

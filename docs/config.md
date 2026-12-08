@@ -28,6 +28,10 @@ Project config lives in `.darkforge/config.json`. Only `schemaVersion` is requir
 | `git.mergeMethod` | `"merge"` \| `"squash"` \| `"rebase"` | `"merge"` | How pull requests are merged. |
 | `git.autoMerge` | boolean | `false` | Merge automatically when checks pass. |
 | `superpowers` | `"auto"` \| `"off"` | `"auto"` | Use the superpowers plugin when installed, or never. |
+| `run.projectBudgetTokens` | number | `0` | Token limit for the whole project since its approval; `0` = none. Written by `darkforge project approve`; used by whole-project runs (a later release). |
+| `run.spikes` | `"ask"` \| `"auto"` | `"ask"` | `"auto"`: a whole-project run may spike unknowns while planning a phase; `"ask"`: it asks first. Written by `darkforge project approve`; used by whole-project runs (a later release). |
+
+The other `run` fields are described in the [user guide](user-guide.md).
 
 Default routing:
 

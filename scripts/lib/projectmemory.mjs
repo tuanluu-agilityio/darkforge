@@ -15,6 +15,19 @@ const isRule = (l) => /^\|[\s:|-]+\|$/.test(l.trim());
 const cellsOf = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
 /** A line that would start a heading ends a section early: its marks go. */
 const noHeading = (l) => l.replace(/^\s*#{1,6}(\s+|$)/, "");
+/** Text of a record line: no heading marks, no code fence lines, no comment marks (each can swallow what follows). */
+const clean = (l) => (/^\s*(```|~~~)/.test(l) ? "" : noHeading(l).replace(/<!--|-->/g, ""));
+
+/** Phases with a done `P<k>R*` row in progress.md, in the order of those rows. */
+function reviewedPhases(root) {
+  const out = [];
+  for (const l of load(file(root, "progress.md")).text.split(/\r?\n/)) {
+    const c = isRow(l) ? cellsOf(l) : [];
+    const m = /^P(\d+)R\d*$/i.exec(c[0] ?? "");
+    if (m && (c[4] ?? "").toLowerCase() === "done" && !out.includes(Number(m[1]))) out.push(Number(m[1]));
+  }
+  return out;
+}
 
 function load(p) {
   try {
@@ -44,11 +57,12 @@ const PROGRESS_HEAD = "# Progress\n\nOne row per task. Update after every task.\
 export function recordStep(root, { id, branch, agent, model, status, where }) {
   edit(file(root, "progress.md"), (text) => {
     const ls = (text || PROGRESS_HEAD).replace(/\r?\n+$/, "").split(/\r?\n/);
-    const at = ls.findIndex((l) => l.startsWith(`| ${id} |`));
+    const key = cell(id);
+    const at = ls.findIndex((l) => l.startsWith(`| ${key} |`));
     const old = at >= 0 ? l6(ls[at]) : "-";
-    const row = `| ${id} | ${cell(branch)} | ${cell(agent)} | ${cell(model)} | ${cell(status)} | ${old} |`;
+    const row = `| ${key} | ${cell(branch)} | ${cell(agent)} | ${cell(model)} | ${cell(status)} | ${old} |`;
     if (at >= 0) ls[at] = row;
-    else ls.push(row);
+    else ls.splice(ls.findLastIndex(isRow) + 1 || ls.length, 0, row);
     return ls.join("\n") + "\n";
   });
   edit(file(root, "activeContext.md"), (text) => setSection(text, "## Where we are", [cell(where)]).replace(/^\n+/, ""));
@@ -98,7 +112,7 @@ function archiveChief(text, moved) {
   for (const [k, lines] of moved) {
     let g = groups.find((x) => x.head === `### Phase ${k}`);
     if (!g) groups.push((g = { head: `### Phase ${k}`, k, entries: [] }));
-    g.entries.push(...lines.map(noHeading).filter((l) => l.trim()));
+    g.entries.push(...lines.map(clean).filter((l) => l.trim()));
   }
   groups.sort((a, b) => a.k - b.k);
   return setSection(text, "## Chief log", groups.flatMap((g, i) => [...(i ? [""] : []), g.head, "", ...g.entries]));
@@ -112,7 +126,7 @@ const archiveText = (root, n) => load(archiveFile(root, n)).text || `# Phase ${n
  * entries of the oldest phase sections, the current one too when it alone is over, move to archive/phase-<phase>.md.
  */
 export function appendChiefLog(root, phase, lines) {
-  const add = (lines ?? []).flatMap((l) => String(l).split(/\r?\n/)).map(noHeading).filter((l) => l.trim());
+  const add = (lines ?? []).flatMap((l) => String(l).split(/\r?\n/)).map(clean).filter((l) => l.trim());
   if (!add.length) return;
   edit(file(root, "chief.md"), (text) => {
     const c = parseChief(text);
@@ -120,8 +134,14 @@ export function appendChiefLog(root, phase, lines) {
     if (!sec) c.sections.push((sec = { heading: `## Phase ${phase}`, k: phase, entries: [] }));
     sec.entries.push(...add);
     const moved = new Map();
+    // Oldest first: reviewed phases in review order, then the others in file order, the current phase last.
+    const reviewed = reviewedPhases(root);
+    const rank = (x) => (x === sec ? 2 : reviewed.includes(x.k) ? 0 : 1);
+    const order = (x) => (rank(x) === 0 ? reviewed.indexOf(x.k) : c.sections.indexOf(x));
     while (lineCount(renderChief(c)) > CHIEF_MAX - 1) {
-      const s = c.sections.find((x) => x.k !== null && x.entries.length);
+      const s = c.sections
+        .filter((x) => x.k !== null && x.entries.length)
+        .sort((a, b) => rank(a) - rank(b) || order(a) - order(b))[0];
       if (!s) break;
       if (!moved.has(s.k)) moved.set(s.k, []);
       moved.get(s.k).push(s.entries.shift());
@@ -141,13 +161,13 @@ export function appendChiefLog(root, phase, lines) {
 export function writeHandoff(root, phase, text) {
   const body = String(text ?? "")
     .split(/\r?\n/)
-    .map((l) => noHeading(l).trimEnd())
-    .filter((l) => !/^\s*<!--.*-->\s*$/.test(l));
+    .map((l) => clean(l).trimEnd());
   while (body.length && !body[0].trim()) body.shift();
   const out = [];
   for (const l of body) if (l.trim() || out.at(-1)?.trim()) out.push(l);
   while (out.length && !out.at(-1).trim()) out.pop();
-  edit(file(root, "systemPatterns.md"), (t) => setSection(t, `## After phase ${phase}`, out.slice(0, HANDOFF_BODY_MAX)).replace(/^\n+/, ""));
+  const kept = out.length > HANDOFF_BODY_MAX ? [...out.slice(0, HANDOFF_BODY_MAX - 1), "(cut)"] : out;
+  edit(file(root, "systemPatterns.md"), (t) => setSection(t, `## After phase ${phase}`, kept).replace(/^\n+/, ""));
 }
 
 // ---------- archive ----------
@@ -191,7 +211,7 @@ const TASK_ROW = /^P\d+(R\d*)?$/i;
 /**
  * Move a reviewed phase out of the working files into memory-bank/archive/phase-<phase>.md: its done task rows, its
  * decision rows (Source is one of its task ids or P<phase>; not those pending the owner), and the chief.md sections
- * older than the last two phases. P<n> and P<n>R* rows, owner decisions and pending automatic decisions stay.
+ * of reviewed phases other than the last two reviewed (this phase counts as the latest). P<n> and P<n>R* rows, owner decisions and pending automatic decisions stay.
  * A second call moves only what became movable since (a follow-up task that is done now).
  */
 export function archivePhase(root, phase) {
@@ -211,7 +231,10 @@ export function archivePhase(root, phase) {
   });
   const cf = load(file(root, "chief.md"));
   const chief = parseChief(cf.text);
-  const old = cf.text ? chief.sections.filter((s) => s.k !== null && s.k <= phase - 2) : [];
+  // Reviewed phases in review order, this one as the latest; their sections move except for the last two.
+  const reviewed = [...reviewedPhases(root).filter((k) => k !== phase), phase];
+  const keep = reviewed.slice(-2);
+  const old = cf.text ? chief.sections.filter((s) => s.k !== null && reviewed.includes(s.k) && !keep.includes(s.k)) : [];
   const movedChief = new Map(old.filter((s) => s.entries.length).map((s) => [s.k, s.entries]));
 
   if (!prog.moved.length && !dec.moved.length && !old.length) return;

@@ -24,6 +24,8 @@ function project(t) {
 const mbPath = (root, f) => path.join(root, "memory-bank", f);
 const mb = (root, f) => fs.readFileSync(mbPath(root, f), "utf8");
 const lines = (s) => s.replace(/\n$/, "").split("\n");
+const reviewed = (root, ns) => fs.appendFileSync(mbPath(root, "progress.md"), ns.map((n) => `| P${n}R | task/P${n}R | reviewer | opus | done | - |
+`).join(""));
 const ok = (root) => assert.equal(lintMemory(root).ok, true, lintMemory(root).problems.join("\n"));
 
 test("recordStep adds a row, replaces it by id (keeping tokens) and sets Where we are", (t) => {
@@ -184,6 +186,7 @@ test("archivePhase twice changes nothing; a follow-up task is appended once it i
 test("archivePhase moves chief sections older than the last two phases", (t) => {
   const root = project(t);
   for (const n of [1, 2, 3, 4]) appendChiefLog(root, n, [`- note ${n}`]);
+  reviewed(root, [1, 2, 3]);
   archivePhase(root, 4);
   const chief = mb(root, "chief.md");
   assert.equal(chief, "# Chief log\n\n## Phase 3\n\n- note 3\n\n## Phase 4\n\n- note 4\n");
@@ -219,4 +222,77 @@ test("tickChecklist ticks the three template items with the evidence", (t) => {
   tickChecklist(root, 1, "again");
   assert.equal(fs.readFileSync(path.join(root, "docs", "plans", "phase-1-core.md"), "utf8"), text);
   tickChecklist(root, 9, "no plan");
+});
+
+const chiefPhases = (root) => [...mb(root, "chief.md").matchAll(/^## Phase (\d+)$/gm)].map((m) => Number(m[1]));
+function chiefWith(root, ns) {
+  for (const n of ns) appendChiefLog(root, n, [`- note ${n}`]);
+}
+
+test("archivePhase goes by review order: 2 reviewed after 3, and a phase 9 between", (t) => {
+  const root = project(t);
+  chiefWith(root, [1, 2, 3, 9, 4]);
+  reviewed(root, [1, 3, 9]);
+  archivePhase(root, 2); // reviewed order 1, 3, 9, 2: keeps 9 and 2
+  assert.deepEqual(chiefPhases(root), [2, 9, 4]);
+  assert.ok(mb(root, "archive/phase-2.md").includes("### Phase 1\n\n- note 1\n\n### Phase 3\n\n- note 3\n"));
+  ok(root);
+});
+
+test("archivePhase of a phase reviewed first leaves open phases' logs", (t) => {
+  const root = project(t);
+  chiefWith(root, [1, 3, 9]);
+  archivePhase(root, 9);
+  assert.deepEqual(chiefPhases(root), [1, 3, 9]);
+  assert.ok(!fs.existsSync(mbPath(root, "archive/phase-9.md")));
+  reviewed(root, [5]);
+  archivePhase(root, 5);
+  assert.deepEqual(chiefPhases(root), [1, 3, 9]);
+});
+
+test("appendChiefLog overflow takes reviewed phases first, then open ones, the current phase last", (t) => {
+  const root = project(t);
+  chiefWith(root, [1, 2]);
+  appendChiefLog(root, 2, Array.from({ length: 30 }, (_, i) => `- p2 e${i}`));
+  reviewed(root, [2]);
+  appendChiefLog(root, 3, Array.from({ length: 60 }, (_, i) => `- p3 e${i}`));
+  const text = mb(root, "chief.md");
+  assert.ok(lines(text).length <= 80);
+  assert.ok(text.includes("- note 1\n"), "open phase 1 is untouched while a reviewed phase has lines");
+  assert.ok(!text.includes("- p2 e29\n") || !text.includes("- note 2\n"), "reviewed phase 2 went first");
+  assert.ok(text.includes("- p3 e59"));
+  appendChiefLog(root, 3, Array.from({ length: 60 }, (_, i) => `- p3 f${i}`));
+  const after = mb(root, "chief.md");
+  assert.ok(lines(after).length <= 80);
+  assert.ok(!after.includes("- note 1\n") && after.includes("- p3 f59"), "then the open phase, before the current one's lines");
+  assert.ok(after.includes("- p3 e59") || after.includes("- p3 f0"));
+});
+
+test("writeHandoff and chief log drop fences and comment marks; a cut ends with (cut)", (t) => {
+  const root = project(t);
+  const body = ["intro", "```js", ...Array.from({ length: 60 }, (_, i) => `code ${i}`), "<!-- open", "more"].join("\n");
+  writeHandoff(root, 1, body);
+  fs.appendFileSync(mbPath(root, "systemPatterns.md"), "\n## Later\n\nkept\n");
+  const text = mb(root, "systemPatterns.md");
+  assert.ok(!/```|~~~|<!--|-->/.test(text));
+  const sec = sectionLines(text, "## After phase 1");
+  assert.equal(sec.filter((l) => l.trim()).at(-1), "(cut)");
+  assert.ok(sec.length + 1 <= 40);
+  assert.ok(text.includes("## Later\n\nkept\n"));
+  writeHandoff(root, 2, "~~~\nshort <!-- c --> text\n~~~");
+  const two = sectionLines(mb(root, "systemPatterns.md"), "## After phase 2").join("\n");
+  assert.ok(two.includes("short  c  text") && !two.includes("(cut)"));
+  appendChiefLog(root, 1, ["```", "a <!-- b", "~~~ x"]);
+  assert.equal(mb(root, "chief.md"), "# Chief log\n\n## Phase 1\n\na  b\n");
+  ok(root);
+});
+
+test("recordStep sanitises the id and inserts the row after the table", (t) => {
+  const root = project(t);
+  fs.appendFileSync(mbPath(root, "progress.md"), "\nNotes after the table.\n");
+  recordStep(root, { id: "P|1", branch: "b", agent: "a", model: "m", status: "done", where: "w" });
+  const text = mb(root, "progress.md");
+  assert.ok(text.includes("| P/1 | b | a | m | done | - |\n\nNotes after the table.\n"));
+  recordStep(root, { id: "P|1", branch: "b", agent: "a", model: "m", status: "done", where: "w" });
+  assert.equal(mb(root, "progress.md"), text);
 });

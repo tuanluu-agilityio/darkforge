@@ -518,3 +518,21 @@ test("restructureProblems: a dropped requirement gives the lint message", () => 
   const dropped = RS_OLD.replace("Scope: R4, R5", "Scope: R4");
   assert.deepEqual(restructureProblems(RS_OLD, dropped, RS_SPEC, []), ['docs/roadmap.md: requirement R5 is in no phase and not under "Out of scope" in docs/spec.md']);
 });
+
+test("restructureProblems: an open question goes on blocking the requirements it covers", () => {
+  const old = RS_OLD.replace("Depends: 1\n", "Depends: 1\nBlocked by: Q-05, Q-06\n");
+  const open = ["Q-05"];
+  const said = (n) => `phase ${n} must stay blocked by Q-05`;
+  const drop = old.replace("Blocked by: Q-05, Q-06\n", "");
+  assert.deepEqual(restructureProblems(old, drop, RS_SPEC, [], open), [said(2)]);
+  assert.deepEqual(restructureProblems(old, drop, RS_SPEC, [], []), []);
+  assert.deepEqual(restructureProblems(old, drop, RS_SPEC, []), []);
+  // Q-06 is answered; Q-05 has to go with both halves of a split.
+  const split = (blocked) =>
+    old.replace("Q-05, Q-06", "Q-05").replace("Scope: R4, R5", "Scope: R4").replace("- print_test\n", "") + `\n## Phase 3: Print\n\nScope: R5\nDepends: 2\nBlocked by: ${blocked}\n\nAcceptance:\n- print_test\n`;
+  assert.deepEqual(restructureProblems(old, split("Q-05"), RS_SPEC, [], open), []);
+  assert.deepEqual(restructureProblems(old, split("none"), RS_SPEC, [], open), [said(3)]);
+  // A requirement that moves to a phase without the block.
+  const moved = old.replace("Scope: R1, R2", "Scope: R1, R2, R5").replace("Scope: R4, R5", "Scope: R4");
+  assert.deepEqual(restructureProblems(old, moved, RS_SPEC, [], open), [said(1)]);
+});

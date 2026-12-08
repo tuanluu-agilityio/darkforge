@@ -7,7 +7,7 @@ import { ROADMAP_PATH, lintProject, readProject } from "./project.mjs";
 import { openQuestions } from "./runmemory.mjs";
 
 /** Every Q-NN under "## Waiting on owner", table rows and free-form lines (one id per line: the line's question). */
-function waitingIds(root) {
+export function waitingIds(root) {
   const text = fs.readFileSync(path.join(root, "memory-bank", "activeContext.md"), "utf8");
   return [...new Set(section(text, "## Waiting on owner").map((l) => l.match(/\bQ-\d+\b/)?.[0]).filter(Boolean))];
 }

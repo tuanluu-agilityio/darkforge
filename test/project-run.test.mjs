@@ -763,7 +763,7 @@ test("plan: a question for the owner sets the phase aside, the next one is plann
   let answered = false;
   const s = planners((o, r) => {
     if (o.step === "manager" && o.task === "P1" && !answered) {
-      put(r, "docs/plans/notes.md", "draft\n");
+      put(r, "docs/plans/phase-1-x.md", "draft\n");
       return { reportText: "QUESTION: json or csv" };
     }
     if (o.step === "manager" && o.task === "P1") assert.equal(git(r, "branch", "--show-current"), "task/P1-plan");
@@ -774,7 +774,7 @@ test("plan: a question for the owner sets the phase aside, the next one is plann
   assert.match(s.of("decide")[0].systemText, /Never decide anything on the list .Never decide alone. in docs\/spec\.md\.$/);
   assert.equal(questions(root).length, 1);
   assert.match(questions(root)[0], /json or csv \(file formats are on the list\).*\| P1 \|$/);
-  assert.equal(git(root, "show", "task/P1-plan:docs/plans/notes.md"), "draft");
+  assert.equal(git(root, "show", "task/P1-plan:docs/plans/phase-1-x.md"), "draft");
   assert.equal(git(root, "status", "--porcelain"), "");
 
   answered = true;
@@ -933,6 +933,106 @@ test("plan: a restructure that drops R2 or changes the Scope of a drafted phase 
   });
   await plan(drafted, s2);
   assert.match(questions(drafted)[0], /phase 2 is planned or built/);
+});
+
+test("plan: a restructure may drop a Blocked by only when its question is answered", async (t) => {
+  for (const open of [true, false]) {
+    const root = projectRepo(t, { phases: { 1: "none", 2: "none" }, planned: {} });
+    const blocked = roadmapText({ 1: "none", 2: "none" }).replace(/(Scope: R2[^]*?)Blocked by: none/, "$1Blocked by: Q-05");
+    put(root, "docs/roadmap.md", blocked);
+    const active = "memory-bank/activeContext.md";
+    if (open) put(root, active, read(root, active).replace(/## Waiting on owner[^]*/, "## Waiting on owner\n\n| ID | Question | Blocks |\n|---|---|---|\n| Q-05 | which | - |\n"));
+    commit(root, "blocked");
+    const s = planners((o, r) => {
+      if (o.step !== "chief" || s.of("chief").length > 1) return undefined;
+      put(r, "docs/roadmap.md", blocked.replace("Q-05", "none"));
+      return { reportText: "RESTRUCTURE: unblock" };
+    });
+    await plan(root, s);
+    if (open) assert.match(questions(root).at(-1), /phase 2 must stay blocked by Q-05.*\| P1 \|$/);
+    assert.equal(read(root, "docs/roadmap.md").includes("Q-05"), open);
+  }
+});
+
+for (const [name, rel] of [["constraints.md", "docs/plans/constraints.md"], ["another phase's package", "docs/tasks/005-t005.md"], ["a stray file", "docs/tasks/notes.md"]]) {
+  test(`plan: a manager that changes ${name} gets it back before any checker session`, async (t) => {
+    const root = projectRepo(t, { phases: { 1: "none", 3: "1" }, planned: {} });
+    writePlanFiles(root, 3);
+    put(root, "docs/plans/constraints.md", "C1\n");
+    commit(root, "phase 3 drafted on the base");
+    const before = exists(root, rel) ? read(root, rel) : null;
+    let first = true;
+    const s = planners((o, r) => {
+      if (o.task !== "P1" || o.step !== "manager") return undefined;
+      writePlanFiles(r, 1);
+      if (first) put(r, rel, "changed\n");
+      else if (before === null) fs.rmSync(path.join(r, rel));
+      else put(r, rel, before);
+      first = false;
+      return { reportText: "PLANNED: x" };
+    });
+    await plan(root, s);
+    assert.deepEqual(s.lines.slice(0, 5), ["chief RM01", "manager P1", "manager P1", "plan-check P1", "implement 001"]);
+    assert.ok(s.of("manager")[1].prompt.includes(rel), s.of("manager")[1].prompt);
+  });
+}
+
+const foreignIn = (root, from) => planProblems(root, 3, from).filter((p) => /not part of the plan of phase 3/.test(p)).map((p) => p.split(":")[0]);
+
+test("planProblems with a starting commit: base updates merged into the branch are not the manager's changes", (t) => {
+  const root = projectRepo(t, { planned: ONE });
+  const from = git(root, "rev-parse", "HEAD");
+  const onBase = (rel, text) => {
+    git(root, "switch", "-q", "main");
+    put(root, rel, text);
+    commit(root, `base ${rel}`);
+    git(root, "switch", "-q", "task/P3-plan");
+  };
+  git(root, "branch", "task/P3-plan");
+  // A fast-forward first, then a real merge.
+  onBase("docs/plans/constraints.md", "C1\n");
+  git(root, "merge", "-q", "--no-edit", "main");
+  writePlanFiles(root, 3);
+  assert.deepEqual(foreignIn(root, from), []);
+  commit(root, "wip");
+  onBase("docs/tasks/001-t001.md", `${packageText("001")}more\n`);
+  git(root, "merge", "-q", "--no-edit", "main");
+  assert.deepEqual(planProblems(root, 3, from), []);
+  // An update that is not merged yet changes nothing.
+  onBase("docs/plans/constraints.md", "C2\n");
+  assert.deepEqual(planProblems(root, 3, from), []);
+  // The manager's own edits count, committed or not; so does putting back what the base had before its update.
+  put(root, "docs/tasks/001-t001.md", packageText("001"));
+  assert.deepEqual(foreignIn(root, from), ["docs/tasks/001-t001.md"]);
+  commit(root, "wip");
+  fs.rmSync(path.join(root, "docs/tasks/002-t002.md"));
+  assert.deepEqual(foreignIn(root, from), ["docs/tasks/001-t001.md", "docs/tasks/002-t002.md"]);
+  git(root, "checkout", "-q", "main", "--", "docs/tasks");
+  assert.deepEqual(foreignIn(root, from), []);
+});
+
+test("planProblems with a starting commit: records of the local base and a file both bases changed are not the manager's", (t) => {
+  const { root } = autoHub(t, { phases: PHASES, tasks: { "001": "none" } });
+  const from = git(root, "rev-parse", "HEAD");
+  const rules = (a, b) => `${a}\n1\n2\n3\n4\n5\n6\n${b}\n`;
+  put(root, "docs/plans/constraints.md", rules("a", "b"));
+  commit(root, "constraints");
+  git(root, "push", "-q", "origin", "main");
+  git(root, "switch", "-q", "-c", "remote");
+  put(root, "docs/plans/constraints.md", rules("A", "b"));
+  commit(root, "remote side");
+  git(root, "push", "-q", "origin", "remote:main");
+  git(root, "switch", "-q", "main");
+  put(root, "docs/plans/constraints.md", rules("a", "B"));
+  put(root, "docs/tasks/009-follow-up.md", "x\n");
+  commit(root, "local records");
+  git(root, "fetch", "-q", "origin");
+  git(root, "switch", "-q", "--no-track", "-c", "task/P3-plan", "origin/main");
+  git(root, "merge", "-q", "--no-edit", "main");
+  writePlanFiles(root, 3);
+  assert.deepEqual(planProblems(root, 3, from), []);
+  put(root, "docs/tasks/009-follow-up.md", "y\n");
+  assert.deepEqual(foreignIn(root, from), ["docs/tasks/009-follow-up.md"]);
 });
 
 for (const [name, bad] of [["unreadable", { reportText: "well" }], ["GO for another phase", { reportText: "GO phase 7" }], ["timed out", { timedOut: true, reportText: "" }], ["failed without a session", { code: 1, reportText: "", sessionId: null }]]) {

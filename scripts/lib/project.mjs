@@ -138,9 +138,10 @@ const sameSet = (a, b) => {
 /**
  * What a rewritten roadmap may not do (spec 5.2): the lint problems of the new one, a change of the Scope of a phase
  * that is planned or built, a phase number used before, and a dropped acceptance check. `planned` holds the numbers
- * of the phases that have a plan file; those count as used even when the old roadmap no longer lists them.
+ * of the phases that have a plan file; those count as used even when the old roadmap no longer lists them. A question
+ * in `open` (ids) that blocked a phase goes on blocking every requirement of that phase, wherever it is placed now.
  */
-export function restructureProblems(oldRoadmap, newRoadmap, spec, planned) {
+export function restructureProblems(oldRoadmap, newRoadmap, spec, planned, open = []) {
   const problems = lintProjectText(spec, newRoadmap);
   const before = parseRoadmap(oldRoadmap);
   const after = parseRoadmap(newRoadmap);
@@ -158,6 +159,17 @@ export function restructureProblems(oldRoadmap, newRoadmap, spec, planned) {
   for (const p of after) {
     if (!oldNumbers.has(p.n) && p.n <= top) problems.push(`phase number ${p.n} was used before; a new phase takes the next free number`);
   }
+
+  const blocks = (p) => p.blockedBy.join(" ").match(/\bQ-\d+\b/g) ?? [];
+  const unblocked = new Set();
+  for (const old of before) {
+    for (const q of blocks(old).filter((id) => open.includes(id))) {
+      for (const p of after) {
+        if (p.scope.some((r) => old.scope.includes(r)) && !blocks(p).includes(q)) unblocked.add(`phase ${p.n} must stay blocked by ${q}`);
+      }
+    }
+  }
+  problems.push(...unblocked);
 
   const kept = new Set(after.flatMap((p) => p.acceptance.map(squash)));
   const shown = new Set();

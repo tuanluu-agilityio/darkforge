@@ -11,6 +11,7 @@ import { lintMemory } from "./memory.mjs";
 import { archivedLines, archiveTexts, progressRows } from "./next.mjs";
 import { ROADMAP_PATH, SPEC_PATH, parseRoadmap, restructureProblems } from "./project.mjs";
 import { appendChiefLog, recordStep } from "./projectmemory.mjs";
+import { waitingIds } from "./projectnext.mjs";
 import { parseChief, parseDecision, parseManager, parseReviewReport } from "./report.mjs";
 import { ensureQuestions, setNext } from "./runmemory.mjs";
 import { oneLine } from "./sessionlimits.mjs";
@@ -34,7 +35,7 @@ After the first line:
 <GO only: what the phase manager must know that the roadmap does not say: interfaces to build on, risks, order, models that did badly>
 ## Log
 - <one line per judgment worth remembering in a later phase>
-RESTRUCTURE means that you have edited docs/roadmap.md, the only file you may change. You may split, merge and reorder phases that have no plan file yet, and change their Depends and Estimate. Every requirement, every acceptance check and every "Blocked by" stays; a new phase takes the next free number.
+RESTRUCTURE means that you have edited docs/roadmap.md, the only file you may change. You may split, merge and reorder phases that have no plan file yet, and change their Depends and Estimate. Every requirement and every acceptance check stays; an open question in "Blocked by" goes with each requirement of its phase, also in a split; a new phase takes the next free number.
 Changing, adding or dropping a requirement needs the owner: docs/spec.md is locked. ${NEVER} The owner's answers are in memory-bank/decisions.md.`;
 
 const MANAGER = `You are the manager of one phase of an approved project: you plan it for an unattended darkforge run, with nobody to ask.
@@ -56,7 +57,6 @@ const PLAN_CHECKER = `You check the plan of one phase before an unattended darkf
 - acceptance that does not match the roadmap
 - a package that names an interface which neither exists in the code nor is produced by an earlier task; tasks that depend on each other in a circle
 - an assumption or a choice in the plan that is on the list \`Never decide alone\` in docs/spec.md, unless an owner's answer in memory-bank/decisions.md settles it
-- a changed file under docs/plans or docs/tasks that is not this phase's plan or one of its packages
 No style nits. First line: APPROVED or CHANGES REQUIRED. Then one line per problem: \`file:line\`, what is wrong, severity \`blocking\` or \`should-fix\`.`;
 
 const FORMATS = {
@@ -81,10 +81,37 @@ const taskBranches = (root) =>
     .filter(Boolean);
 
 /**
- * Why the plan of phase n cannot be run yet; [] when it can. While the phase is not recorded as planned, a task id that
+ * Paths under docs/plans and docs/tasks that were changed on this branch since `from`, committed or not, and are not as
+ * a base has them. Base updates merged in meanwhile do not count: only the branch's own commits are looked at, and a
+ * path must differ from the newest commit of each base (local, remote) that the branch contains.
+ */
+function ownChanges(root, from, { remote, baseBranch }) {
+  const git = (...args) => {
+    const r = exec("git", args, { cwd: root });
+    if (r.code !== 0) throw new Error(`git ${args[0]} failed: ${oneLine(r.stderr)}`);
+    return r.stdout;
+  };
+  const paths = (...args) => git(...args, "--", ...PLAN_PATHS).split("\0").map((p) => p.trim()).filter(Boolean);
+  const differs = (ref) => paths("diff", "--name-only", "--no-renames", "-z", ref);
+  const isAncestor = (a, b) => exec("git", ["merge-base", "--is-ancestor", a, b], { cwd: root }).code === 0;
+  const bases = [`refs/heads/${baseBranch}`, ...(remote ? [`refs/remotes/${remote}/${baseBranch}`] : [])].filter(
+    (ref) => exec("git", ["rev-parse", "--verify", "-q", ref], { cwd: root }).code === 0,
+  );
+  const contained = [...new Set(bases.map((ref) => git("merge-base", ref, "HEAD").trim()))];
+  const newest = contained.filter((a) => !contained.some((b) => b !== a && isAncestor(a, b)));
+  const untracked = paths("ls-files", "-o", "--exclude-standard", "-z");
+  // A merge that fast-forwarded put the base's commits on the first-parent line: they are the base's all the same.
+  const committed = paths("log", "--first-parent", "--no-merges", "--format=", "--name-only", "--no-renames", "-z", "HEAD", "--not", from, ...bases);
+  const asBase = newest.map((ref) => new Set([...differs(ref), ...untracked]));
+  return [...new Set([...committed, ...differs("HEAD"), ...untracked])].filter((p) => asBase.every((s) => s.has(p))).sort();
+}
+
+/**
+ * Why the plan of phase n cannot be run yet; [] when it can. With `from`, the commit the manager's branch started from,
+ * only the phase's plan file and the packages it lists may have been changed under docs/plans and docs/tasks. While the phase is not recorded as planned, a task id that
  * has a progress row or a branch is taken; afterwards the phase's own tasks have them.
  */
-export function planProblems(root, n) {
+export function planProblems(root, n, from = null) {
   const loaded = loadConfig(root);
   if (!loaded.ok) return [loaded.error];
   const plans = phasePlans(root);
@@ -115,6 +142,10 @@ export function planProblems(root, n) {
     }
     if (!SLUG_RE.test(pkg.slug)) bad(`the package name needs lowercase words joined by single hyphens after the id (got "${pkg.slug}")`);
     for (const { agent } of [pkg.implementer, pkg.reviewer]) if (!fs.existsSync(new URL(`${agent}.md`, AGENTS))) bad(`there is no agent "${agent}"`);
+  }
+  const listed = (p) => p === plan.file || plan.tasks.some(({ id }) => id && p.startsWith(`docs/tasks/${id}-`) && p.endsWith(".md"));
+  for (const p of from ? ownChanges(root, from, loaded.config.git) : []) {
+    if (!listed(p)) problems.push(`${p}: not part of the plan of phase ${n}; put it back as it was, or remove it if it is new`);
   }
   // Rule 4 wants the row of the active step, which Node writes once the plan is approved.
   return [...problems, ...lintMemory(root).problems.filter((p) => !p.endsWith("(rule 4)"))];
@@ -369,7 +400,7 @@ export function projectSteps(ctx) {
       const after = readText(root, ROADMAP_PATH);
       if (readText(root, SPEC_PATH) !== spec) problems.push("docs/spec.md was changed");
       if (after === before) problems.push("docs/roadmap.md was not changed");
-      problems.push(...restructureProblems(before, after, spec, plannedPhases()));
+      problems.push(...restructureProblems(before, after, spec, plannedPhases(), waitingIds(root)));
       if (!problems.length) {
         commit([ROADMAP_PATH], `docs: roadmap change before phase ${n}`);
         recordBranch(n, {
@@ -398,9 +429,12 @@ export function projectSteps(ctx) {
 
   // ---------- planning: the manager and the plan checker, on task/P<n>-plan ----------
 
+  /** The commit of the base that the open branch was started from or last updated to. */
+  const startCommit = () => git1(["merge-base", ctx.base, "HEAD"]).stdout.trim();
+
   /** Files of docs/plans and docs/tasks that this branch changed, committed or not. */
   const draftFiles = () => {
-    const from = git1(["merge-base", ctx.base, "HEAD"]).stdout.trim();
+    const from = startCommit();
     return [...outputLines(git1(["diff", "--name-only", from, "--", ...PLAN_PATHS])), ...outputLines(git1(["ls-files", "-o", "--exclude-standard", "--", ...PLAN_PATHS]))];
   };
 
@@ -456,7 +490,7 @@ export function projectSteps(ctx) {
 
   /** { ok: true }, the problems of the plan as { first, text }, or null when the phase was set aside. */
   async function checkPlan(n) {
-    const found = planProblems(root, n);
+    const found = planProblems(root, n, startCommit());
     if (found.length) return { first: found[0], text: found.join("\n") };
     const assumptions = getRun().current.assumptions ?? [];
     const report = await ask(

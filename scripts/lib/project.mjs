@@ -139,21 +139,24 @@ const sameSet = (a, b) => {
  * What a rewritten roadmap may not do (spec 5.2): the lint problems of the new one, a change of the Scope of a phase
  * that is planned or built, a phase number used before, and a dropped acceptance check. `planned` holds the numbers
  * of the phases that have a plan file; those count as used even when the old roadmap no longer lists them. A question
- * in `open` (ids) that blocked a phase goes on blocking every requirement of that phase, wherever it is placed now.
+ * in `open` (ids) that blocked a phase goes on blocking every requirement of that phase, wherever it is placed now. A phase in
+ * `waiting` ([{ n, id }]: the open question `id` set phase n aside) keeps its Scope and stays.
  */
-export function restructureProblems(oldRoadmap, newRoadmap, spec, planned, open = []) {
+export function restructureProblems(oldRoadmap, newRoadmap, spec, planned, open = [], waiting = []) {
   const problems = lintProjectText(spec, newRoadmap);
   const before = parseRoadmap(oldRoadmap);
   const after = parseRoadmap(newRoadmap);
   const oldNumbers = new Set(before.map((p) => p.n));
 
-  for (const n of [...new Set(planned)].sort((a, b) => a - b)) {
+  const scopeChanged = (n) => {
     const old = before.find((p) => p.n === n);
     const now = after.filter((p) => p.n === n);
-    if (old && (now.length !== 1 || !sameSet(old.scope, now[0].scope))) {
-      problems.push(`phase ${n} is planned or built; its Scope may not change`);
-    }
+    return old && (now.length !== 1 || !sameSet(old.scope, now[0].scope));
+  };
+  for (const n of [...new Set(planned)].sort((a, b) => a - b)) {
+    if (scopeChanged(n)) problems.push(`phase ${n} is planned or built; its Scope may not change`);
   }
+  for (const { n, id } of waiting) if (scopeChanged(n)) problems.push(`phase ${n} waits on ${id}; its Scope may not change`);
 
   const top = Math.max(0, ...oldNumbers, ...planned);
   for (const p of after) {

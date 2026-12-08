@@ -131,3 +131,20 @@ test("a question answered in an archived decision is answered; one a chief log n
   assert.deepEqual(openQuestions(root).map((q) => q.id), ["Q-02"]);
   assert.equal(lintMemory(root).ok, true, lintMemory(root).problems.join("\n"));
 });
+
+test("an automatic decision that mentions a question does not answer it, in decisions.md or archived", (t) => {
+  const root = project(t);
+  for (const x of ["A?", "B?", "C?"]) addQuestion(root, { text: x, blocks: "002", condition: "c" }, NOW);
+  for (const choice of ["not Q-01", "Q-01 aside", "Q-01 later"]) addAutoDecision(root, { task: "P1", choice, reason: "r", alternatives: "-", assumptions: "-" }, NOW);
+  setDecisionVerdict(root, "D-002", "approve");
+  setDecisionVerdict(root, "D-003", "reject", "see Q-01");
+  archive(root, `# Phase 1\n\n${DECISIONS_HEAD}| D-010 | 2026-12-01 | (auto, confirmed) Q-02 aside | 001 |\n`);
+  assert.deepEqual(lintMemory(root).problems, []);
+  ensureQuestions(root);
+  assert.deepEqual(openQuestions(root).map((q) => q.id), ["Q-01", "Q-02", "Q-03"]);
+  // A row written by hand closes one as before.
+  fs.appendFileSync(path.join(root, "memory-bank", "decisions.md"), "| D-011 | 2026-12-01 | As Q-03 asks: x | 001 |\n");
+  assert.match(lintMemory(root).problems.join("\n"), /Q-03 .*decisions\.md/);
+  ensureQuestions(root);
+  assert.deepEqual(openQuestions(root).map((q) => q.id), ["Q-01", "Q-02"]);
+});

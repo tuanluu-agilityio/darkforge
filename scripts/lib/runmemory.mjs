@@ -72,11 +72,19 @@ const maxId = (text, prefix) => Math.max(0, ...[...text.matchAll(new RegExp(`\\b
 /** The highest Q or D number in these memory-bank files and the archive: an archived id is never given again. */
 const highestId = (root, prefix, files) => maxId([...files.map((f) => read(file(root, f))), ...archiveTexts(root)].join("\n"), prefix);
 
-const questionIds = (text) => text.match(/\bQ-\d+\b/g) ?? [];
+/**
+ * Question ids that the lines of a decisions.md (or archived rows) answer: every id they name. An automatic decision,
+ * whatever its verdict, answers none: only the owner does, and the run's own words may mention an open question.
+ */
+export const answersIn = (text) =>
+  text
+    .split(/\r?\n/)
+    .filter((l) => !(/^\s*\|/.test(l) && l.split("|").some((c) => c.trim().startsWith("(auto"))))
+    .flatMap((l) => l.match(/\bQ-\d+\b/g) ?? []);
 /** Question ids these archive texts answer: those in decision rows; a chief log also names open questions. */
-export const archivedAnswers = (texts) => questionIds(archivedLines(texts, "decisions").join("\n"));
+export const archivedAnswers = (texts) => answersIn(archivedLines(texts, "decisions").join("\n"));
 /** Every question answered by a decision, in decisions.md or archived. */
-export const answeredQuestions = (root) => new Set([...questionIds(read(file(root, "decisions.md"))), ...archivedAnswers(archiveTexts(root))]);
+export const answeredQuestions = (root) => new Set([...answersIn(read(file(root, "decisions.md"))), ...archivedAnswers(archiveTexts(root))]);
 
 /** Add an open question; returns its id (next free Q number across activeContext, decisions and the archive). */
 export function addQuestion(root, { text, blocks, condition }, now = new Date()) {

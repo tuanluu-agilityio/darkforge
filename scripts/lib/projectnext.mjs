@@ -12,6 +12,13 @@ export function waitingIds(root) {
   return [...new Set(section(text, "## Waiting on owner").map((l) => l.match(/\bQ-\d+\b/)?.[0]).filter(Boolean))];
 }
 
+/** The ids in a question's Blocks. The last cell only: a "|" inside the question's text must not make the text part of it. */
+const blockedIds = (q) => q.blocks.split("|").at(-1).split(/[^A-Za-z0-9]+/);
+
+/** Phases set aside by an open question that names P<n> or P<n>R* in its Blocks column: [{ n, id }]. */
+export const waitingPhases = (root) =>
+  openQuestions(root).flatMap((q) => blockedIds(q).flatMap((b) => (/^P\d+(R\d*)?$/i.test(b) ? [{ n: Number(b.match(/\d+/)[0]), id: q.id }] : [])));
+
 /**
  * The first phase in roadmap order that can do something gives the step. Left out: a phase with a Depends not reviewed
  * (a P<N>R* row is done), and one that an open question blocks (its "Blocked by", or P<N> or P<N>R* in the question's
@@ -41,8 +48,7 @@ export function projectStep(root, { skipped = [] } = {}) {
   const reviewed = (n) => reviews(n).some((r) => r.status === "done");
 
   const waiting = waitingIds(root);
-  // The last cell only: a "|" inside the question's text must not make the text part of Blocks.
-  const named = [...skipped, ...openQuestions(root).flatMap((q) => q.blocks.split("|").at(-1).split(/[^A-Za-z0-9]+/))];
+  const named = [...skipped, ...openQuestions(root).flatMap(blockedIds)];
   const blocked = ({ n, blockedBy }) =>
     named.some((id) => new RegExp(`^P${n}(R\\d*)?$`, "i").test(id)) || (blockedBy.join(" ").match(/\bQ-\d+\b/g) ?? []).some((q) => waiting.includes(q));
 

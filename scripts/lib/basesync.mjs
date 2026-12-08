@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { run } from "./exec.mjs";
 import { archivedLines, archiveTexts } from "./next.mjs";
-import { answeredQuestions, archivedAnswers, ensureQuestions, parseQuestions, questionNotes, sectionLines, setQuestions } from "./runmemory.mjs";
+import { answeredQuestions, answersIn, archivedAnswers, ensureQuestions, parseQuestions, questionNotes, sectionLines, setQuestions } from "./runmemory.mjs";
 
 const RECORD_DIRS = ["memory-bank/", "docs/"];
 const ACTIVE = "memory-bank/activeContext.md";
@@ -157,7 +157,7 @@ function questionClash(root, local, upstream, seen = []) {
   if (isAncestor(git, local, upstream) || isAncestor(git, upstream, local)) return "";
   const show = (ref, p) => git(["show", `${ref}:${p}`]).stdout;
   const archive = (ref) => git(["ls-tree", "--name-only", "-z", ref, "--", ARCHIVE]).stdout.split("\0").filter(Boolean).map((p) => show(ref, p));
-  const answered = (ref) => new Set([...(show(ref, DECISIONS).match(/\bQ-\d+\b/g) ?? []), ...archivedAnswers(archive(ref))]);
+  const answered = (ref) => new Set([...answersIn(show(ref, DECISIONS)), ...archivedAnswers(archive(ref))]);
   const side = (ref, history) => ({ open: entries(show(ref, ACTIVE)).filter((e) => e.id), answered: answered(ref), history });
   const a = side(local, [local]);
   const b = side(upstream, [upstream, ...seen]);

@@ -608,13 +608,14 @@ export async function runEngine(root, opts = {}, deps = {}) {
   /**
    * Park the open branch, then write Q-NN on the base and commit it there at once, so the question is numbered
    * from the base (never twice) and survives whatever happens later in the run. `id`, a task or a phase (P2), is skipped.
+   * `max`: the length of the reason and of the condition.
    */
-  function askOwner(id, reason, condition) {
+  function askOwner(id, reason, condition, max = 200) {
     parkActive("waiting on owner", (m) => new Error(m));
-    const q = addQuestion(root, { text: oneLine(reason), blocks: id, condition: oneLine(condition) }, now());
+    const q = addQuestion(root, { text: oneLine(reason, max), blocks: id, condition: oneLine(condition, max) }, now());
     setNext(root, [...run.skipped.map((x) => x.task), id]);
     commitOnBase(["memory-bank"], `docs: ${q} waiting on owner (task ${id})`);
-    const text = `${oneLine(reason)}; continue when: ${oneLine(condition)}`;
+    const text = `${oneLine(reason, max)}; continue when: ${oneLine(condition, max)}`;
     save({
       questions: [...run.questions, { id: q, text, blocks: id }],
       skipped: [...run.skipped, { task: id, reason: oneLine(reason), q }],

@@ -5,10 +5,10 @@ import { phasePlans } from "./dashboard.mjs";
 import { DIRTY_PATHSPEC } from "./gate.mjs";
 import { readRecords } from "./ledger.mjs";
 import { archivedLines, archiveTexts, progressRows } from "./next.mjs";
-import { PLAN_PATHS, outputLines, planProblems, taskBranches } from "./plancheck.mjs";
+import { PLAN_PATHS, memoryProblems, outputLines, planProblems, taskBranches } from "./plancheck.mjs";
 import { ROADMAP_PATH, SPEC_PATH, parseRoadmap, restructureProblems } from "./project.mjs";
 import { appendChiefLog, recordStep } from "./projectmemory.mjs";
-import { waitingIds } from "./projectnext.mjs";
+import { waitingIds, waitingPhases } from "./projectnext.mjs";
 import { parseChief, parseDecision, parseManager, parseReviewReport } from "./report.mjs";
 import { ensureQuestions, setNext } from "./runmemory.mjs";
 import { oneLine } from "./sessionlimits.mjs";
@@ -19,6 +19,8 @@ import { parkTask } from "./task.mjs";
 const MAX_DECISIONS = 3;
 const NEVER = "Never decide anything on the list `Never decide alone` in docs/spec.md.";
 const ANSWER = "the owner answers this question";
+/** Characters of a phase question that the owner gets to see: it holds the options and the chief's reason. */
+const QUESTION_MAX = 1000;
 
 const CHIEF = `You are the chief of an approved project that an unattended darkforge run builds phase by phase. You judge at project level; you write no code and no plans. Read what the prompt names and nothing else unless you must search for it. Run no git command that changes anything.
 At a phase start you decide whether the phase can be planned as the roadmap has it. Report in one of these forms, first line first:
@@ -30,7 +32,7 @@ After the first line:
 <GO only: what the phase manager must know that the roadmap does not say: interfaces to build on, risks, order, models that did badly>
 ## Log
 - <one line per judgment worth remembering in a later phase>
-RESTRUCTURE means that you have edited docs/roadmap.md, the only file you may change. You may split, merge and reorder phases that have no plan file yet, and change their Depends and Estimate. Every requirement and every acceptance check stays; an open question in "Blocked by" goes with each requirement of its phase, also in a split; a new phase takes the next free number.
+RESTRUCTURE means that you have edited docs/roadmap.md, the only file you may change. You may split, merge and reorder phases that have no plan file yet, and change their Depends and Estimate. Every requirement and every acceptance check stays; an open question in "Blocked by" goes with each requirement of its phase, also in a split; a phase that an open question under "Waiting on owner" blocks keeps its Scope; a new phase takes the next free number.
 Changing, adding or dropping a requirement needs the owner: docs/spec.md is locked. ${NEVER} The owner's answers are in memory-bank/decisions.md.`;
 
 const MANAGER = `You are the manager of one phase of an approved project: you plan it for an unattended darkforge run, with nobody to ask.
@@ -93,8 +95,10 @@ export function projectSteps(ctx) {
   const dirty = (...paths) => git1(["status", "--porcelain", "--", ...paths]).stdout.trim() !== "";
 
   /** Commit what changed under `paths` on the current branch. */
-  const commit = (paths, message) => {
-    if (!dirty(...paths)) return;
+  const commit = (all, message) => {
+    // git add refuses a path that does not exist yet.
+    const paths = all.filter((p) => dirty(p));
+    if (!paths.length) return;
     const must = (args) => {
       const r = git1(args);
       if (r.code !== 0) throw new Error(`git ${args[0]} failed: ${oneLine(r.stderr || r.stdout)}`);
@@ -108,12 +112,15 @@ export function projectSteps(ctx) {
    * One session whose report `read(text)` can read (null: it cannot). An unreadable report or a timeout is asked for once
    * more in the same session; null when that fails too. `fresh` is the prompt for a new session when o.resume cannot be
    * resumed. keep(sessionId) is called after each session.
+   * A read-only session may change nothing, in no way: the open branch's documents are committed first, and whatever it
+   * changes or commits is undone.
    */
   async function ask({ fresh = null, keep = () => {}, ...o }, read, format) {
     const one = async (x) => {
       ctx.checkpoint();
       if (x.role === "chief") ctx.needApproval();
-      const r = await ctx.session(x);
+      if (x.readOnly) commit([...PLAN_PATHS, "memory-bank"], `wip: before ${x.step} of ${x.task}`);
+      const r = await ctx.session(x.readOnly ? { ...x, allow: [] } : x);
       keep(r.sessionId);
       return { r, report: r.timedOut ? null : read(r.reportText) };
     };
@@ -130,9 +137,9 @@ export function projectSteps(ctx) {
 
   /** Set phase n aside with a question; what is on the open branch is committed there. */
   function askPhase(n, reason, condition = ANSWER) {
-    ctx.askOwner(`P${n}`, reason, condition);
+    ctx.askOwner(`P${n}`, reason, condition, QUESTION_MAX);
     const id = getRun().skipped.at(-1).q;
-    savePhase(n, { questions: [...(phase(n).questions ?? []), { id, text: oneLine(reason, 1000) }], asks: 0 });
+    savePhase(n, { questions: [...(phase(n).questions ?? []), { id, text: oneLine(reason, QUESTION_MAX) }], asks: 0 });
   }
 
   /** What is settled for phase n, as prompt lines: the owner's answers to its questions and its automatic decisions. */
@@ -141,7 +148,7 @@ export function projectSteps(ctx) {
       .map((l) => l.split("|").map((c) => c.trim()))
       .filter((c) => /^D-\d+$/.test(c[1] ?? ""));
     const answers = (phase(n).questions ?? []).flatMap((q) =>
-      rows.filter((c) => new RegExp(`\\b${q.id}\\b`).test(c[3] ?? "")).map((c) => `Owner answer ${c[1]} to the question "${q.text}": ${c[3]}`),
+      rows.filter((c) => c.at(-2) === "owner" && c[3].startsWith(`Answer to ${q.id}:`)).map((c) => `Owner answer ${c[1]} to the question "${q.text}": ${c[3]}`),
     );
     // The row of an answer may still be on another branch.
     const last = getRun().answers[`P${n}`];
@@ -317,7 +324,7 @@ export function projectSteps(ctx) {
       const after = readText(root, ROADMAP_PATH);
       if (readText(root, SPEC_PATH) !== spec) problems.push("docs/spec.md was changed");
       if (after === before) problems.push("docs/roadmap.md was not changed");
-      problems.push(...restructureProblems(before, after, spec, plannedPhases(), waitingIds(root)));
+      problems.push(...restructureProblems(before, after, spec, plannedPhases(), waitingIds(root), waitingPhases(root)));
       if (!problems.length) {
         commit([ROADMAP_PATH], `docs: roadmap change before phase ${n}`);
         recordBranch(n, {
@@ -405,10 +412,16 @@ export function projectSteps(ctx) {
     }
   }
 
-  /** { ok: true }, the problems of the plan as { first, text }, or null when the phase was set aside. */
+  /** The memory bank has a problem that no session here can fix: { stop }, else null. */
+  const memoryStop = (n, problems) =>
+    problems.length ? { stop: `memory lint fails on task/P${n}-plan: ${oneLine(problems.join("; "), 500)}; fix it on that branch, then start darkforge run --all again` } : null;
+
+  /** { ok: true }, the problems of the plan as { first, text }, { stop }, or null when the phase was set aside. */
   async function checkPlan(n) {
     const found = planProblems(root, n, startCommit());
     if (found.length) return { first: found[0], text: found.join("\n") };
+    const memory = memoryStop(n, memoryProblems(root, n));
+    if (memory) return memory;
     const assumptions = getRun().current.assumptions ?? [];
     const report = await ask(
       {
@@ -467,12 +480,16 @@ export function projectSteps(ctx) {
     }
     while (getRun().current.step !== "finish") {
       if (getRun().current.step === "manager") {
+        // Before a session is paid for. Rule 5 is about plans, which a draft on this branch may have changed.
+        const memory = memoryStop(n, memoryProblems(root, n).filter((p) => !p.endsWith("(rule 5)")));
+        if (memory) return memory;
         const m = await manage(n);
         if (!m) return {};
         cur({ step: "check", assumptions: m.assumptions, todo: null });
       }
       let found = await checkPlan(n);
       if (!found) return {};
+      if (found.stop) return found;
       ctx.checkpoint();
       // The owner rejected a decision of this phase meanwhile.
       const notes = getRun().rejectNotes[id] ?? [];

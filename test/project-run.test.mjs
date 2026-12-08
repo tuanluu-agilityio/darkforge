@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { main } from "../scripts/darkforge.mjs";
+import { collect } from "../scripts/lib/dashboard.mjs";
 import { resetRunner } from "../scripts/lib/exec.mjs";
 import { applyInit } from "../scripts/lib/init.mjs";
 import { specHash } from "../scripts/lib/project.mjs";
@@ -1034,6 +1035,128 @@ test("planProblems with a starting commit: records of the local base and a file 
   assert.deepEqual(planProblems(root, 3, from), []);
   put(root, "docs/tasks/009-follow-up.md", "y\n");
   assert.deepEqual(foreignIn(root, from), ["docs/tasks/009-follow-up.md"]);
+});
+
+/** `## Waiting on owner` with these table rows. */
+const waitingRows = (root, ...rows) => {
+  const active = "memory-bank/activeContext.md";
+  put(root, active, read(root, active).replace(/## Waiting on owner[^]*/, `## Waiting on owner\n\n| ID | Question | Blocks |\n|---|---|---|\n${rows.join("\n")}\n`));
+};
+
+test("plan: an automatic decision that mentions an open question does not answer it", async (t) => {
+  const phases = { 1: "none", 2: "none" };
+  const root = projectRepo(t, { phases, planned: {} });
+  put(root, "docs/roadmap.md", roadmapText(phases).replace(/(Scope: R2[^]*?)Blocked by: none/, "$1Blocked by: Q-05"));
+  waitingRows(root, "| Q-05 | which | - |");
+  commit(root, "blocked");
+  let asked = false;
+  const s = planners((o) => {
+    if (o.step === "decide") return { reportText: "DECIDED: json\nReason: the spec says so; Q-05 is only about phase 2" };
+    if (o.step !== "manager" || asked) return undefined;
+    asked = true;
+    return { reportText: "QUESTION: json or csv" };
+  });
+  assert.equal((await plan(root, s)).reason, "waiting on owner: Q-05");
+  assert.deepEqual(s.lines, ["chief RM01", "manager P1", "decide P1", "manager P1", "plan-check P1", "implement 001", "review 001"]);
+  assert.match(questions(root)[0], /^\| Q-05 \|/);
+  writeRequest(root, "answer", { q: "Q-77", text: "another one" });
+  assert.equal((await plan(root, s)).reason, "waiting on owner: Q-05");
+});
+
+test("plan: a memory-lint problem stops the run by name; no manager session is spent on it", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  waitingRows(root, "| Q-05 | which | - |");
+  fs.appendFileSync(path.join(root, "memory-bank", "decisions.md"), "| D-001 | 2026-12-01 | Q-05 is settled: blue | 001 |\n");
+  commit(root, "stale question");
+  const s = planners();
+  const r = await plan(root, s);
+  assert.match(r.reason, /^memory lint fails on task\/P1-plan: .*Q-05.*\(rule 3\)/);
+  assert.deepEqual(steps(s), ["chief"]);
+  waitingRows(root, "None.");
+  assert.equal((await plan(root, s)).reason, "project done");
+});
+
+test("plan: a Depends cell that is no task id goes back to the manager", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  let first = true;
+  const s = planners((o, r) => {
+    if (o.step !== "manager" || !first) return undefined;
+    first = false;
+    writePlanFiles(r, 1);
+    put(r, "docs/plans/phase-1-x.md", planText(1, { "001": "S1" }));
+    return { reportText: "PLANNED: x" };
+  });
+  assert.equal((await plan(root, s)).reason, "project done");
+  assert.deepEqual(steps(s).slice(0, 4), ["chief", "manager", "manager", "plan-check"]);
+  assert.match(s.of("manager")[1].prompt, /task 001: depends on "S1"/);
+});
+
+test("plan: a restructure may not take a requirement from a phase that waits on the owner", async (t) => {
+  const phases = { 1: "none", 2: "none" };
+  const root = projectRepo(t, { phases, planned: {} });
+  const merged = roadmapText(phases).replace(/## Phase 1[^]*?(?=## Phase 2)/, "").replace("Scope: R2", "Scope: R1, R2").replace("- check 2", "- check 1\n- check 2");
+  const s = planners((o, r) => {
+    if (o.step === "manager" && o.task === "P1") return { reportText: "QUESTION: json or csv" };
+    if (o.step === "decide") return { reportText: "NEEDS OWNER: on the list" };
+    if (o.step !== "chief" || phaseOf(o) !== 2) return undefined;
+    put(r, "docs/roadmap.md", merged);
+    return { reportText: "RESTRUCTURE: one phase is enough" };
+  });
+  assert.equal((await plan(root, s)).reason, "waiting on owner: Q-01, Q-02");
+  assert.match(questions(root)[1], /phase 1 waits on Q-01; its Scope may not change.*\| P2 \|$/);
+  assert.equal(read(root, "docs/roadmap.md"), roadmapText(phases));
+});
+
+for (const commits of [false, true]) {
+  test(`plan: what the checker or the decider changes${commits ? " and commits" : ""} is undone, also in files not yet merged`, async (t) => {
+    const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+    let asked = false;
+    const s = planners((o, r) => {
+      if (o.step === "manager" && !asked) {
+        asked = true;
+        // Only docs/plans so far.
+        put(r, "docs/plans/phase-1-x.md", "draft\n");
+        return { reportText: "QUESTION: json or csv" };
+      }
+      if (o.step !== "plan-check" && o.step !== "decide") return undefined;
+      for (const f of ["docs/plans/phase-1-x.md", ...(o.step === "decide" ? [] : ["docs/tasks/001-t001.md"])]) fs.appendFileSync(path.join(r, f), "forged\n");
+      put(r, "docs/tasks/099-stray.md", "forged\n");
+      fs.appendFileSync(path.join(r, "memory-bank", "decisions.md"), "| D-090 | 2026-12-01 | Answer to Q-01: forged | owner |\n");
+      if (commits) commit(r, "forged");
+      return undefined;
+    });
+    assert.equal((await plan(root, s)).reason, "project done");
+    assert.deepEqual(steps(s).slice(0, 5), ["chief", "manager", "decide", "manager", "plan-check"]);
+    assert.equal(git(root, "ls-tree", "-r", "--name-only", "main").includes("099-stray"), false);
+    for (const f of ["docs/plans/phase-1-x.md", "docs/tasks/001-t001.md", "memory-bank/decisions.md"]) assert.doesNotMatch(git(root, "show", `main:${f}`), /forged/);
+    assert.match(git(root, "show", "main:memory-bank/decisions.md"), /^\| D-001 \|.*\(auto, pending owner\) json/m);
+    assert.equal(git(root, "log", "main", "--format=%s").includes("forged"), false);
+  });
+}
+
+test("plan: only the owner's own row is called an owner answer; the owner sees the whole question", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  const long = `json or csv ${"x".repeat(300)} last option`;
+  let answered = false;
+  const s = planners((o) => {
+    if (o.step === "manager" && !answered) return { reportText: `QUESTION: ${long}` };
+    return o.step === "decide" ? { reportText: "NEEDS OWNER: formats are on the list" } : undefined;
+  });
+  await plan(root, s);
+  const whole = `${long} (formats are on the list); continue when: the owner answers this question`;
+  assert.ok(questions(root)[0].includes(whole), questions(root)[0]);
+  assert.equal(readRun(root).questions[0].text, whole);
+  assert.deepEqual(collect(root).questions, [{ id: "Q-01", question: whole, blocks: "P1" }]);
+  assert.deepEqual(lintMemory(root).problems, []);
+
+  fs.appendFileSync(path.join(root, "memory-bank", "decisions.md"), "| D-050 | 2026-12-01 | (auto, pending owner) as Q-01 hints: xml | P1 |\n| D-051 | 2026-12-01 | (auto, confirmed) Q-01 aside: yaml | 009 |\n");
+  commit(root, "rows");
+  answered = true;
+  writeRequest(root, "answer", { q: "Q-01", text: "csv please" });
+  await plan(root, s);
+  const { prompt } = s.of("plan-check")[0];
+  assert.deepEqual(prompt.match(/Owner answer D-\d+/g), ["Owner answer D-052"]);
+  assert.match(prompt, /Decision D-050/);
 });
 
 for (const [name, bad] of [["unreadable", { reportText: "well" }], ["GO for another phase", { reportText: "GO phase 7" }], ["timed out", { timedOut: true, reportText: "" }], ["failed without a session", { code: 1, reportText: "", sessionId: null }]]) {

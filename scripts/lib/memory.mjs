@@ -5,7 +5,7 @@ import { findProjectRoot } from "./config.mjs";
 import { readState } from "./state.mjs";
 import { archiveTexts, falseReview, unknownDeps } from "./next.mjs";
 import { hasProjectDocs, lintProject } from "./project.mjs";
-import { archivedAnswers } from "./runmemory.mjs";
+import { answersIn, archivedAnswers } from "./runmemory.mjs";
 
 const MAX_LINES = 60;
 const HEADINGS = ["## Where we are", "## Next", "## Waiting on owner"];
@@ -17,7 +17,6 @@ const read = (file) => {
     return null;
   }
 };
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export function lintMemory(root) {
   const problems = [];
@@ -32,7 +31,7 @@ export function lintMemory(root) {
     for (const h of HEADINGS) {
       if (!trimmed.includes(h)) problems.push(`${ACTIVE}: missing heading "${h}" (rule 2)`);
     }
-    const decisions = read(path.join(mb, "decisions.md"));
+    const decided = answersIn(read(path.join(mb, "decisions.md")) ?? "");
     const start = trimmed.indexOf("## Waiting on owner");
     const archived = archivedAnswers(archiveTexts(root));
     if (start >= 0) {
@@ -40,7 +39,7 @@ export function lintMemory(root) {
       if (end < 0) end = trimmed.length;
       const ids = new Set(trimmed.slice(start + 1, end).join("\n").match(/\bQ-\d+\b/g) ?? []);
       for (const id of ids) {
-        const where = new RegExp(`\\b${escapeRe(id)}\\b`).test(decisions ?? "") ? "decisions.md" : archived.includes(id) ? "archive/" : null;
+        const where = decided.includes(id) ? "decisions.md" : archived.includes(id) ? "archive/" : null;
         if (where) {
           problems.push(`${ACTIVE}: ${id} under "## Waiting on owner" is answered in memory-bank/${where}; remove it (rule 3)`);
         }

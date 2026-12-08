@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { applyInit } from "../scripts/lib/init.mjs";
-import { projectStep } from "../scripts/lib/projectnext.mjs";
+import { projectStep, waitingPhases } from "../scripts/lib/projectnext.mjs";
 
 const phase = (n, depends, blockedBy = "none") =>
   `## Phase ${n}: Name ${n}\n\nGoal: g\nScope: R${n}\nDepends: ${depends}\nBlocked by: ${blockedBy}\nEstimate: 1000\n\nAcceptance:\n- check ${n}\n`;
@@ -151,4 +151,9 @@ test("none names the dependencies that are not task ids", (t) => {
   assert.deepEqual(step(t, { plans, rows: { ...ALL, "001": "-", P1R: "changes required" } }), {
     kind: "none", waiting: [], unknownDeps: [{ task: "001", deps: ["S1"], file: "docs/plans/phase-1-x.md" }],
   });
+});
+
+test("waitingPhases: the phases that open questions name in Blocks, by plan or review id", (t) => {
+  const root = project(t, { questions: ["| Q-01 | P3 is in the text | P1, 004 |", "| Q-02 | a | b | P2R2 |", "| Q-03 | x | 001 |"] });
+  assert.deepEqual(waitingPhases(root), [{ n: 1, id: "Q-01" }, { n: 2, id: "Q-02" }]);
 });

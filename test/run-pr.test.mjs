@@ -491,3 +491,20 @@ test("auto-merge: a base that cannot be synced stops the run with the reason", a
   assert.match(r.reason, /^could not update the base branch: .*fast-forward/i);
   assert.equal(git(root, "log", "-1", "--format=%s", "main"), "my code");
 });
+
+test("an automatic decision on the remote that mentions a question neither answers nor drops it", (t) => {
+  const { root } = hub(t);
+  ask(root, "which key", "001");
+  commit(root, "docs: Q-01");
+  remoteCommit(root, () => {
+    ask(root, "which colour", "002");
+    append(root, "memory-bank/decisions.md", "| D-001 | 2026-12-01 | (auto, pending owner) Q-01 aside: x | 002 |\n");
+  });
+  // Two open questions under one id: the mention does not make the remote's one answered.
+  refuses(root, () => syncMessage(root), /Q-01/);
+  git(root, "reset", "-q", "--hard", "HEAD~1");
+  append(root, "memory-bank/backlog.md", "- local\n");
+  commit(root, "docs: backlog");
+  assert.deepEqual(syncBase(root, "origin", "main"), { ok: true, message: "" });
+  assert.match(show(root, "HEAD", "activeContext.md"), /\| Q-01 \| which colour/);
+});

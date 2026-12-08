@@ -536,3 +536,15 @@ test("restructureProblems: an open question goes on blocking the requirements it
   const moved = old.replace("Scope: R1, R2", "Scope: R1, R2, R5").replace("Scope: R4, R5", "Scope: R4");
   assert.deepEqual(restructureProblems(old, moved, RS_SPEC, [], open), [said(1)]);
 });
+
+test("restructureProblems: a phase that an open question waits on keeps its Scope and stays", () => {
+  const waiting = [{ n: 2, id: "Q-01" }];
+  const said = "phase 2 waits on Q-01; its Scope may not change";
+  const moved = RS_OLD.replace("Scope: R1, R2", "Scope: R1, R2, R5").replace("Scope: R4, R5", "Scope: R4");
+  const gone = RS_OLD.replace("Scope: R1, R2", "Scope: R1, R2, R4, R5").replace(/## Phase 2[^]*?Acceptance:\n/, "");
+  for (const next of [moved, gone]) {
+    assert.deepEqual(restructureProblems(RS_OLD, next, RS_SPEC, [], [], waiting), [said]);
+    assert.deepEqual(restructureProblems(RS_OLD, next, RS_SPEC, []), []);
+  }
+  assert.deepEqual(restructureProblems(RS_OLD, RS_OLD.replace("Depends: 1", "Depends: none"), RS_SPEC, [], [], waiting), []);
+});

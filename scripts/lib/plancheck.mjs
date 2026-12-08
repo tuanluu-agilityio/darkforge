@@ -5,7 +5,7 @@ import { phasePlans } from "./dashboard.mjs";
 import { run as exec } from "./exec.mjs";
 import { checkPackage } from "./flow.mjs";
 import { lintMemory } from "./memory.mjs";
-import { progressRows } from "./next.mjs";
+import { progressRows, unknownDeps } from "./next.mjs";
 import { oneLine } from "./sessionlimits.mjs";
 import { ID_RE, SLUG_RE } from "./task.mjs";
 
@@ -87,6 +87,17 @@ export function planProblems(root, n, from = null) {
   for (const p of from ? ownChanges(root, from, loaded.config.git) : []) {
     if (!listed(p)) problems.push(`${p}: not part of the plan of phase ${n}; put it back as it was, or remove it if it is new`);
   }
-  // Rule 4 wants the row of the active step, which Node writes once the plan is approved.
-  return [...problems, ...lintMemory(root).problems.filter((p) => !p.endsWith("(rule 4)"))];
+  for (const u of unknownDeps(root, plans, progress).filter((x) => x.file === plan.file)) {
+    problems.push(`${plan.file}: task ${u.task}: depends on ${u.deps.map((d) => `"${d}"`).join(", ")}; the Depends column takes task ids or "none"`);
+  }
+  return problems;
+}
+
+/**
+ * Memory-lint problems that would refuse the merge of phase n's plan and that its manager cannot fix. Left out: rule 4
+ * (the row of the active step, which Node writes once the plan is approved) and what planProblems reports itself.
+ */
+export function memoryProblems(root, n) {
+  const own = phasePlans(root).filter((p) => p.n === n).map((p) => `${p.file}: `);
+  return lintMemory(root).problems.filter((p) => !p.endsWith("(rule 4)") && !(p.endsWith("(rule 5)") && own.some((f) => p.startsWith(f))));
 }

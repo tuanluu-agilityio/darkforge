@@ -12,7 +12,7 @@ import { applyInit } from "../scripts/lib/init.mjs";
 import { specHash } from "../scripts/lib/project.mjs";
 import { lintMemory } from "../scripts/lib/memory.mjs";
 import { planProblems } from "../scripts/lib/plancheck.mjs";
-import { phaseTokens, projectSteps } from "../scripts/lib/projectrun.mjs";
+import { phaseChecks, phaseTokens, projectSteps } from "../scripts/lib/projectrun.mjs";
 import { readRun, runEngine, writeRequest, writeRun } from "../scripts/lib/run.mjs";
 import { allowedPath } from "../scripts/lib/sessionlimits.mjs";
 import { readState, writeState } from "../scripts/lib/state.mjs";
@@ -31,7 +31,8 @@ const roadmapText = (phases) =>
     .join("\n")}`;
 const planText = (n, tasks) =>
   `# Phase ${n}: x\n\n## Tasks\n\n| Task | Title | Depends | Risk | Implementer/model | Reviewer/model | Acceptance | Tests |\n|---|---|---|---|---|---|---|---|\n` +
-  Object.entries(tasks).map(([id, dep]) => `| ${id} | T${id} | ${dep} | low | builder/sonnet | reviewer/opus | works | t |\n`).join("");
+  Object.entries(tasks).map(([id, dep]) => `| ${id} | T${id} | ${dep} | low | builder/sonnet | reviewer/opus | works | t |\n`).join("") +
+  "\n## Exit checklist\n\n- [ ] All tasks merged\n- [ ] Quality gate passes\n- [ ] Memory bank updated\n";
 const packageText = (id) => `# Task ${id}: T${id}\n\nAgent: builder · Model: sonnet · Branch: task/${id}-t${id} · Reviewer: reviewer/opus · Risk: low\n`;
 const row = (id, status = "done") => `| ${id} | task/${id}-x | orchestrator | - | ${status} | - |\n`;
 const approval = (spec) => JSON.stringify({ id: "A1", approvedAt: "2026-12-01T00:00:00Z", files: { "docs/spec.md": specHash(spec) }, changes: [] });
@@ -159,13 +160,6 @@ test("--all: an unusable roadmap is a stop reason that names the problem", async
   const r = await all(root, deps(sessions()));
   assert.equal(r.status, "stopped");
   assert.match(r.reason, /phase 2 depends on "9"/);
-});
-
-test("--all: the real phase review stops the run with a clear message until it exists", async (t) => {
-  const root = projectRepo(t, { planned: { 1: { "001": "none" } } });
-  const r = await all(root, deps(sessions(), undefined, { projectSteps: undefined }));
-  assert.equal(r.status, "stopped");
-  assert.match(r.reason, /phase 1/);
 });
 
 test("--all and --once or --package-only print the usage", async (t) => {
@@ -1320,4 +1314,438 @@ test("phaseTokens: planning, tasks and reviews of one phase", (t) => {
   const rec = (task, tokens) => JSON.stringify({ task, tokens });
   put(root, ".darkforge/ledger.jsonl", [rec("P1", 1), rec("001", 10), rec("P1R2", 100), rec("P11", 1000), rec(null, 1000)].join("\n") + "\n");
   assert.equal(phaseTokens(root, 1), 111);
+});
+
+// ---------- reviewing a phase ----------
+
+const CONTINUE = "CONTINUE\n\n## Handoff\nmain() in src/main.js\n\n## Log\n- went well\n\n## Defects\nnone";
+const FIX = "FIX\n\n## Defects\n- src/a.js:1 wrong";
+const keysIn = (o) => [...o.prompt.matchAll(/^(R\d+\.\d+): /gm)].map((m) => m[1]);
+const evidenceOf = (n) => `docs/testing/phase-${n}-acceptance.md`;
+/** A verifier's report: every check passes but those in `failing`. */
+const verified = (root, o, failing = []) => {
+  put(root, evidenceOf(phaseOf(o)), `raw output of ${o.task}\n`);
+  return { reportText: keysIn(o).map((k) => `CHECK ${k} ${failing.includes(k) ? "FAIL - exit 1" : "PASS - exit 0"}`).join("\n") };
+};
+/** What the manager adds to phase n's plan for a fix: one task. */
+const addFixTask = (root, n, id) => {
+  const rel = `docs/plans/phase-${n}-x.md`;
+  put(root, rel, read(root, rel).replace("\n\n## Exit", `\n| ${id} | T${id} | none | low | builder/sonnet | reviewer/opus | works | t |\n\n## Exit`));
+  put(root, `docs/tasks/${id}-t${id}.md`, packageText(id));
+};
+const isReview = (o) => /^P\d+R\d*$/.test(o.task ?? "");
+/** Sessions of a whole project: planners, and reviews that pass. The fix tasks are 101, 102, ... */
+const everyone = (over = () => undefined) => {
+  let id = 100;
+  return planners((o, root) => {
+    const r = over(o, root);
+    if (r) return r;
+    if (o.step === "verify") return verified(root, o);
+    if (o.step === "end") return { reportText: CONTINUE };
+    if (o.step === "fix" && o.role === "manager") {
+      addFixTask(root, Number(o.task.match(/\d+/)[0]), String(++id));
+      return { reportText: "PLANNED: the plan" };
+    }
+    return undefined;
+  });
+};
+const real = (root, s, extra = {}) => all(root, deps(s, undefined, { projectSteps: undefined, ...extra }));
+const progressOf = (root) => git(root, "show", "main:memory-bank/progress.md");
+const statusOf = (root, id) => progressOf(root).split(/\r?\n/).map((l) => l.split("|").map((c) => c.trim())).find((c) => c[1] === id)?.[5];
+const reviewLines = (s) => s.lines.filter((l) => /P\d+R/.test(l));
+const ONE_TASK = { phases: { 1: "none" }, planned: { 1: { "001": "none" } } };
+
+test("review: a two-phase project runs to its end; the second review checks the first phase again", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none", 2: "1" }, planned: {} });
+  put(root, "docs/spec.md", read(root, "docs/spec.md").replace("| check 1 | - |", "| check 1; npm run e2e | open the page; press save |"));
+  put(root, ".darkforge/approval.json", approval(read(root, "docs/spec.md")));
+  commit(root, "manual checks");
+  const notes = [];
+  const s = everyone();
+  const r = await real(root, s, { notify: (...a) => notes.push(a.join(": ")) });
+  assert.equal(r.reason, "project done");
+  assert.deepEqual(s.lines, [1, 2].flatMap((n) => ["chief RM01", `manager P${n}`, `plan-check P${n}`, `implement ${TASK_OF[n]}`, `review ${TASK_OF[n]}`, `review P${n}R`, `verify P${n}R`, `end P${n}R`]));
+  assert.deepEqual(["P1R", "P2R"].map((id) => statusOf(root, id)), ["done", "done"]);
+  assert.deepEqual(lintMemory(root).problems, []);
+  assert.deepEqual(branches(root), ["main"]);
+  assert.equal(git(root, "status", "--porcelain"), "");
+  assert.ok(notes.some((x) => x.includes("phase 1 reviewed")) && notes.some((x) => x.includes("phase 2 reviewed")), notes.join("\n"));
+  // The records of phase 1.
+  assert.match(read(root, "memory-bank/systemPatterns.md"), /## After phase 1\n\nmain\(\) in src\/main\.js/);
+  assert.match(read(root, "memory-bank/archive/phase-1.md"), /^\| 001 \|.*\| done \|/m);
+  assert.equal(statusOf(root, "001"), undefined);
+  assert.match(read(root, "memory-bank/chief.md"), /- went well/);
+  assert.match(read(root, "docs/plans/phase-1-x.md"), /- \[x\] All tasks merged \(P1R, docs\/testing\/phase-1-acceptance\.md\)/);
+  assert.equal(git(root, "show", `main:${evidenceOf(1)}`), "raw output of P1R");
+
+  const [verifier1, verifier2] = s.of("verify");
+  assert.deepEqual([keysIn(verifier1), keysIn(verifier2)], [["R1.1", "R1.2"], ["R2.1", "R1.1", "R1.2"]]);
+  assert.deepEqual([verifier1.agent, verifier1.model, verifier1.allow], ["verifier", "sonnet", ["docs/testing/"]]);
+  const reviewer = s.of("review").find((o) => o.task === "P1R");
+  assert.deepEqual([reviewer.agent, reviewer.model, reviewer.readOnly, reviewer.allow], ["security-reviewer", "opus", true, []]);
+  const landed = git(root, "log", "--format=%H", "--grep", "^Merge task/P1-plan", "main");
+  assert.ok(reviewer.prompt.includes(`Base ref: ${landed}.`), reviewer.prompt);
+  const [chief] = s.of("end");
+  assert.deepEqual([chief.role, chief.readOnly, chief.allow], ["chief", true, []]);
+  assert.match(chief.prompt, /estimate 1000[^]*APPROVED/);
+
+  const summary = fs.readFileSync(r.summaryFile, "utf8");
+  assert.match(summary, /### Phase 1: Name 1: reviewed \(P1R\)[^]*phase-1-acceptance\.md[^]*For you to check:[^]*R1: open the page[^]*R1: press save[^]*### Phase 2/);
+  assert.match(summary, /Tokens: 0, estimate 1000/);
+});
+
+test("review: FIX writes a fix task, which is merged before the next review", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  const s = everyone((o) => {
+    if (o.step === "review" && o.task === "P1R") return { reportText: "CHANGES REQUIRED\nsrc/a.js:1 no bound, blocking\nsrc/b.js:2 slow, should-fix\nALL CHECKS PASSED" };
+    return o.step === "end" && o.task === "P1R" ? { reportText: FIX } : undefined;
+  });
+  assert.equal((await real(root, s)).reason, "project done");
+  assert.deepEqual(s.lines.slice(5), ["review P1R", "verify P1R", "end P1R", "fix P1R", "implement 101", "review 101", "review P1R2", "verify P1R2", "end P1R2"]);
+  assert.deepEqual([statusOf(root, "P1R"), statusOf(root, "P1R2")], ["changes required", "done"]);
+  const [manager] = s.of("fix");
+  assert.equal(manager.resume, "s-manager-P1");
+  assert.deepEqual(manager.allow, ["docs/plans/", "docs/tasks/"]);
+  assert.match(manager.prompt, /- src\/a\.js:1 no bound, blocking\n- src\/a\.js:1 wrong/);
+  assert.match(read(root, "memory-bank/backlog.md"), /src\/b\.js:2 slow, should-fix/);
+  assert.deepEqual(lintMemory(root).problems, []);
+});
+
+const overridden = {
+  "a failed check": (o, r) => (o.step === "verify" ? verified(r, o, ["R1.1"]) : undefined),
+  "a check left out": (o, r) => {
+    if (o.step !== "verify") return undefined;
+    verified(r, o);
+    return { reportText: "CHECK R9.1 PASS - x\nCHECK R1.1 NOT RUN - no docker" };
+  },
+  "a blocking line under APPROVED": (o) => (o.step === "review" ? { reportText: "APPROVED\nsrc/a.js:1 leak, blocking\nALL CHECKS PASSED" } : undefined),
+  "a defect of its own": (o) => (o.step === "end" ? { reportText: CONTINUE.replace("none", "- src/a.js:1 leak") } : undefined),
+};
+for (const [name, first] of Object.entries(overridden)) {
+  test(`review: CONTINUE next to ${name} counts as FIX`, async (t) => {
+    const root = projectRepo(t, ONE_TASK);
+    const s = everyone((o, r) => (o.task === "P1R" ? first(o, r) : undefined));
+    assert.equal((await real(root, s)).reason, "project done");
+    assert.deepEqual([statusOf(root, "P1R"), statusOf(root, "P1R2")], ["changes required", "done"]);
+    assert.equal(s.of("fix").length, 1);
+    // A phase planned by hand has no manager session to resume.
+    assert.equal(s.of("fix")[0].resume, undefined);
+  });
+}
+
+test("review: the third failing review asks the owner; phase 3 goes on; the answer starts a new review and a new count", async (t) => {
+  const root = projectRepo(t, { planned: { 1: { "001": "none" }, 3: { "005": "none" } } });
+  // A stop between the reviews does not start the count again.
+  let stopped = false;
+  const once = everyone((o, r) => {
+    if (o.step === "verify" && o.task.startsWith("P1R")) return verified(r, o, ["R1.1"]);
+    if (o.task !== "101" || stopped) return undefined;
+    stopped = true;
+    return { limitHit: true };
+  });
+  assert.equal((await real(root, once)).reason, "usage limit");
+  assert.equal((await real(root, once)).reason, "waiting on owner: Q-01");
+  assert.deepEqual(["P1R", "P1R2", "P1R3", "P3R"].map((id) => statusOf(root, id)), ["changes required", "changes required", "changes required", "done"]);
+  assert.equal(once.of("fix").length, 2);
+  assert.match(questions(root)[0], /after 3 reviews.*R1\.1.*\| P1 \|$/);
+  assert.deepEqual(branches(root), ["main"]);
+
+  writeRequest(root, "answer", { q: "Q-01", text: "look again" });
+  const again = everyone((o, r) => {
+    if (o.step === "verify" && o.task === "P1R4") return verified(r, o, ["R1.1"]);
+    if (o.step !== "fix") return undefined;
+    addFixTask(r, 1, "201");
+    return { reportText: "PLANNED: x" };
+  });
+  await real(root, again);
+  assert.match(again.of("end")[0].prompt, /look again/);
+  assert.deepEqual([statusOf(root, "P1R4"), statusOf(root, "P1R5")], ["changes required", "done"]);
+});
+
+test("review: what the verifier does outside docs/testing is undone; ignored build output stays", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  put(root, "src/a.js", "1\n");
+  fs.appendFileSync(path.join(root, ".gitignore"), "\nout/\n");
+  commit(root, "code");
+  const s = everyone((o, r) => {
+    if (o.step !== "verify") return undefined;
+    put(r, "src/a.js", "2\n");
+    put(r, "test/a.test.js", "skip\n");
+    put(r, "out/x", "build\n");
+    const report = verified(r, o);
+    commit(r, "mine");
+    return report;
+  });
+  assert.equal((await real(root, s)).reason, "project done");
+  assert.equal(read(root, "src/a.js"), "1\n");
+  assert.ok(!exists(root, "test/a.test.js") && exists(root, "out/x"));
+  assert.equal(git(root, "show", `main:${evidenceOf(1)}`), "raw output of P1R");
+});
+
+const broken = { "timed out": { timedOut: true, reportText: "" }, "failed after a good report": { code: 1 }, empty: { reportText: "" } };
+for (const step of ["review", "verify", "end"]) {
+  for (const [name, bad] of Object.entries(broken)) {
+    test(`review: the ${step} session twice ${name}: a question, and the phase has not passed`, async (t) => {
+      const root = projectRepo(t, ONE_TASK);
+      let fail = true;
+      const s = everyone((o, r) => {
+        if (!fail || o.step !== step || !isReview(o)) return undefined;
+        const good = { review: () => ({ reportText: "APPROVED" }), verify: () => verified(r, o), end: () => ({ reportText: CONTINUE }) }[step]();
+        return { ...good, ...bad };
+      });
+      assert.equal((await real(root, s)).reason, "waiting on owner: Q-01");
+      assert.equal(s.lines.filter((l) => l === `${step} P1R`).length, 2);
+      assert.notEqual(statusOf(root, "P1R"), "done");
+      assert.match(questions(root)[0], /\| P1 \|$/);
+      fail = false;
+      s.lines.length = 0;
+      writeRequest(root, "answer", { q: "Q-01", text: "try again" });
+      assert.equal((await real(root, s)).reason, "project done");
+      // The same review goes on where it stopped; after the chief's failure it was closed, and a new one starts.
+      assert.deepEqual(s.lines, { review: ["review P1R", "verify P1R", "end P1R"], verify: ["verify P1R", "end P1R"], end: ["review P1R2", "verify P1R2", "end P1R2"] }[step]);
+    });
+  }
+}
+
+test("review: code that changed while the review was set aside is reviewed from the start", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  let fail = true;
+  const s = everyone((o) => (o.step === "verify" && fail ? { reportText: "" } : undefined));
+  await real(root, s);
+  fail = false;
+  s.lines.length = 0;
+  put(root, "src/a.js", "owner's fix\n");
+  commit(root, "owner's fix");
+  writeRequest(root, "answer", { q: "Q-01", text: "fixed" });
+  assert.equal((await real(root, s)).reason, "project done");
+  assert.deepEqual(s.lines, ["review P1R", "verify P1R", "end P1R"]);
+});
+
+test("review: CHANGES REQUIRED without a defect, and FIX without one, are asked for once more, then go to the owner", async (t) => {
+  for (const [step, reportText] of [["review", "CHANGES REQUIRED\nnot good"], ["end", "FIX: hm"]]) {
+    const root = projectRepo(t, ONE_TASK);
+    const s = everyone((o) => (o.step === step && isReview(o) ? { reportText } : undefined));
+    assert.equal((await real(root, s)).reason, "waiting on owner: Q-01");
+    const [, again] = s.of(step).filter(isReview);
+    assert.equal(again.resume, `s-${step}-P1R`);
+    assert.equal(s.of("fix").length, 0);
+  }
+});
+
+test("review: NEEDS OWNER records the review, merges it and asks", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  const s = everyone((o) => (o.step === "end" ? { reportText: "NEEDS OWNER: keep the old format?" } : undefined));
+  assert.equal((await real(root, s)).reason, "waiting on owner: Q-01");
+  assert.equal(statusOf(root, "P1R"), "changes required");
+  assert.match(questions(root)[0], /keep the old format\?.*\| P1 \|$/);
+  assert.equal(exists(root, "memory-bank/archive/phase-1.md"), false);
+  assert.match(read(root, "docs/plans/phase-1-x.md"), /- \[ \] All tasks merged/);
+});
+
+test("review: fix tasks that cannot run go back once, then to the owner; the answer goes on with them", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  let good = false;
+  const s = everyone((o) => {
+    if (o.step === "end" && o.task === "P1R") return { reportText: FIX };
+    return o.step === "fix" && !good ? { reportText: "PLANNED: nothing" } : undefined;
+  });
+  assert.equal((await real(root, s)).reason, "waiting on owner: Q-01");
+  assert.equal(s.of("fix").length, 2);
+  assert.match(s.of("fix")[1].prompt, /no open task/);
+  good = true;
+  s.lines.length = 0;
+  writeRequest(root, "answer", { q: "Q-01", text: "one task for a.js" });
+  assert.equal((await real(root, s)).reason, "project done");
+  assert.deepEqual(s.lines.slice(0, 3), ["fix P1R", "implement 101", "review 101"]);
+  assert.match(s.of("fix")[2].prompt, /src\/a\.js:1 wrong[^]*one task for a\.js/);
+});
+
+test("review: a question of the manager about a fix is decided by the chief", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  let asked = false;
+  const s = everyone((o) => {
+    if (o.step === "end" && o.task === "P1R") return { reportText: FIX };
+    if (o.step !== "fix" || asked) return undefined;
+    asked = true;
+    return { reportText: "QUESTION: json or csv" };
+  });
+  const r = await real(root, s);
+  assert.equal(r.reason, "project done");
+  assert.deepEqual(s.lines.slice(4, 8), ["end P1R", "fix P1R", "decide P1", "fix P1R"]);
+  assert.match(s.of("fix")[1].prompt, /^Decision D-001: json/);
+  // Pending decisions are not archived, and the summary names them.
+  assert.match(read(root, "memory-bank/decisions.md"), /\| D-001 \|.*\(auto, pending owner\)/);
+  assert.match(fs.readFileSync(r.summaryFile, "utf8"), /Decisions waiting for you: D-001/);
+});
+
+test("review: a refused finish takes the records back and asks; the answer finishes without a new session", async (t) => {
+  for (const verdict of ["CONTINUE", "FIX"]) {
+    const root = projectRepo(t, ONE_TASK);
+    const s = everyone((o, r) => {
+      if (o.step !== "end" || o.task !== "P1R") return undefined;
+      fs.writeFileSync(path.join(r, ".git", "broken"), "");
+      return { reportText: verdict === "FIX" ? FIX : CONTINUE };
+    });
+    // The gate fails while .git/broken is there: nothing in the tree changes.
+    put(root, "check.js", 'const bad = require("fs").existsSync(".git/broken"); console.log(bad ? "broken gate" : "ALL CHECKS PASSED"); process.exit(bad ? 1 : 0)\n');
+    commit(root, "gate");
+    assert.equal((await real(root, s)).reason, "waiting on owner: Q-01");
+    assert.match(questions(root)[0], /could not be merged: .*\| P1 \|$/);
+    assert.doesNotMatch(git(root, "show", "task/P1R-review:memory-bank/progress.md"), /^\| P1R \|/m);
+    fs.rmSync(path.join(root, ".git", "broken"));
+    s.lines.length = 0;
+    writeRequest(root, "answer", { q: "Q-01", text: "gate works" });
+    assert.equal((await real(root, s)).reason, "project done");
+    assert.deepEqual(s.lines.slice(0, 1), verdict === "FIX" ? ["implement 101"] : []);
+    assert.equal(statusOf(root, "P1R"), verdict === "FIX" ? "changes required" : "done");
+    assert.equal(read(root, "memory-bank/chief.md").match(/- P1R: /g).length, 1);
+    assert.deepEqual(lintMemory(root).problems, []);
+  }
+});
+
+test("review: a limit stop in each session; finished sessions are not repeated", async (t) => {
+  for (const step of ["review", "verify", "end", "fix"]) {
+    const root = projectRepo(t, ONE_TASK);
+    let hit = false;
+    const s = everyone((o) => {
+      if (o.step === step && isReview(o) && !hit) {
+        hit = true;
+        return { limitHit: true };
+      }
+      return o.step === "end" && o.task === "P1R" ? { reportText: FIX } : undefined;
+    });
+    assert.equal((await real(root, s)).reason, "usage limit");
+    const c = readRun(root).current;
+    assert.deepEqual([c.kind, c.phase, c.task, c.step], ["review", 1, "P1R", step]);
+    assert.equal((await real(root, s)).reason, "project done");
+    const want = ["review P1R", "verify P1R", "end P1R", "fix P1R", "review P1R2", "verify P1R2", "end P1R2"];
+    want.splice(want.indexOf(`${step} P1R`), 0, `${step} P1R`);
+    assert.deepEqual(reviewLines(s), want);
+  }
+});
+
+test("review: a decision rejected during the review is changed after the merge, without a new review", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  fs.appendFileSync(path.join(root, "memory-bank", "decisions.md"), "| D-001 | 2026-12-01 | (auto, pending owner) json. Reason: r | 001 |\n");
+  commit(root, "decision");
+  const s = everyone((o, r) => {
+    if (o.step === "verify") writeRequest(r, "decision", { id: "D-001", verdict: "reject", note: "csv" });
+    if (o.step !== "package") return undefined;
+    assert.equal(statusOf(r, "P1R"), "done");
+    addFixTask(r, 1, "002");
+    return {};
+  });
+  assert.equal((await real(root, s)).reason, "project done");
+  assert.deepEqual(s.lines.slice(2), ["review P1R", "verify P1R", "end P1R", "package null", "implement 002", "review 002"]);
+});
+
+test("review: a decision rejected while fix tasks are set aside waits for them: no number is used twice", async (t) => {
+  const root = projectRepo(t, { ...ONE_TASK, run: { autonomy: "ask" } });
+  fs.appendFileSync(path.join(root, "memory-bank", "decisions.md"), "| D-001 | 2026-12-01 | (auto, pending owner) json. Reason: r | 001 |\n");
+  commit(root, "decision");
+  let answered = false;
+  const s = everyone((o, r) => {
+    if (o.step === "end" && o.task === "P1R") return { reportText: FIX };
+    if (o.step === "fix" && !answered) {
+      addFixTask(r, 1, "002");
+      writeRequest(r, "decision", { id: "D-001", verdict: "reject", note: "csv" });
+      return { reportText: "QUESTION: one task or two" };
+    }
+    if (o.step === "fix") return { reportText: "PLANNED: x" };
+    if (o.step !== "package") return undefined;
+    assert.match(o.prompt, /docs\/tasks\/003-/);
+    addFixTask(r, 1, "003");
+    return {};
+  });
+  assert.equal((await real(root, s)).reason, "waiting on owner: Q-01");
+  assert.equal(s.of("package").length, 0);
+  answered = true;
+  writeRequest(root, "answer", { q: "Q-01", text: "one" });
+  assert.equal((await real(root, s)).reason, "project done");
+  assert.deepEqual(readRun(root).tasks.map((x) => x.id), ["002", "003"]);
+  assert.deepEqual(lintMemory(root).problems, []);
+});
+
+test("review: an interrupted review whose row is on the base already is not continued under its id", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  let hit = false;
+  const s = everyone((o) => {
+    if (o.step !== "verify" || hit) return undefined;
+    hit = true;
+    return { limitHit: true };
+  });
+  assert.equal((await real(root, s)).reason, "usage limit");
+  git(root, "switch", "-q", "main");
+  fs.appendFileSync(path.join(root, "memory-bank", "progress.md"), row("P1R", "changes required"));
+  commit(root, "by hand");
+  git(root, "switch", "-q", "task/P1R-review");
+  s.lines.length = 0;
+  assert.equal((await real(root, s)).reason, "project done");
+  assert.deepEqual(s.lines, ["review P1R2", "verify P1R2", "end P1R2"]);
+});
+
+for (const squash of [false, true]) {
+  test(`review: in PR flow with auto-merge (${squash ? "squash" : "merge"}); the base ref is the commit that landed the plan`, async (t) => {
+    const { root } = autoHub(t, { phases: { 1: "none", 2: "1" }, tasks: { "001": "none" }, queuePolls: 1, squash });
+    const s = everyone((o) => (o.step === "end" && o.task === "P2R" ? { reportText: FIX } : undefined));
+    assert.equal((await real(root, s)).reason, "project done");
+    git(root, "fetch", "-q", "origin");
+    const rows = git(root, "show", "origin/main:memory-bank/progress.md");
+    assert.match(rows, /^\| P1R \|.*\| done \|/m);
+    assert.match(rows, /^\| P2R \|.*\| changes required \|[^]*^\| P2R2 \|.*\| done \|/m);
+    const landed = git(root, "log", "--first-parent", "--format=%H", "--grep", squash ? "^Phase 2 plan" : "task/P2-plan", "origin/main");
+    for (const o of s.of("review").filter((x) => /^P2R/.test(x.task))) assert.ok(o.prompt.includes(`Base ref: ${landed}.`), o.prompt);
+    assert.deepEqual(branches(root), ["main"]);
+  });
+}
+
+test("review: a stop while the PR of a NEEDS OWNER review waits: the next run asks, without a new review", async (t) => {
+  const { root } = autoHub(t, { tasks: { "001": "none" }, queuePolls: 3, config: { run: { mergeWaitMinutes: 5 } } });
+  const s = everyone((o) => (o.step === "end" ? { reportText: "NEEDS OWNER: which format" } : undefined));
+  const sleep = async () => {
+    if (readRun(root).current?.task === "P1R") writeRequest(root, "stop");
+  };
+  assert.equal((await real(root, s, { sleep })).reason, "stopped by owner");
+  assert.equal((await real(root, s)).reason, "waiting on owner: Q-01");
+  assert.deepEqual(reviewLines(s), ["review P1R", "verify P1R", "end P1R"]);
+  assert.match(read(root, "memory-bank/activeContext.md"), /\| Q-01 \| which format.*\| P1 \|/);
+});
+
+test("review: a phase without an auto check in its Scope is asked before any session", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  put(root, "docs/roadmap.md", `${roadmapText({ 1: "none" }).replace("Scope: R1", "Scope: none")}\n${roadmapText({ 2: "1" }).replace("# Roadmap: p\n\n", "").replace("Scope: R2", "Scope: R1")}`);
+  commit(root, "empty scope");
+  const s = everyone();
+  assert.equal((await real(root, s)).reason, "waiting on owner: Q-01");
+  assert.deepEqual(reviewLines(s), []);
+  assert.match(questions(root)[0], /no auto check/);
+});
+
+test("review: the chief gets fix rounds, security notes and changed dependency files of the phase", async (t) => {
+  const root = projectRepo(t, ONE_TASK);
+  let fixed = false;
+  const s = everyone((o, r) => {
+    if (o.task !== "001") return undefined;
+    if (o.step === "implement") {
+      put(r, "web/package.json", "{}\n");
+      commit(r, "dependency");
+    }
+    if (o.step === "review" && !fixed) {
+      fixed = true;
+      return { reportText: "CHANGES REQUIRED\nsrc/a.js:1 x blocking\nESCALATE: security - parses uploads\nALL CHECKS PASSED" };
+    }
+    return undefined;
+  });
+  await real(root, s);
+  const { prompt } = s.of("end")[0];
+  assert.match(prompt, /001: 1/);
+  assert.match(prompt, /parses uploads/);
+  assert.match(prompt, /web\/package\.json/);
+});
+
+test("phaseChecks: the phase's own checks first, then those of reviewed phases", (t) => {
+  const root = projectRepo(t);
+  assert.deepEqual(phaseChecks(root, 3), [{ key: "R3.1", check: "check 3" }]);
+  fs.appendFileSync(path.join(root, "memory-bank", "progress.md"), row("P1R", "changes required") + row("P2R2"));
+  assert.deepEqual(phaseChecks(root, 3).map((c) => c.key), ["R3.1", "R2.1"]);
 });

@@ -1,10 +1,10 @@
-// The phase steps of df run --all: planning a phase when the run reaches it, and reviewing it when its tasks are done.
+// The phase steps of df run --all: planning a phase when the run reaches it. Its review is in phasereview.mjs.
 import fs from "node:fs";
 import path from "node:path";
 import { phasePlans } from "./dashboard.mjs";
 import { DIRTY_PATHSPEC } from "./gate.mjs";
-import { readRecords } from "./ledger.mjs";
 import { archivedLines, archiveTexts, progressRows } from "./next.mjs";
+import { phaseTokens, reviewSteps } from "./phasereview.mjs";
 import { PLAN_PATHS, memoryProblems, outputLines, planProblems, taskBranches } from "./plancheck.mjs";
 import { ROADMAP_PATH, SPEC_PATH, parseRoadmap, restructureProblems } from "./project.mjs";
 import { appendChiefLog, recordStep } from "./projectmemory.mjs";
@@ -15,6 +15,8 @@ import { oneLine } from "./sessionlimits.mjs";
 import { readState } from "./state.mjs";
 import { parkTask } from "./task.mjs";
 
+export { phaseChecks, phaseTokens } from "./phasereview.mjs";
+
 /** Decisions the chief makes for one phase before the next question goes to the owner; an owner question starts the count again. */
 const MAX_DECISIONS = 3;
 const NEVER = "Never decide anything on the list `Never decide alone` in docs/spec.md.";
@@ -22,7 +24,9 @@ const ANSWER = "the owner answers this question";
 /** Characters of a phase question that the owner gets to see: it holds the options and the chief's reason. */
 const QUESTION_MAX = 1000;
 
-const CHIEF = `You are the chief of an approved project that an unattended darkforge run builds phase by phase. You judge at project level; you write no code and no plans. Read what the prompt names and nothing else unless you must search for it. Run no git command that changes anything.
+const CHIEF_ROLE = `You are the chief of an approved project that an unattended darkforge run builds phase by phase. You judge at project level; you write no code and no plans. Read what the prompt names and nothing else unless you must search for it. Run no git command that changes anything.`;
+
+const CHIEF = `${CHIEF_ROLE}
 At a phase start you decide whether the phase can be planned as the roadmap has it. Report in one of these forms, first line first:
 GO phase <n>
 RESTRUCTURE: <what changed and why>
@@ -70,20 +74,13 @@ const readText = (root, rel) => {
   }
 };
 
-/** Ledger tokens of phase n: its planning, its tasks and its reviews. */
-export function phaseTokens(root, n) {
-  const ids = new Set(phasePlans(root).filter((p) => p.n === n).flatMap((p) => p.tasks.map((t) => t.id)));
-  const step = new RegExp(`^P${n}(R\\d*)?$`, "i");
-  return readRecords(root).reduce((sum, r) => sum + ((ids.has(r.task) || step.test(r.task ?? "")) && Number.isFinite(r.tokens) ? r.tokens : 0), 0);
-}
-
 /**
  * ctx, from run.mjs: root, config, getRun, save, session, checkpoint, needApproval, openBranch, finishAndWait, askOwner,
  * autoDecision, decider (system text), note, now, git1, base, localMode. `carry` is the run.current of an interrupted
  * step, else null. A step may return { stop: reason } to end the run.
  *
  * run.phases[n]: go, brief and log of the chief's GO; manager (session id); questions [{ id, text }] put to the owner;
- * asks (decisions made since the last of them). run.restructured: the roadmap was changed since the last GO.
+ * asks (decisions made since the last of them); the rest is the review's (phasereview.mjs). run.restructured: the roadmap was changed since the last GO.
  */
 export function projectSteps(ctx) {
   const { root, config, getRun, save, git1 } = ctx;
@@ -110,7 +107,7 @@ export function projectSteps(ctx) {
 
   /**
    * One session whose report `read(text)` can read (null: it cannot). An unreadable report or a timeout is asked for once
-   * more in the same session; null when that fails too. `fresh` is the prompt for a new session when o.resume cannot be
+   * more in the same session, and so is the report of a session that failed; null when that fails too. `fresh` is the prompt for a new session when o.resume cannot be
    * resumed. keep(sessionId) is called after each session.
    * A read-only session may change nothing, in no way: the open branch's documents are committed first, and whatever it
    * changes or commits is undone.
@@ -122,7 +119,7 @@ export function projectSteps(ctx) {
       if (x.readOnly) commit([...PLAN_PATHS, "memory-bank"], `wip: before ${x.step} of ${x.task}`);
       const r = await ctx.session(x.readOnly ? { ...x, allow: [] } : x);
       keep(r.sessionId);
-      return { r, report: r.timedOut ? null : read(r.reportText) };
+      return { r, report: r.timedOut || r.code !== 0 ? null : read(r.reportText) };
     };
     let a = await one(o);
     if (!a.report && o.resume && fresh && !a.r.timedOut && a.r.code !== 0) {
@@ -139,7 +136,7 @@ export function projectSteps(ctx) {
   function askPhase(n, reason, condition = ANSWER) {
     ctx.askOwner(`P${n}`, reason, condition, QUESTION_MAX);
     const id = getRun().skipped.at(-1).q;
-    savePhase(n, { questions: [...(phase(n).questions ?? []), { id, text: oneLine(reason, QUESTION_MAX) }], asks: 0 });
+    savePhase(n, { questions: [...(phase(n).questions ?? []), { id, text: oneLine(reason, QUESTION_MAX) }], asks: 0, failed: [] });
   }
 
   /** What is settled for phase n, as prompt lines: the owner's answers to its questions and its automatic decisions. */
@@ -188,13 +185,15 @@ export function projectSteps(ctx) {
 
   /**
    * finishAndWait for a phase step: {} when it landed, { refused } while the step is still active, { stop } when the
-   * merge had already started.
+   * merge had already started or the step's branch is no longer checked out.
    */
   async function finishStep(id, title, branch) {
     const f = await ctx.finishAndWait(id, title, branch);
     if (f.ok) return {};
     const last = f.message.split(/\r?\n/).filter((l) => l.trim() && !/^next: fix round/.test(l)).at(-1) ?? "no reason given";
     if (readState(root).task !== id) return { stop: `finish of ${id} refused after the merge started; fix by hand: ${oneLine(last, 500)}` };
+    const on = git1(["branch", "--show-current"]).stdout.trim();
+    if (on !== branch) return { stop: `finish of ${id} refused, and ${on || "a detached HEAD"} is checked out instead of ${branch}; fix by hand: ${oneLine(last, 500)}` };
     return { refused: oneLine(last) };
   }
 
@@ -413,14 +412,14 @@ export function projectSteps(ctx) {
   }
 
   /** The memory bank has a problem that no session here can fix: { stop }, else null. */
-  const memoryStop = (n, problems) =>
-    problems.length ? { stop: `memory lint fails on task/P${n}-plan: ${oneLine(problems.join("; "), 500)}; fix it on that branch, then start darkforge run --all again` } : null;
+  const memoryStop = (branch, problems) =>
+    problems.length ? { stop: `memory lint fails on ${branch}: ${oneLine(problems.join("; "), 500)}; fix it on that branch, then start darkforge run --all again` } : null;
 
   /** { ok: true }, the problems of the plan as { first, text }, { stop }, or null when the phase was set aside. */
   async function checkPlan(n) {
     const found = planProblems(root, n, startCommit());
     if (found.length) return { first: found[0], text: found.join("\n") };
-    const memory = memoryStop(n, memoryProblems(root, n));
+    const memory = memoryStop(`task/P${n}-plan`, memoryProblems(root, n));
     if (memory) return memory;
     const assumptions = getRun().current.assumptions ?? [];
     const report = await ask(
@@ -481,7 +480,7 @@ export function projectSteps(ctx) {
     while (getRun().current.step !== "finish") {
       if (getRun().current.step === "manager") {
         // Before a session is paid for. Rule 5 is about plans, which a draft on this branch may have changed.
-        const memory = memoryStop(n, memoryProblems(root, n).filter((p) => !p.endsWith("(rule 5)")));
+        const memory = memoryStop(branch, memoryProblems(root, n).filter((p) => !p.endsWith("(rule 5)")));
         if (memory) return memory;
         const m = await manage(n);
         if (!m) return {};
@@ -538,6 +537,9 @@ export function projectSteps(ctx) {
   return {
     planPhase,
     decide,
-    reviewPhase: async (n) => ({ stop: `phase ${n} has to be reviewed with /darkforge:phase-review; then start darkforge run --all again` }),
+    reviewPhase: reviewSteps({
+      ctx, ask, askPhase, decide, settled, finishStep, recordBranch, memoryStop, commit, phase, savePhase, cur, startCommit,
+      managerText: MANAGER, chiefText: `${CHIEF_ROLE} docs/spec.md is locked. ${NEVER} The owner's answers are in memory-bank/decisions.md.`, managerModel, chiefModel,
+    }),
   };
 }

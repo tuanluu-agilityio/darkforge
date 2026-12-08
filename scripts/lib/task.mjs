@@ -335,8 +335,8 @@ function mergedWith(root, git, branch, head) {
 function rowLanded(root, git, id) {
   if (Object.hasOwn(REUSED_IDS, id) || run("git", ["fetch", "--quiet", git.remote, git.baseBranch], { cwd: root }).code !== 0) return false;
   const progress = run("git", ["show", `${git.remote}/${git.baseBranch}:memory-bank/progress.md`], { cwd: root }).stdout;
-  // A plain run writes the row as "auto-merge pending".
-  return progress.split(/\r?\n/).map((l) => l.split("|")).some((c) => c[1]?.trim() === id && /^\s*(done|.*pending.*)\s*$/i.test(c[5] ?? ""));
+  // A plain run writes the row as "auto-merge pending", a phase review that did not pass as "changes required".
+  return progress.split(/\r?\n/).map((l) => l.split("|")).some((c) => c[1]?.trim() === id && /^\s*(done|changes required|.*pending.*)\s*$/i.test(c[5] ?? ""));
 }
 
 /**

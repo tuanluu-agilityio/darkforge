@@ -17,6 +17,7 @@ import { oneLine, sessionLimits } from "./sessionlimits.mjs";
 import { readRecords } from "./ledger.mjs";
 import { nextTask, progressRows, prOpen, unknownDepsText } from "./next.mjs";
 import { approvalStatus } from "./project.mjs";
+import { phaseSections } from "./phasereview.mjs";
 import { projectStep } from "./projectnext.mjs";
 import { projectSteps } from "./projectrun.mjs";
 import { parseBuilderReport, parseDecision, parseReviewReport } from "./report.mjs";
@@ -206,6 +207,7 @@ export function writeSummary(root, run) {
     L.push(`- Fix rounds: ${t.rounds} · Models: ${t.models.join(", ")} · Tokens: ${t.tokens}`);
     L.push(`- Decisions: ${t.decisions.length ? t.decisions.join("; ") : "none"}`, "");
   }
+  if (run.mode === "project") L.push(...phaseSections(root, run), "");
   L.push("## Automatic decisions", "");
   if (!run.autoDecisions?.length) L.push("None.");
   for (const d of run.autoDecisions ?? []) L.push(`- ${d.id} (task ${d.task}): ${d.choice} (${d.state})`);
@@ -626,12 +628,21 @@ export async function runEngine(root, opts = {}, deps = {}) {
 
   const skipPlain = (task, reason) => save({ skipped: [...run.skipped, { task, reason: oneLine(reason), q: null }], current: null });
 
+  const planOfTask = (id) => phasePlans(root).find((p) => id === `P${p.n}` || p.tasks.some((t) => t.id === id));
+  /** A review of the phase is set aside with fix tasks on its branch: a follow-up written now would take their numbers. */
+  const heldUp = (f) => {
+    const review = run.phases[planOfTask(f.task)?.n]?.review;
+    return review?.step === "fix" && !progressRows(root).has(review.task);
+  };
+
   async function processFollowUps() {
     applyVerdicts();
-    while (run.followUps.length && onBase()) {
+    while (onBase()) {
+      if (run.followUps.every(heldUp)) break;
       checkpoint();
-      const [f, ...rest] = run.followUps;
-      const plan = phasePlans(root).find((p) => f.task === `P${p.n}` || p.tasks.some((t) => t.id === f.task)) ?? phasePlans(root).at(-1);
+      const at = run.followUps.findIndex((x) => !heldUp(x));
+      const f = run.followUps[at];
+      const plan = planOfTask(f.task) ?? phasePlans(root).at(-1);
       let names = [];
       try {
         names = fs.readdirSync(path.join(root, "docs", "tasks"));
@@ -651,10 +662,17 @@ export async function runEngine(root, opts = {}, deps = {}) {
           `Write docs/tasks/${nextId}-<short-slug>.md: a follow-up task that changes decision ${f.id} ("${oneLine(f.text)}") of task ${f.task} as the owner asked: ${oneLine(f.note) || "(no note)"}. ` +
           `Add a row for task ${nextId} to the tasks table of ${plan?.file ?? "the current phase plan"} with Depends ${f.task}. Write only those two files; do not commit.`,
       });
-      save({ followUps: rest });
+      save({ followUps: run.followUps.filter((_, i) => i !== at) });
       commitOnBase(["docs/tasks", "docs/plans"], `docs: follow-up package for ${f.id}`);
     }
   }
+
+  /** run.phases with what the review of its phase is told about a merged task; it outlives this run. */
+  const phaseNotes = ({ id, rounds }, escalate = "") => {
+    const n = opts.all ? planOfTask(id)?.n : undefined;
+    if (n === undefined) return run.phases;
+    return { ...run.phases, [n]: { ...run.phases[n], tasks: { ...run.phases[n]?.tasks, [id]: { rounds, escalate } } } };
+  };
 
   async function doTask(id, from = null, phase = null) {
     const pkg = pkgRel(root, id);
@@ -909,7 +927,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
       askOwner(id, `finish refused: ${last}`, "the owner resolves what task finish names");
       return;
     }
-    save({ current: null, tasks: [...run.tasks, entry(f)], pending: f.pending ? [...otherPending(f.pending), f.pending] : run.pending });
+    const merged = entry(f);
+    save({ current: null, tasks: [...run.tasks, merged], phases: phaseNotes(merged, run.current?.escalate), pending: f.pending ? [...otherPending(f.pending), f.pending] : run.pending });
     // Also when gh merged at once: it then has deleted the branch and switched to the base itself.
     if (f.pending) settleBase();
   }
@@ -947,7 +966,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
     else if (open?.kind === "merge") {
       parkLeft();
       const merged = await waitForPr({ id: open.task, branch: open.branch, head: open.head }, { again: true });
-      save({ current: null, tasks: merged && open.entry ? [...run.tasks, open.entry] : run.tasks });
+      const entry = merged ? open.entry : null;
+      save({ current: null, ...(entry ? { tasks: [...run.tasks, entry], phases: phaseNotes(entry, open.escalate) } : {}) });
     } else if (open && state.task === open.task) {
       await phaseStep(open.kind === "review" ? steps.reviewPhase(open.phase, open.task, open) : steps.planPhase(open.phase, open));
     } else save({ current: null });

@@ -36,7 +36,7 @@ It writes `.darkforge/config.json`, `memory-bank/`, the constraints file, a mark
 |---|---|
 | `/darkforge:plan-phase` | Clarifies requirements, writes `docs/plans/phase-N-*.md` with risk and models per task, stress-tests the plan, writes task packages in `docs/tasks/`, merges them. |
 | `/darkforge:next-task` | Runs one task: branch, implementer, independent review, fix rounds, gate, memory bank, merge, short report with token numbers. |
-| `/darkforge:phase-review` | When every task of the phase is merged: whole-phase review by an independent agent, gate, exit checklist with evidence. |
+| `/darkforge:phase-review` | When every task of the phase is merged: whole-phase review by an independent agent, gate, exit checklist with evidence. A review with blocking defects is recorded as `changes required`: its fix tasks run next, then the phase is reviewed again. |
 | `/darkforge:status` | Read-only: where you are, what is next, open questions, token ledger. |
 | `dashboard --watch --open` or `darkforge run` | Runs the next task or the whole phase unattended; see "Running a phase unattended". |
 

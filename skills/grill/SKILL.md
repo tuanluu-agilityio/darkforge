@@ -1,6 +1,6 @@
 ---
 name: grill
-description: Use to clarify requirements before a phase plan (requirements mode) or to stress-test a written phase plan before task packages (plan mode). Asks the owner one question at a time and only what the repo cannot answer.
+description: Use to clarify a whole project (project mode), to clarify requirements before a phase plan (requirements mode) or to stress-test a written phase plan before task packages (plan mode). Asks the owner one question at a time and only what the repo cannot answer.
 user-invocable: false
 ---
 
@@ -25,6 +25,19 @@ Goal: enough to write the phase plan. Cover, skipping what the docs settle:
 5. Acceptance: a check that passes or fails, not an opinion.
 6. UI: does the outcome add or change screens the owner has not seen, with no approved design for them?
 End with a 5-10 line summary in English for the phase plan. Its last line: `UI prototype recommended: yes` or `no`, with one reason.
+
+## Project mode
+Used by `plan-project`. Instead of the stop rule above, it ends only when every item below is answered by the owner, answered by the repo, or recorded as a `Q-NN`. Write each answer into its section of `docs/spec.md` as it is given, so the interview can stop and continue in another session.
+1. Users and outcome; how the outcome is observed.
+2. Each main flow step by step, with its error and empty cases.
+3. Data: what is stored, where, for how long, what is sensitive, what delete does.
+4. Non-functional, where it applies: performance limits, platforms, offline, accessibility, localisation.
+5. Scope: in, explicitly out, "not now" (to `memory-bank/backlog.md`).
+6. Constraints and risk areas.
+7. Security sketch: assets to protect, trust boundaries, inputs from outside.
+8. Acceptance: one `R<n>` table row per requirement, each with at least one automated check (a named test or a command that passes or fails); do not close a requirement without one. Checks only a person can make are `manual`: the Manual checks column.
+9. Decision rights, one line each: Push and pull requests (`yes`/`no`), Auto-merge (`yes`/`no`), Project token budget (digits, `0` = no limit), Spikes during the run (`ask`/`auto`), Never decide alone (comma-separated list or `none`).
+10. Unknowns nobody has verified (external API, performance, library, platform): each is a spike candidate.
 
 ## Plan mode
 Input: the phase plan file. Work through this checklist; fix the plan yourself where the docs decide, ask only the rest:

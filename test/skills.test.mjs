@@ -175,3 +175,9 @@ test('phase-review: a review with blocking defects is recorded as changes requir
   for (const s of ['changes required', 'review again', 'rule 6', '`changes required` when step 4 added fix tasks']) assert.ok(t.includes(s), `phase-review lacks "${s}"`);
   assert.ok(!/\| <RID> \| task\/<RID>-review \| security-reviewer \| <model> \| done \| - \|/.test(t), 'the progress row template still hard-codes done');
 });
+
+test('grill: project mode covers the whole project and writes answers as it goes', () => {
+  const t = read('grill');
+  for (const s of ['## Project mode', 'docs/spec.md', 'at least one automated check', '`manual`', 'Decision rights', 'Security sketch', 'spike candidate', 'as it is given'])
+    assert.ok(t.includes(s), `grill lacks "${s}"`);
+});

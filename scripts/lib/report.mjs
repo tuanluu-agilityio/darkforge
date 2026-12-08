@@ -75,41 +75,48 @@ export function parseReviewReport(text) {
   return { approved: false, blocking: ["reviewer report unreadable"], shouldFix: [], gateLine, escalate: "" };
 }
 
-const NOUN = "(?:defects?|issues?|findings?|problems?|items?|points?)";
-// "no open blocking defects", "0 blocking", "non-blocking", "none of these is blocking"; "blocking: none", "blocking (0)".
-// Only these words may stand between: "has no authorization check, blocking" is a defect.
-const NOT_BLOCKING = [
-  new RegExp(`(?<![\\w.:])(?:no|0|zero|non|not|none|nothing|never|without|(?:is|are|was|were)n['’]t)(?:[\\s-]+(?:is|are|was|were|an?|any|of|the|these|them|those|which|above|open|other|known|new|remaining|further|found|considered|should-fix|or|and|${NOUN}))*[\\s-]+blocking\\b`, "gi"),
-  new RegExp(`\\bblocking\\b(?:\\s+${NOUN})?(?:\\s+(?:are|is|was|were))?\\s*[:=(–—-]*\\s*(?:none|nil|n/a|0|zero)(?:\\s+found)?\\s*(?=$|[.,;)|/])`, "gi"),
-  /\bno\s+\w+,\s+blocking or (?:otherwise|not)\b/gi,
-];
-const BLOCKING_HEADING = new RegExp(`^(?:#+\\s*)?blocking(?:\\s+${NOUN})?\\s*:?$`, "i");
-const ANY_HEADING = /^(?:#+\s|should-fix\b[^:]*:?$)/i;
+const NOUN = "(?:defects?|issues?|findings?|problems?|items?)";
+/** A line without its list mark, emphasis, APPROVED in front and full stop. */
+const bare = (l) => l.replace(/[*_`]+/g, "").replace(/^(?:[-+]|\d+[.)])?\s+/, "").replace(/^APPROVED\b[\s:.,–—-]*/, "").replace(/[.\s]+$/, "").trim();
+// Whole lines that say there is nothing blocking. Anything else with the word is asked about, not guessed.
+const NONE_BLOCKING = new RegExp(
+  `^(?:(?:there (?:is|are) )?(?:no|0|zero) blocking(?: ${NOUN})?(?: (?:were |was )?found)?|(?:#+ )?blocking(?: ${NOUN})?(?:: ?| ?\\()(?:none|0)\\)?)$`,
+  "i",
+);
+const BLOCKING_HEADING = new RegExp(`^(#*) ?blocking(?: ${NOUN})?(?: ?\\(\\d+\\))?:?$`, "i");
+const OTHER_HEADING = new RegExp(`^(?:should-fix|non-blocking|minor|notes?|gate|summary|verdict)(?: ${NOUN})?(?: ?\\(\\d+\\))?:?$`, "i");
+const saysBlocking = (l) => /\bblocking\b/i.test(l.replace(/\b(?:non-|non |not )blocking\b/gi, ""));
 
 /**
- * Every line of a review report that calls something blocking, also one that names no place, and the lines under a
- * heading "Blocking". Wider than parseReviewReport, for a report that says APPROVED; "no blocking defects" and the like
- * do not count.
+ * What a review report that says APPROVED still calls blocking: `sure`, the defects parseReviewReport finds, without those
+ * that only say "non-blocking" or "not blocking"; `loose`, every other line with the word and every line under a heading
+ * "Blocking", up to the next heading, verdict or gate line (`marker`: the gate's success line).
  */
-export function blockingLines(text) {
+export function approvedBlocking(text, marker = "") {
+  const parsed = parseReviewReport(text);
+  const sure = parsed.conflict ? parsed.blocking.filter(saysBlocking) : [];
   const body = lines(text).map((l) => l.trim()).filter((l) => l && !ESCALATE.test(l));
-  const plain = (l) => l.replace(/[*_`]+/g, "").trim();
-  const rest = (l) => NOT_BLOCKING.reduce((s, re) => s.replace(re, " "), plain(l));
-  const out = [];
-  for (let i = 0; i < body.length; i++) {
-    if (!BLOCKING_HEADING.test(plain(body[i]))) {
-      if (severity(rest(body[i])) === "blocking") out.push(body[i]);
-      continue;
-    }
-    for (; i + 1 < body.length && !ANY_HEADING.test(plain(body[i + 1])); i++) {
-      const l = body[i + 1];
-      const isItem = /^(?:[-*+]|\d+[.)])\s/.test(l);
-      // The last line is the gate's.
-      if (isNone(l.replace(/^[-*+]\s+/, "")) || rest(l) !== plain(l) || (i + 2 === body.length && !isItem)) break;
-      out.push(`blocking: ${l}`);
+  const loose = [];
+  let level = null; // of the Blocking heading above, 0 for one without "#"
+  for (const l of body) {
+    const t = bare(l);
+    const hashes = t.match(/^(#+) /)?.[1].length ?? 0;
+    const heading = t.match(BLOCKING_HEADING);
+    if (NONE_BLOCKING.test(t)) {
+      if (hashes) level = null;
+    } else if (heading) level = heading[1].length;
+    else {
+      // Never a list item: that is a defect, whatever it starts with.
+      const ends =
+        !/^(?:[-*+]|\d+[.)])\s/.test(l) &&
+        ((hashes && (!level || hashes <= level)) || OTHER_HEADING.test(t) || /^[*_#\s]*(?:APPROVED|CHANGES REQUIRED)[*_.\s]*$/.test(l) || /^gate:/i.test(l) || (marker && t === bare(marker)));
+      if (ends) level = null;
+      if (sure.includes(l)) continue;
+      if (level !== null && !isNone(t)) loose.push(`blocking: ${l}`);
+      else if (level === null && saysBlocking(l)) loose.push(l);
     }
   }
-  return out;
+  return { sure, loose };
 }
 
 /** Decision session: DECIDED: <choice> with Reason/Alternatives/Assumptions, or NEEDS OWNER: <what>. */

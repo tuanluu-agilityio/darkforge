@@ -121,12 +121,13 @@ export function projectSteps(ctx) {
   /**
    * One session whose report `read(text, { last, undone })` can read (null: it cannot; { retry }: what to ask for instead,
    * not on the `last` attempt). `undone`: what Node undid after the session, as in run.cleaned. An unreadable report or a timeout is asked for once
-   * more in the same session, and so is the report of a session that failed; null when that fails too. `fresh` is the prompt for a new session when o.resume cannot be
+   * more in the same session (with what `redo(undone)` says, when it says something: then no report of the first attempt
+   * counts), and so is the report of a session that failed; null when that fails too. `fresh` is the prompt for a new session when o.resume cannot be
    * resumed. keep(sessionId) is called after each session.
    * A read-only session may change nothing, in no way: the open branch's documents are committed first, and whatever it
    * changes or commits is undone.
    */
-  async function ask({ fresh = null, keep = () => {}, ...o }, read, format) {
+  async function ask({ fresh = null, keep = () => {}, redo = () => null, ...o }, read, format) {
     const one = async (x, last = false) => {
       ctx.checkpoint();
       if (x.role === "chief") ctx.needApproval();
@@ -134,14 +135,16 @@ export function projectSteps(ctx) {
       const cleaned = getRun().cleaned.length;
       const r = await ctx.session(x.readOnly ? { ...x, allow: [] } : x);
       keep(r.sessionId);
-      return { r, report: r.timedOut || r.code !== 0 ? null : read(r.reportText, { last, undone: getRun().cleaned.slice(cleaned) }) };
+      const undone = getRun().cleaned.slice(cleaned);
+      return { r, undone, report: r.timedOut || r.code !== 0 ? null : read(r.reportText, { last, undone }) };
     };
     let a = await one(o);
     if (!a.report && o.resume && fresh && !a.r.timedOut && a.r.code !== 0) {
       o = { ...o, resume: undefined, prompt: fresh };
       a = await one(o);
     }
-    const retry = a.report?.retry;
+    // Also after a timeout or an error: the session does not know that its changes are gone.
+    const retry = redo(a.undone) ?? a.report?.retry;
     if (a.report && !retry) return a.report;
     const again = retry ?? `Your last session ended without a report that can be read. Finish the work if it is not done, then report again. First line: ${format}.`;
     const resume = a.r.sessionId ?? undefined;

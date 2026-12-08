@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { blockingLines, parseBuilderReport, parseDecision, parseReviewReport, parseManager, parseChief, parseChecks } from "../scripts/lib/report.mjs";
+import { approvedBlocking, parseBuilderReport, parseDecision, parseReviewReport, parseManager, parseChief, parseChecks } from "../scripts/lib/report.mjs";
 
 test("builder DONE with decisions and how to try", () => {
   const r = parseBuilderReport("DONE\nGate: ALL CHECKS PASSED\nDecisions:\n- CSV over JSON\n- keep order\nHow to try: npm start, open /sum\n");
@@ -234,21 +234,44 @@ test("chief: defect lines that look like headings stay defects; only plain title
   assert.equal(parseChief("CONTINUE\n**Brief** now\nBuild\n", A).brief, "");
 });
 
-test("blockingLines: what a reviewer calls blocking, with or without a place", () => {
-  const of = (...body) => blockingLines(["APPROVED", ...body, "ALL CHECKS PASSED"].join("\n"));
+test("approvedBlocking: what a report that says APPROVED still calls blocking", () => {
+  const of = (...body) => approvedBlocking(["APPROVED", ...body, "ALL CHECKS PASSED"].join("\n"), "ALL CHECKS PASSED");
+  // With a place: a defect at once, as for a task review.
   for (const l of [
-    "- R1 upload has no authorization check, blocking", "src/a.js:1 leak, blocking", "**Blocking**: tokens in the log", "blocking - no authorization check on upload",
-    "handler reports no problems, blocking", "R2 slow (should-fix); R1 open to all (blocking)", "This is not tested, blocking",
-  ]) assert.deepEqual(of(l), [l], l);
+    "src/a.js:1 leak, blocking",
+    "- src/a.js:4 authorization checks on upload: none - blocking",
+    "- src/a.js:10 the retry limit is 0 - blocking",
+    "- src/a.js:12 error when the user is not found - blocking",
+    "src/a.js:7 validation reports no problems - blocking",
+    "src/a.js:4 blocking: none, no check at all",
+    "src/a.js:5 uses non-blocking write, data lost, blocking",
+  ]) assert.deepEqual(of(l), { sure: [l], loose: [] }, l);
+  // Without one, or not clearly a severity: the reviewer is asked.
   for (const l of [
-    "No blocking defects.", "0 blocking, 2 should-fix", "2 should-fix, 0 blocking", "should-fix: 1, blocking: 0", "Blocking: none", "Blocking defects: none.", "**Blocking:** none", "- blocking (none)",
-    "src/a.js:1 slow, non-blocking", "Non blocking: naming", "nonblocking note", "This is not blocking.", "None of these is blocking", "Nothing blocking found", "No open blocking issues",
-    "none of the defects are blocking", "without any blocking defects", "No defects, blocking or otherwise", "src/a.js:3 blocking I/O in a loop, should-fix", "ESCALATE: security - blocking call",
-    "These aren't blocking", "no blocking or should-fix defects", "No blocking defects were found",
-  ]) assert.deepEqual(of(l), [], l);
-  assert.deepEqual(of("## Blocking", "", "none"), []);
-  assert.deepEqual(of("## Blocking", "## Should-fix", "- slow"), []);
-  assert.deepEqual(of("## Blocking defects", "- R1 open to all", "- R2 too"), ["blocking: - R1 open to all", "blocking: - R2 too"]);
-  assert.deepEqual(blockingLines("APPROVED, but R1 is open to all: blocking"), ["APPROVED, but R1 is open to all: blocking"]);
-  assert.deepEqual(blockingLines("APPROVED - no blocking defects"), []);
+    "- tests for Review Focus 3: none - blocking",
+    "- R1 upload has no authorization check, blocking",
+    "**Blocking**: tokens in the log",
+    "blocking - no authorization check on upload",
+    "R1 open to all (blocking); naming (should-fix)",
+    "src/a.js:3 blocking I/O in a loop, should-fix",
+    "Nothing here is blocking.",
+    "The earlier blocking defect of task 003 is fixed",
+    "No blocking defects, but R1 is open to all",
+  ]) assert.deepEqual(of(l), { sure: [], loose: [l] }, l);
+  for (const l of [
+    "No blocking defects.", "- no blocking issues", "There are no blocking defects.", "No blocking defects were found.", "No blocking defects found", "0 blocking", "Blocking: none", "Blocking defects: none.",
+    "**Blocking:** none", "Blocking: 0", "blocking (none)", "## Blocking (0)", "src/a.js:1 slow, non-blocking", "src/a.js:1 slow, not blocking", "Non-blocking: naming", "This is not blocking.", "ESCALATE: security - blocking call",
+  ]) assert.deepEqual(of(l), { sure: [], loose: [] }, l);
+
+  const under = (...body) => of(...body).loose;
+  assert.deepEqual(under("## Blocking", "", "none"), []);
+  assert.deepEqual(under("## Blocking", "- None.", "## Should-fix", "- slow"), []);
+  assert.deepEqual(under("**Blocking defects:**", "- R1 open to all", "Should-fix:", "- slow"), ["blocking: - R1 open to all"]);
+  assert.deepEqual(under("## Blocking (2)", "- uses non-blocking write, data lost", "- R2 open to all"), ["blocking: - uses non-blocking write, data lost", "blocking: - R2 open to all"]);
+  assert.deepEqual(under("## Blocking", "### R1", "**Upload unauthenticated**", "## Notes", "fine"), ["blocking: ### R1", "blocking: **Upload unauthenticated**"]);
+  assert.deepEqual(of("## Blocking", "- src/a.js:1 leak, blocking", "- R2 open to all"), { sure: ["- src/a.js:1 leak, blocking"], loose: ["blocking: - R2 open to all"] });
+  // No gate line: the last line is an item too.
+  assert.deepEqual(approvedBlocking("APPROVED\nBlocking:\nR1 open to all", "ALL CHECKS PASSED").loose, ["blocking: R1 open to all"]);
+  assert.deepEqual(approvedBlocking("APPROVED, but R1 is open to all: blocking").loose, ["APPROVED, but R1 is open to all: blocking"]);
+  assert.deepEqual(approvedBlocking("**APPROVED** - no blocking defects").loose, []);
 });

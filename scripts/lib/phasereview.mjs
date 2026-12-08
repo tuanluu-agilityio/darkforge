@@ -8,7 +8,7 @@ import { PLAN_PATHS, memoryProblems, planProblems, taskBranches } from "./planch
 import { readProject } from "./project.mjs";
 import { appendBacklog } from "./runmemory.mjs";
 import { archivePhase, tickChecklist, writeHandoff } from "./projectmemory.mjs";
-import { blockingLines, parseChecks, parseChief, parseManager, parseReviewReport } from "./report.mjs";
+import { approvedBlocking, parseChecks, parseChief, parseManager, parseReviewReport } from "./report.mjs";
 import { oneLine } from "./sessionlimits.mjs";
 
 const TESTING = "docs/testing/";
@@ -148,11 +148,10 @@ export function reviewSteps(shared) {
         const x = parseReviewReport(text);
         if (UNCLEAR.includes(x.blocking[0])) return null;
         if (!x.approved && !x.conflict) return { ...x, text };
-        const blocking = blockingLines(text);
-        const loose = blocking.filter((l) => !x.blocking.includes(l));
-        if (!loose.length || last) return { ...x, blocking, text };
+        const { sure, loose } = approvedBlocking(text, config.gate.successMarker);
+        if (!loose.length || last) return { ...x, blocking: [...sure, ...loose], text };
         return {
-          retry: `Your report starts with APPROVED but calls this blocking:\n${part(`${id}-blocking`, loose.join("\n"))}\nReport again in the same format: CHANGES REQUIRED if any of it is blocking, each defect with file:line, or APPROVED with it marked should-fix. Do not review again.`,
+          retry: `Your report starts with APPROVED but uses the word blocking:\n${part(`${id}-blocking`, loose.join("\n"))}\nIf nothing is blocking, report APPROVED without the word blocking; otherwise report CHANGES REQUIRED, each defect with file:line. Keep the rest of the report; do not review again.`,
         };
       },
       FORMATS.review,
@@ -162,32 +161,47 @@ export function reviewSteps(shared) {
     return null;
   }
 
+  /** Paths outside docs/testing that a verifier changed, also in commits that took the change back: "a, b and 3 more", or "". */
+  function changedOutside(undone) {
+    const inCommits = (ref) => {
+      const log = git1(["log", "-m", "--format=", "--name-only", "--no-renames", "-z", ref, "--not", "HEAD"]);
+      return log.code === 0 ? log.stdout.split("\0").map((p) => p.trim()) : [`unknown files in ${ref}`];
+    };
+    const all = undone.flatMap((c) => [...c.paths, ...(c.commits ?? []).flatMap(inCommits)]).filter((p) => p && !p.startsWith(TESTING));
+    const paths = [...new Set(all)].sort();
+    return `${paths.slice(0, 10).join(", ")}${paths.length > 10 ? ` and ${paths.length - 10} more` : ""}`;
+  }
+
   async function verify(n, id) {
     const checks = phaseChecks(root, n);
     const keys = checks.map((c) => c.key);
     const evidence = evidenceFile(n);
-    // The file of an earlier review is no evidence for this one.
-    fs.rmSync(path.join(root, evidence), { recursive: true, force: true, maxRetries: 3 });
-    commit([TESTING], `docs: phase ${n} is verified again`);
+    /** The file of an earlier review, or of a run on changed code, is no evidence. */
+    const dropEvidence = () => {
+      fs.rmSync(path.join(root, evidence), { recursive: true, force: true, maxRetries: 3 });
+      commit([TESTING], `docs: phase ${n} is verified again`);
+    };
+    dropEvidence();
     const r = await ask(
       {
         task: id, step: "verify", phase: "review", role: "verifier", agent: "verifier", model: config.routing.low.implementer.model, allow: [TESTING],
         prompt: [
           `Run the acceptance checks of phase ${n} and of the phases reviewed before it:`,
           part(`${id}-checks`, checks.map((c) => `${c.key}: ${c.check}`).join("\n")),
-          `Record the raw output in ${evidence} (replace what is there; no secrets). Change nothing else and run no git command that changes anything.`,
+          `Record the raw output in ${evidence} (replace what is there; no secrets). Change nothing else. Do not commit, and run no other git command that changes anything.`,
           "Nobody can be asked: a check that cannot run here is NOT RUN. The owner's answers in memory-bank/decisions.md may say how to run a check; they never turn a failure into a pass.",
           "Report one line per check, outside code fences: CHECK <key> PASS|FAIL|NOT RUN - <evidence>",
         ].join("\n"),
+        redo: (undone) => {
+          const what = changedOutside(undone);
+          if (!what) return null;
+          dropEvidence();
+          return `Your changes outside ${TESTING} (${what}) were undone, so your results do not count: run the checks again on the code as it is. Change and commit nothing, write ${evidence} again (it was removed), then report one line per check: CHECK <key> PASS|FAIL|NOT RUN - <evidence>`;
+        },
       },
       (text, { last, undone }) => {
-        const changes = undone.filter((c) => c.paths.length || c.commits?.length);
-        if (changes.length) {
-          const paths = [...new Set(changes.flatMap((c) => c.paths))];
-          const what = paths.length ? `${paths.slice(0, 10).join(", ")}${paths.length > 10 ? ` and ${paths.length - 10} more` : ""}` : "the git history";
-          if (last) return { changed: `running the checks changes ${what}; results not counted` };
-          return { retry: `Your changes outside ${TESTING} (${what}) were undone, so your results do not count: run the checks on the code as it is. Change and commit nothing, write ${evidence} again, then report one line per check: CHECK <key> PASS|FAIL|NOT RUN - <evidence>` };
-        }
+        const what = last ? changedOutside(undone) : "";
+        if (what) return { changed: `running the checks changes ${what}; results not counted` };
         const x = parseChecks(text, keys);
         return x.failed.filter((f) => f.why === "not reported").length === keys.length || !fs.existsSync(path.join(root, evidence)) ? null : x;
       },

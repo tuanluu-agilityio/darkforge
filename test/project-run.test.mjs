@@ -1490,13 +1490,53 @@ for (const twice of [false, true]) {
     assert.ok(!exists(root, "test/a.test.js") && exists(root, "out/x"));
     const [first, second] = s.of("verify");
     assert.deepEqual([first.task, second.task, second.resume], ["P1R", "P1R", "s-verify-P1R"]);
-    assert.match(second.prompt, /changes.*were undone.*run the checks on the code as it is/i);
+    assert.match(second.prompt, /changes.*were undone.*run the checks again on the code as it is/i);
     assert.equal(statusOf(root, "P1R"), twice ? "changes required" : "done");
     if (twice) assert.match(s.of("fix")[0].prompt, /- running the checks changes src\/a\.js, test\/a\.test\.js; results not counted/);
     // Ignored output alone never counts.
     if (twice) assert.equal(s.of("verify").filter((o) => o.task === "P1R2").length, 1);
   });
 }
+
+for (const [name, end] of [["timed out", { timedOut: true, reportText: "" }], ["exited with an error", { code: 1 }], ["was refused", {}]]) {
+  test(`review: a verifier that changed code and ${name}, then only repeats PASS, does not pass the phase`, async (t) => {
+    const root = projectRepo(t, ONE_TASK);
+    let n = 0;
+    const s = everyone((o, r) => {
+      if (o.step !== "verify") return undefined;
+      return ++n === 1 ? { ...meddle(r, o), ...end } : { reportText: "CHECK R1.1 PASS - exit 0" };
+    });
+    assert.equal((await real(root, s)).reason, "waiting on owner: Q-01");
+    const [first, second, ...more] = s.of("verify");
+    assert.match(first.prompt, /Do not commit/);
+    assert.match(second.prompt, /were undone.*run the checks again on the code as it is/i);
+    assert.equal(more.length, 0);
+    assert.equal(statusOf(root, "P1R"), undefined);
+    assert.ok(!git(root, "ls-tree", "-r", "--name-only", "task/P1R-review").includes(evidenceOf(1)));
+  });
+}
+
+test("review: a verifier's commit of its evidence alone is no change of the code; one that was reverted is", async (t) => {
+  for (const reverted of [false, true]) {
+    const root = projectRepo(t, ONE_TASK);
+    let n = 0;
+    const s = everyone((o, r) => {
+      if (o.step !== "verify" || ++n > 1) return undefined;
+      const report = verified(r, o);
+      commit(r, "evidence");
+      if (reverted) {
+        put(r, "src/a.js", "1\n");
+        commit(r, "code");
+        fs.rmSync(path.join(r, "src"), { recursive: true });
+        commit(r, "no code");
+      }
+      return report;
+    });
+    const { reason } = await real(root, s);
+    if (reverted) assert.match(s.of("verify")[1].prompt, /src\/a\.js.*were undone/);
+    else assert.deepEqual([reason, n, git(root, "show", `main:${evidenceOf(1)}`)], ["project done", 1, "raw output of P1R"]);
+  }
+});
 
 test("review: the evidence of an earlier review does not count for the next one", async (t) => {
   const root = projectRepo(t, ONE_TASK);
@@ -1555,7 +1595,7 @@ test("review: APPROVED with a blocking line that names no place is asked again; 
     assert.equal((await real(root, s)).reason, "project done");
     const [, second] = s.of("review").filter((o) => o.task === "P1R");
     assert.equal(second.resume, "s-review-P1R");
-    assert.match(second.prompt, /no authorization check, blocking/);
+    assert.match(second.prompt, /no authorization check, blocking[^]*without the word blocking/);
     assert.equal(statusOf(root, "P1R"), twice ? "changes required" : "done");
     if (twice) assert.match(s.of("fix")[0].prompt, /- R1 upload has no authorization check, blocking/);
   }

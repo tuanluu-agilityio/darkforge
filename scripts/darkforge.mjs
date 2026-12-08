@@ -6,6 +6,7 @@ import { gateCommand } from "./lib/gate.mjs";
 import { ledgerCommand } from "./lib/ledger.mjs";
 import { memoryCommand } from "./lib/memory.mjs";
 import { initCommand } from "./lib/init.mjs";
+import { projectCommand } from "./lib/project.mjs";
 import { taskCommand } from "./lib/task.mjs";
 import { runCommand } from "./lib/run.mjs";
 
@@ -16,6 +17,7 @@ export const commands = {
   init: initCommand,
   ledger: ledgerCommand,
   memory: memoryCommand,
+  project: projectCommand,
   run: runCommand,
   task: taskCommand,
   async doctor(_args, ctx) {

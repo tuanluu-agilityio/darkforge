@@ -22,6 +22,16 @@ Disable or uninstall superpowers first.
 - [ ] `/darkforge:status`: brief, read-only, numbers match `ledger report`.
 - [ ] A second repository without `.darkforge/`: no brief, no hook output, normal agent calls work.
 
+## Run A2: whole-project planning
+
+In the repository of run A, or a fresh one after `/darkforge:init`:
+
+- [ ] `/darkforge:plan-project`: one question at a time; answers appear in `docs/spec.md` during the interview; every requirement ends with an automated check.
+- [ ] `docs/roadmap.md` numbers its phases after the highest existing phase plan; a prototype or a `## Walkthrough` exists.
+- [ ] `darkforge memory lint` prints `memory: ok`; with a requirement removed from its phase's Scope it names the requirement (rule 7). Put it back.
+- [ ] After your yes, `task/P0-plan` and `task/P0A-approve` are merged; `.darkforge/config.json` holds the decision rights you gave.
+- [ ] `darkforge project status` prints `approval: valid (A1, ...)`; after an edit to `docs/spec.md` it prints `approval: changed (docs/spec.md)`. Undo the edit.
+
 ## Run B: with superpowers
 
 Install superpowers; write a two-task plan with its planning skill into `docs/superpowers/plans/` and leave it uncommitted.

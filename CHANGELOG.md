@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- `/darkforge:plan-project`: plan a whole project once. A detailed interview (`grill` project mode) writes `docs/spec.md` and `docs/roadmap.md`, with a prototype of every flow or, without screens, a written walkthrough. `plan-phase` uses the roadmap as its input when there is one. Running every phase from one approval comes in a later release.
+- `darkforge project approve` records the owner's approval of the spec (`.darkforge/approval.json`) and copies the decision rights into the config; `darkforge project status` says whether the approval still matches the spec.
+- `darkforge memory lint` rule 7: the spec and the roadmap agree (every requirement has an automated check and one phase, dependencies exist and have no cycle).
+- Config fields `run.projectBudgetTokens` and `run.spikes`, written by `project approve`.
+
 ### Fixed
 
 - A phase review that found blocking defects was recorded as `done`, so the phase counted as reviewed and its fix tasks were never picked. `phase-review` now records such a review as `changes required`; the fix tasks run next and the phase is reviewed again (`P<N>R2`, ...). `darkforge memory lint` refuses to record the review being finished as `done` while a task of its phase is open (rule 6), and the dashboard marks the review node "Changes required".

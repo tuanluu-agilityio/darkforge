@@ -9,7 +9,7 @@ import { decide } from "./guard.mjs";
 import { readRecords } from "./ledger.mjs";
 import { lintMemory } from "./memory.mjs";
 import { readState, writeState, PHASES } from "./state.mjs";
-import { mergeTask, startTask } from "./task.mjs";
+import { mergeTask, REUSED_IDS, startTask } from "./task.mjs";
 
 const ID_RE = /^[A-Za-z0-9]+$/;
 const RISKS = ["low", "medium", "high"];
@@ -190,7 +190,10 @@ export function finishTask(root, id, { title, noPush = false } = {}) {
   if (!branch.startsWith(`task/${id}-`) || branch.length === `task/${id}-`.length) {
     return fail(`refused: not on a task/${id}-* branch (current: ${branch || "detached HEAD"}); nothing was changed`);
   }
-  if (readState(root).task !== id) return fail(`refused: task ${id} is not the active task (.darkforge/state.json); run task begin ${id} first`);
+  if (readState(root).task !== id) {
+    const how = Object.hasOwn(REUSED_IDS, id) ? `task start ${id} ${REUSED_IDS[id]}` : `task begin ${id}`;
+    return fail(`refused: task ${id} is not the active task (.darkforge/state.json); run ${how} first`);
+  }
   const done = [];
 
   // The gate already passed on this exact commit (a re-run after a merge refusal or a merge queue):

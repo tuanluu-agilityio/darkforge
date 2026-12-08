@@ -249,6 +249,11 @@ A manager is the one session that lives for a whole phase, but it is resumed onl
 2. Whether the reset time is present in the session stream when a limit is hit, on the current Claude Code version.
 3. Whether the engine can make and remove a spike worktree on Windows without leaving locked files.
 
+Findings so far (2026-12-08):
+- Unknown 2, partly answered from the code and a captured stream (`test/fixtures/stream/approved.jsonl`): every session emits a `rate_limit_event` whose `unifiedWindows.five_hour` and `.seven_day` each carry `resetsAt` (epoch seconds), and `scripts/lib/session.mjs` already parses the event. Not yet seen: the event of a rejected session. Consequence for § 5.8: the engine keeps the last reset times it saw per window and waits for the window that is exhausted, so it does not depend on the rejected event carrying one.
+- Unknown 3, answered by a throwaway test on Windows 11 (git worktree add, files and nested directories written, `git worktree remove --force`, three rounds): works and leaves nothing. When a process still has the worktree as its working directory, the removal reports `Permission denied`, git forgets the worktree but the directory stays. Consequence for § 5.3: the engine stops the spike session's process tree first (`killPid`), then removes the worktree, then deletes a leftover directory with retries, and runs `git worktree prune`.
+- Unknown 1 is still open; it costs a real planning session and is to be run before the plan of delivery step 3.
+
 ## 8. Testing
 
 - With the fake `runSession` of `test/run.test.mjs`: project loop over a two-phase roadmap; chief `RESTRUCTURE` accepted and rejected by the lint; manager question decided and refused; plan-checker rounds; phase end `FIX` then `CONTINUE`; review limit; blocked phase with an independent phase going on; approval changed; budget projection; limit wait and resume; merge wait; crash and resume in every `current.kind`.

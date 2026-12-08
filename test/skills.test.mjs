@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dir = join(root, 'skills');
 // Per code.claude.com/docs/en/skills: `user-invocable` defaults to true; `false` hides the skill from the / menu.
-const USER = ['init', 'plan-phase', 'next-task', 'phase-review', 'status'];
+const USER = ['init', 'plan-project', 'plan-phase', 'next-task', 'phase-review', 'status'];
 const MODEL_ONLY = ['grill', 'task-package-writing', 'model-routing', 'prototype'];
 const FORBIDDEN = ['fable', 'dark clipboard', 'darkshot', 'clipboard'];
 const MAX_BYTES = 4600;
@@ -25,7 +25,7 @@ function parse(text) {
 
 const read = (n) => readFileSync(join(dir, n, 'SKILL.md'), 'utf8');
 
-test('exactly the nine skills exist', () => {
+test('exactly the ten skills exist', () => {
   const names = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
   assert.deepEqual(names, [...USER, ...MODEL_ONLY].sort());
   for (const n of names) assert.ok(existsSync(join(dir, n, 'SKILL.md')), `${n}/SKILL.md`);
@@ -174,4 +174,31 @@ test('phase-review: a review with blocking defects is recorded as changes requir
   const t = read('phase-review');
   for (const s of ['changes required', 'review again', 'rule 6', '`changes required` when step 4 added fix tasks']) assert.ok(t.includes(s), `phase-review lacks "${s}"`);
   assert.ok(!/\| <RID> \| task\/<RID>-review \| security-reviewer \| <model> \| done \| - \|/.test(t), 'the progress row template still hard-codes done');
+});
+
+test('grill: project mode covers the whole project and writes answers as it goes', () => {
+  const t = read('grill');
+  for (const s of ['## Project mode', 'docs/spec.md', 'at least one automated check', '`manual`', 'Decision rights', 'Security sketch', 'spike candidate', 'as it is given'])
+    assert.ok(t.includes(s), `grill lacks "${s}"`);
+});
+
+test('prototype: ui mode can cover the whole project', () => {
+  const t = read('prototype');
+  for (const s of ['docs/prototypes/project/', 'docs/spec.md', '## Walkthrough']) assert.ok(t.includes(s), `prototype lacks "${s}"`);
+});
+
+test('plan-project: interview, documents, prototype, spikes, approval, in that order', () => {
+  const t = read('plan-project');
+  const order = ['df task start P0 plan', 'project mode', 'templates/spec.md', 'templates/roadmap.md', 'docs/prototypes/project/', 'spike', 'df memory lint', 'AskUserQuestion', 'df task finish P0 --title "Project plan"', 'df project approve'];
+  let at = -1;
+  for (const s of order) { const i = t.indexOf(s, at + 1); assert.ok(i > at, `plan-project lacks "${s}" after the previous step`); at = i; }
+  for (const s of ['never `git add -A`', 'exactly one phase', 'Estimate', 'df run --all']) assert.ok(t.includes(s), `plan-project lacks "${s}"`);
+});
+
+test('plan-phase: a roadmap section is the input when the project has a roadmap', () => {
+  assert.ok(read('plan-phase').includes('docs/roadmap.md'));
+});
+
+test('plan-project: a re-run keeps built phases, a foreign spec is asked about, stashed and constraint files are staged', () => {
+  has('plan-project', ['built ones included', '`Auto checks` column', 'continued on', 'the constraints file if it changed', 'plus `docs/superpowers/`']);
 });

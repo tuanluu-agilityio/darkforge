@@ -122,7 +122,7 @@ test("config: run defaults", () => {
   const r = loadConfig(tmpProject({ schemaVersion: 1 }));
   assert.ok(r.ok);
   assert.deepEqual(r.config.run, {
-    autonomy: "decide-safe", budgetTokens: 0, sessionTimeoutMinutes: 45, stallWarnMinutes: 10, allowPush: false, allowWeb: false,
+    autonomy: "decide-safe", budgetTokens: 0, projectBudgetTokens: 0, spikes: "ask", sessionTimeoutMinutes: 45, stallWarnMinutes: 10, allowPush: false, allowWeb: false,
     denyRead: [], keepPlugins: ["darkforge"], sessionMaxUsd: 0, pluginDir: "", claudeCommand: "claude",
     maxRestarts: 5, restartDelaySeconds: 45, minFreeMb: 500,
   });
@@ -138,4 +138,15 @@ test("config: run.denyRead must be string array", () => {
   const r = loadConfig(tmpProject({ schemaVersion: 1, run: { denyRead: [1] } }));
   assert.equal(r.ok, false);
   assert.match(r.error, /run\.denyRead/);
+});
+
+test("run.projectBudgetTokens and run.spikes: defaults and validation", () => {
+  const load = (cfg) => loadConfig(tmpProject({ schemaVersion: 1, ...cfg }));
+  assert.equal(DEFAULT_CONFIG.run.projectBudgetTokens, 0);
+  assert.equal(DEFAULT_CONFIG.run.spikes, "ask");
+  const bad = load({ run: { spikes: "always", projectBudgetTokens: "many" } });
+  assert.equal(bad.ok, false);
+  assert.ok(/run\.spikes must be one of "ask", "auto"/.test(bad.error));
+  assert.ok(/run\.projectBudgetTokens/.test(bad.error));
+  assert.equal(load({ run: { spikes: "auto", projectBudgetTokens: 5 } }).config.run.spikes, "auto");
 });

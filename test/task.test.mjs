@@ -615,6 +615,51 @@ test("plan guard applies only to task/P<N>-plan", () => {
   }
 });
 
+test("planBranchViolations: extra paths are allowed only when passed", () => {
+  const changed = [".darkforge/approval.json", ".darkforge/config.json", "memory-bank/progress.md", ".darkforge/state.json"];
+  assert.deepEqual(planBranchViolations(changed, "docs/plans/constraints.md"), [".darkforge/approval.json", ".darkforge/config.json", ".darkforge/state.json"]);
+  assert.deepEqual(planBranchViolations(changed, "docs/plans/constraints.md", [".darkforge/approval.json", ".darkforge/config.json"]), [".darkforge/state.json"]);
+});
+
+test("approval branch P0A: product code is refused, the two .darkforge files pass", () => {
+  const merge = (diff) => {
+    const root = idProject("P0A");
+    fake({ "git branch --show-current": { stdout: "task/P0A-approve\n" }, "git diff --name-only --no-renames main...HEAD": { stdout: diff } });
+    return mergeTask(root, "P0A", { title: "Project approval" });
+  };
+  const memory = "memory-bank/activeContext.md\nmemory-bank/progress.md\n";
+  const bad = merge(memory + ".darkforge/approval.json\nsrc/a.js\n");
+  assert.equal(bad.ok, false);
+  assert.match(bad.message, /a plan branch may change only .*also changed: src\/a\.js$/);
+  const good = merge(memory + ".darkforge/approval.json\n.darkforge/config.json\n");
+  assert.equal(good.ok, true, good.message);
+});
+
+test("a phase plan branch may still not change the approval or the config", () => {
+  const root = idProject("P3");
+  fake({ "git branch --show-current": PLAN_BRANCH, "git diff --name-only --no-renames main...HEAD": { stdout: PLAN_DOCS + ".darkforge/approval.json\n" } });
+  assert.match(mergeTask(root, "P3", { title: "T" }).message, /also changed: \.darkforge\/approval\.json$/);
+});
+
+test("start P0: a local branch whose squash-merged PR had this head is replaced, an unmerged one is continued", () => {
+  const list = MERGED_LIST.replace("task/7-add-thing", "task/P0-plan");
+  const start = (merged) => {
+    const root = project({}, { task: null });
+    const f = fake({
+      "git branch --show-current": { stdout: "main\n" },
+      "git branch --list task/P0-*": { stdout: "  task/P0-plan\n" },
+      "git rev-parse refs/heads/task/P0-plan": { stdout: HEAD + "\n" },
+      "git merge-base --is-ancestor refs/heads/task/P0-plan origin/main": { code: 1 },
+      [list]: { stdout: merged },
+    });
+    const r = startTask(root, "P0", "plan");
+    assert.equal(r.ok, true, r.message);
+    return f.lines().at(-1);
+  };
+  assert.equal(start(`41 ${HEAD}\n`), "git switch -C task/P0-plan origin/main");
+  assert.equal(start("41 ffffffffffffffffffffffffffffffffffffffff\n"), "git switch task/P0-plan");
+});
+
 // ---------- CLI ----------
 
 test("CLI: task start / merge dispatch and usage errors", async () => {

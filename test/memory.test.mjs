@@ -161,3 +161,38 @@ test("CLI: memory lint", async () => {
   assert.match(r.err, /darkforge/);
   assert.equal((await run(bare, ["bogus"])).code, 1);
 });
+
+const RULE7_SPEC = (auto) => `# Spec\n\n## Requirements\n\n| ID | Requirement | Auto checks | Manual checks |\n|---|---|---|---|\n| R1 | Add | ${auto} | by eye |\n`;
+
+test("rule 7: spec and roadmap problems are reported", () => {
+  const dir = project();
+  fs.mkdirSync(path.join(dir, "docs"));
+  fs.writeFileSync(path.join(dir, "docs", "spec.md"), RULE7_SPEC("-"));
+  fs.writeFileSync(path.join(dir, "docs", "roadmap.md"), "# Roadmap\n\n## Phase 1: A\n\nScope: R1\nDepends: none\n");
+  assert.deepEqual(lintMemory(dir).problems, ["docs/spec.md: requirement R1 has no auto acceptance check; every requirement needs at least one test or command (rule 7)"]);
+  fs.writeFileSync(path.join(dir, "docs", "spec.md"), RULE7_SPEC("add_test"));
+  assert.deepEqual(lintMemory(dir).problems, []);
+});
+
+test("rule 7: nothing to check without docs/spec.md", () => {
+  const dir = project();
+  fs.mkdirSync(path.join(dir, "docs"));
+  fs.writeFileSync(path.join(dir, "docs", "roadmap.md"), "# Roadmap\n\n## Phase 1: A\n\nScope: R1\nDepends: 7\n");
+  assert.deepEqual(lintMemory(dir), { ok: true, problems: [] });
+});
+
+test("rule 7: a project's own docs/spec.md and docs/roadmap.md, not written by darkforge, are left alone", () => {
+  const write = (dir) => {
+    fs.mkdirSync(path.join(dir, "docs"));
+    fs.writeFileSync(path.join(dir, "docs", "spec.md"), "# Our spec\n\n## Requirements\n\n| ID | Text |\n|---|---|\n| FR-1 | fast |\n");
+    fs.writeFileSync(path.join(dir, "docs", "roadmap.md"), "# Roadmap\n\n- Q3: ship\n");
+    return dir;
+  };
+  assert.deepEqual(lintMemory(write(project())).problems, []);
+  // While planning the project, or once it is approved, the files are darkforge's: a damaged table is named.
+  const planning = write(project({ task: "P0", progress: "| P0 | done |\n" }));
+  assert.ok(lintMemory(planning).problems.some((p) => p.endsWith("(rule 7)")));
+  const approved = write(project());
+  fs.writeFileSync(path.join(approved, ".darkforge", "approval.json"), "{}");
+  assert.ok(lintMemory(approved).problems.some((p) => p.endsWith("(rule 7)")));
+});

@@ -4,7 +4,13 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { writeFileAtomic } from "./atomic.mjs";
+import { findProjectRoot, loadConfig } from "./config.mjs";
 import { section, tableRows } from "./dashboard.mjs";
+import { run } from "./exec.mjs";
+import { finishTask } from "./flow.mjs";
+import { DIRTY_PATHSPEC } from "./gate.mjs";
+import { setSection } from "./runmemory.mjs";
+import { startTask } from "./task.mjs";
 
 export const SPEC_PATH = "docs/spec.md";
 export const ROADMAP_PATH = "docs/roadmap.md";
@@ -247,4 +253,101 @@ export function applyRights(root, rights) {
   const config = JSON.parse(read(root, CONFIG_PATH));
   for (const [group, values] of Object.entries(rightsToConfig(rights))) config[group] = { ...config[group], ...values };
   writeFileAtomic(path.join(root, CONFIG_PATH), JSON.stringify(config, null, 2) + "\n");
+}
+
+const APPROVE_ID = "P0A";
+const APPROVE_SLUG = "approve";
+const APPROVE_BRANCH = `task/${APPROVE_ID}-${APPROVE_SLUG}`;
+const APPROVE_TITLE = "Project approval";
+const FINISH_HINT = `darkforge task finish ${APPROVE_ID} --title "${APPROVE_TITLE}"`;
+
+const fail = (message) => ({ ok: false, message });
+const output = (r) => [r.stdout, r.stderr].map((s) => (s ?? "").trim()).filter(Boolean).join("\n") || `exit ${r.code}`;
+
+/**
+ * Record the owner's approval of docs/spec.md on its own branch and merge it. Every check runs before the
+ * branch is made, so a refusal changes nothing.
+ */
+export function approveProject(root, { start = startTask, finish = finishTask, now = () => new Date() } = {}) {
+  const git = (...args) => run("git", args, { cwd: root });
+  const loaded = loadConfig(root);
+  if (!loaded.ok) return fail(loaded.error);
+  const { baseBranch: base, remote } = loaded.config.git;
+
+  const project = readProject(root);
+  if (!project) return fail(`refused: ${SPEC_PATH} and ${ROADMAP_PATH} are needed; run /darkforge:plan-project`);
+  const problems = lintProject(root);
+  if (problems.length) return fail(["refused: the project documents are not consistent:", ...problems].join("\n"));
+  if (project.spec.rightsErrors.length) return fail(["refused:", ...project.spec.rightsErrors].join("\n"));
+
+  const branch = git("branch", "--show-current").stdout.trim();
+  const status = approvalStatus(root);
+  if (status.state === "valid" && branch === APPROVE_BRANCH) {
+    return fail(`refused: approval ${status.approval.id} is not merged into ${base} yet; run ${FINISH_HINT} (or, once its pull request has merged, switch to ${base} and pull)`);
+  }
+  if (status.state === "valid") return { ok: true, message: `already approved (${status.approval.id}); nothing to do` };
+
+  const dirty = git("status", "--porcelain", "--", ...DIRTY_PATHSPEC);
+  if (branch !== base || dirty.code !== 0 || dirty.stdout.trim()) {
+    const detail = dirty.code !== 0 ? output(dirty) : dirty.stdout.trimEnd();
+    return fail(`refused: approve runs on a clean ${base} branch (current: ${branch || "detached HEAD"})${detail ? `:\n${detail}` : ""}`);
+  }
+  if (git("check-ignore", "-q", APPROVAL_PATH).code === 0) {
+    return fail(`refused: git ignores ${APPROVAL_PATH}, so the approval could not be committed; ignore only the local files of .darkforge/ in .gitignore`);
+  }
+  // The approval branch starts from the remote base: it must hold the documents that were just checked.
+  if (remote) {
+    const fetched = git("fetch", "--quiet", "--", remote);
+    if (fetched.code !== 0) return fail(`refused: git fetch failed:\n${output(fetched)}`);
+    if (git("rev-parse", "HEAD").stdout.trim() !== git("rev-parse", `refs/remotes/${remote}/${base}`).stdout.trim()) {
+      return fail(`refused: ${base} and ${remote}/${base} differ; pull or push ${base}, then re-run`);
+    }
+  }
+
+  const started = start(root, APPROVE_ID, APPROVE_SLUG);
+  if (!started.ok) return started;
+  const at = now();
+  const approval = writeApproval(root, at);
+  applyRights(root, project.spec.rights);
+  recordApproval(root, approval.id, at, project);
+  const files = [APPROVAL_PATH, CONFIG_PATH];
+  for (const args of [["add", "--", ...files], ["commit", "-q", "-m", `docs: project approval ${approval.id}`, "--", ...files]]) {
+    const r = git(...args);
+    if (r.code !== 0) return fail(`git ${args[0]} failed on ${APPROVE_BRANCH}; commit ${files.join(" and ")}, then run ${FINISH_HINT}:\n${output(r)}`);
+  }
+  const finished = finish(root, APPROVE_ID, { title: APPROVE_TITLE });
+  if (!finished.ok) return fail(`${finished.message}\nthe approval is on ${APPROVE_BRANCH}; fix what stopped it, then run ${FINISH_HINT}`);
+  return { ok: true, message: `project approved (${approval.id})\n${finished.message}` };
+}
+
+/** The memory-bank rows of an approval; task finish commits them. A re-approval adds a row of its own. */
+function recordApproval(root, id, at, { spec, roadmap }) {
+  const progress = path.join(root, "memory-bank", "progress.md");
+  const rows = (read(root, "memory-bank/progress.md") ?? "").trimEnd();
+  fs.writeFileSync(progress, `${rows}\n| ${APPROVE_ID} | ${APPROVE_BRANCH} | darkforge | - | done | - |\n`);
+  const where = `Project approved (${id}) on ${at.toISOString().slice(0, 10)}. ${roadmap.length} phases, ${spec.requirements.length} requirements.`;
+  fs.writeFileSync(path.join(root, "memory-bank", "activeContext.md"), setSection(read(root, "memory-bank/activeContext.md") ?? "", "## Where we are", [where]));
+}
+
+/** CLI handler: darkforge project approve | status. */
+export async function projectCommand(args, ctx) {
+  const [sub, ...rest] = args;
+  if (!["approve", "status"].includes(sub) || rest.length) {
+    ctx.stderr("usage: darkforge project approve | status\n");
+    return 1;
+  }
+  const root = findProjectRoot(ctx.cwd);
+  if (!root) {
+    ctx.stderr("error: no .darkforge/config.json found; run /darkforge:init\n");
+    return 1;
+  }
+  if (sub === "approve") {
+    const r = approveProject(root);
+    (r.ok ? ctx.stdout : ctx.stderr)(r.message + "\n");
+    return r.ok ? 0 : 1;
+  }
+  const { state, approval, changed } = approvalStatus(root);
+  const detail = { none: "", valid: ` (${approval?.id}, ${approval?.approvedAt})`, changed: ` (${changed.join(", ")})` }[state];
+  ctx.stdout(`approval: ${state}${detail}\n`);
+  return state === "valid" ? 0 : 1;
 }

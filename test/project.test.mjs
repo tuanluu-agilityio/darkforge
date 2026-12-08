@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { applyRights, approvalStatus, lintProjectText, parseRoadmap, parseSpec, specHash, writeApproval } from "../scripts/lib/project.mjs";
+import { execFileSync } from "node:child_process";
+import { applyRights, approvalStatus, approveProject, lintProjectText, parseRoadmap, parseSpec, specHash, writeApproval } from "../scripts/lib/project.mjs";
 
 const SPEC = `# Spec: Demo
 
@@ -212,4 +213,155 @@ test("applyRights writes only the four permissions", (t) => {
   assert.deepEqual(c.git, { autoMerge: false });
   assert.equal(c.project.name, "demo");
   assert.deepEqual(Object.keys(c), ["schemaVersion", "project", "run", "git"]);
+});
+
+const git = (root, ...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+const ACTIVE = "# Active context\n\n## Where we are\n\nOld text.\n\n## Next\n\nplan\n\n## Waiting on owner\n\nNone.\n";
+const PROGRESS = "# Progress\n\n| Task | Branch | Agent | Model | Status | Tokens |\n|---|---|---|---|---|---|\n";
+
+/** tmpProject as a committed git repository on main, with a memory bank and a passing gate. */
+function gitProject(t, spec = GOOD_SPEC, roadmap = GOOD_ROADMAP, gitConfig = {}) {
+  const root = tmpProject(t, spec, roadmap, {
+    gate: { command: { windows: "echo ALL CHECKS PASSED", unix: "echo ALL CHECKS PASSED" } },
+    git: { remote: null, baseBranch: "main", ...gitConfig },
+  });
+  fs.mkdirSync(path.join(root, "memory-bank"));
+  fs.writeFileSync(path.join(root, "memory-bank", "activeContext.md"), ACTIVE);
+  fs.writeFileSync(path.join(root, "memory-bank", "progress.md"), PROGRESS);
+  fs.writeFileSync(path.join(root, ".gitignore"), ".darkforge/state.json\n.darkforge/gate.json\n.darkforge/*.tmp\n");
+  git(root, "init", "-q", "--template=", "-b", "main");
+  for (const [k, v] of [["user.name", "t"], ["user.email", "t@example.com"], ["commit.gpgsign", "false"], ["core.autocrlf", "false"]]) git(root, "config", k, v);
+  commitAll(root, "init");
+  return root;
+}
+const commitAll = (root, message) => {
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", message);
+};
+
+/** Fake start/finish that record their calls. */
+function fakes() {
+  const calls = [];
+  return {
+    calls,
+    deps: {
+      start: (_root, id, slug) => (calls.push(`start ${id} ${slug}`), { ok: true, message: "started" }),
+      finish: (_root, id, { title }) => (calls.push(`finish ${id} ${title}`), { ok: true, message: "merged" }),
+      now: () => new Date("2026-12-08T10:00:00Z"),
+    },
+  };
+}
+
+/** approveProject must refuse with `message`, call nothing and leave the repository as it was. */
+function refuses(root, message) {
+  const { calls, deps } = fakes();
+  const before = [git(root, "status", "--porcelain"), git(root, "rev-parse", "HEAD"), git(root, "branch", "--list")];
+  const approval = path.join(root, ".darkforge", "approval.json");
+  const had = fs.existsSync(approval);
+  const r = approveProject(root, deps);
+  assert.equal(r.ok, false);
+  assert.match(r.message, message);
+  assert.deepEqual(calls, []);
+  assert.equal(fs.existsSync(approval), had);
+  assert.deepEqual([git(root, "status", "--porcelain"), git(root, "rev-parse", "HEAD"), git(root, "branch", "--list")], before);
+}
+
+test("approveProject refuses without both documents", (t) => {
+  const root = gitProject(t);
+  fs.rmSync(path.join(root, "docs", "roadmap.md"));
+  refuses(root, /^refused: docs\/spec\.md and docs\/roadmap\.md are needed; run \/darkforge:plan-project$/);
+});
+
+test("approveProject refuses inconsistent documents and names the problems", (t) => {
+  refuses(gitProject(t, GOOD_SPEC, ROADMAP), /^refused: the project documents are not consistent:\n.*phase 3 depends on "spike S1"/);
+});
+
+test("approveProject refuses unreadable decision rights and names the line", (t) => {
+  refuses(gitProject(t, GOOD_SPEC.replace("2,500,000", "12k")), /^refused:\nDecision rights: "Project token budget" is missing or not readable/);
+});
+
+test("approveProject refuses a dirty tree and a branch other than the base", (t) => {
+  const root = gitProject(t);
+  fs.writeFileSync(path.join(root, "stray.txt"), "x");
+  refuses(root, /^refused: approve runs on a clean main branch \(current: main\)/);
+  fs.rmSync(path.join(root, "stray.txt"));
+  git(root, "switch", "-q", "-c", "other");
+  refuses(root, /^refused: approve runs on a clean main branch \(current: other\)/);
+});
+
+test("approveProject refuses when git ignores the approval file", (t) => {
+  const root = gitProject(t);
+  fs.appendFileSync(path.join(root, ".gitignore"), ".darkforge/\n");
+  commitAll(root, "ignore");
+  refuses(root, /^refused: git ignores \.darkforge\/approval\.json/);
+});
+
+test("approveProject refuses when the local base differs from the remote base the branch starts from", (t) => {
+  const root = gitProject(t, GOOD_SPEC, GOOD_ROADMAP, { remote: "origin" });
+  const bare = fs.mkdtempSync(path.join(os.tmpdir(), "df remote "));
+  t.after(() => fs.rmSync(bare, { recursive: true, force: true, maxRetries: 5 }));
+  git(bare, "init", "-q", "--bare");
+  git(root, "remote", "add", "origin", bare);
+  git(root, "push", "-q", "origin", "main");
+  fs.appendFileSync(path.join(root, "docs", "spec.md"), "\nedited\n");
+  commitAll(root, "unpushed spec");
+  refuses(root, /^refused: main and origin\/main differ/);
+  git(root, "push", "-q", "origin", "main");
+  assert.equal(approveProject(root, fakes().deps).ok, true);
+});
+
+test("approveProject writes approval, permissions and memory rows between start and finish", (t) => {
+  const root = gitProject(t);
+  const { calls, deps } = fakes();
+  const r = approveProject(root, deps);
+  assert.equal(r.ok, true, r.message);
+  assert.deepEqual(calls, ["start P0A approve", "finish P0A Project approval"]);
+  assert.equal(approvalStatus(root).state, "valid");
+  const c = JSON.parse(fs.readFileSync(path.join(root, ".darkforge", "config.json"), "utf8"));
+  assert.deepEqual([c.run.allowPush, c.run.projectBudgetTokens, c.run.spikes, c.git.autoMerge, c.git.remote], [true, 2500000, "auto", false, null]);
+  assert.ok(fs.readFileSync(path.join(root, "memory-bank", "progress.md"), "utf8").endsWith("| P0A | task/P0A-approve | darkforge | - | done | - |\n"));
+  const active = fs.readFileSync(path.join(root, "memory-bank", "activeContext.md"), "utf8");
+  assert.ok(active.includes("Project approved (A1) on 2026-12-08. 2 phases, 4 requirements."));
+  assert.ok(!active.includes("Old text."));
+  assert.equal(git(root, "log", "-1", "--format=%s"), "docs: project approval A1");
+  assert.deepEqual(git(root, "show", "--name-only", "--format=", "HEAD").split("\n"), [".darkforge/approval.json", ".darkforge/config.json"]);
+});
+
+test("approveProject returns a failing start or finish as its own failure", (t) => {
+  const root = gitProject(t);
+  const { deps } = fakes();
+  assert.deepEqual(approveProject(root, { ...deps, start: () => ({ ok: false, message: "task P0A already exists" }) }), { ok: false, message: "task P0A already exists" });
+  assert.equal(approvalStatus(root).state, "none");
+  const r = approveProject(root, { ...deps, finish: () => ({ ok: false, message: "gate failed" }) });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /^gate failed\n.*darkforge task finish P0A --title "Project approval"/);
+});
+
+test("approveProject end to end: approval on the base branch, then a no-op, then A2 after a spec change", (t) => {
+  const root = gitProject(t);
+  const r = approveProject(root);
+  assert.equal(r.ok, true, r.message);
+  assert.equal(git(root, "branch", "--show-current"), "main");
+  assert.ok(git(root, "ls-tree", "-r", "--name-only", "main").includes(".darkforge/approval.json"));
+  assert.equal(approvalStatus(root).state, "valid");
+
+  const { calls, deps } = fakes();
+  const again = approveProject(root, deps);
+  assert.equal(again.ok, true);
+  assert.match(again.message, /^already approved \(A1\); nothing to do$/);
+  assert.deepEqual(calls, []);
+
+  fs.appendFileSync(path.join(root, "docs", "spec.md"), "\nmore\n");
+  commitAll(root, "spec change");
+  const second = approveProject(root);
+  assert.equal(second.ok, true, second.message);
+  assert.deepEqual([approvalStatus(root).state, approvalStatus(root).approval.id], ["valid", "A2"]);
+});
+
+test("approveProject on an unmerged approval branch says how to finish it, not that it is approved", (t) => {
+  const root = gitProject(t);
+  git(root, "switch", "-q", "-c", "task/P0A-approve");
+  writeApproval(root);
+  commitAll(root, "docs: project approval A1");
+  refuses(root, /^refused: approval A1 is not merged into main yet; run darkforge task finish P0A --title "Project approval"/);
 });

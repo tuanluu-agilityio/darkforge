@@ -65,3 +65,19 @@ test("CLI sets process.exitCode instead of calling process.exit, so piped output
   assert.equal(r.status, 2);
   assert.match(r.stderr, /usage/);
 });
+
+test("project: usage without a sub-command; status without an approval", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "df cli "));
+  fs.mkdirSync(path.join(root, ".darkforge"));
+  fs.writeFileSync(path.join(root, ".darkforge", "config.json"), JSON.stringify({ schemaVersion: 1 }));
+  const usage = capture();
+  assert.equal(await main(["project"], { ...usage.ctx, cwd: root }), 1);
+  assert.equal(usage.out.stderr, "usage: darkforge project approve | status\n");
+  const status = capture();
+  assert.equal(await main(["project", "status"], { ...status.ctx, cwd: root }), 1);
+  assert.equal(status.out.stdout, "approval: none\n");
+  fs.rmSync(root, { recursive: true, force: true });
+});

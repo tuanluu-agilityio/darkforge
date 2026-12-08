@@ -16,7 +16,7 @@ const cell = (s) => String(s ?? "").replace(/\r?\n/g, " ").replace(/\|/g, "/").t
 const day = (now) => now.toISOString().slice(0, 10);
 
 /** Replace the body of `## heading` (up to the next `#`/`##` heading); comment lines in it are kept. */
-function setSection(text, heading, body) {
+export function setSection(text, heading, body) {
   const ls = text.split(/\r?\n/);
   const start = ls.findIndex((l) => l.trim() === heading);
   if (start < 0) return `${text.replace(/\n*$/, "")}\n\n${heading}\n\n${body.join("\n")}\n`;

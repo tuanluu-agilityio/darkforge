@@ -60,17 +60,20 @@ function config(root, { noPush = false } = {}) {
 
 const PLAN_ID_RE = /^P\d+$/i;
 const PLAN_DIRS = ["docs/", "memory-bank/"];
+/** The project approval branch (darkforge project approve): Node, never a model session, writes these two files there. */
+const APPROVE_BRANCH_RE = /^task\/P0A-approve$/i;
+const APPROVE_FILES = [".darkforge/approval.json", ".darkforge/config.json"];
 
 /** git's spelling of a configured path: forward slashes, no leading "./". */
 const gitPath = (p) => String(p).replace(/\\/g, "/").replace(/^(\.\/)+/, "");
 
 /**
  * Changed paths a plan branch may not touch: anything outside docs/, memory-bank/ and the
- * constraints file. Keeps prototype and spike code from reaching the base through a plan.
+ * constraints file (and the paths in `extra`). Keeps prototype and spike code from reaching the base through a plan.
  */
-export function planBranchViolations(changed, constraintsPath) {
+export function planBranchViolations(changed, constraintsPath, extra = []) {
   const constraints = gitPath(constraintsPath);
-  return changed.filter((p) => p !== "" && p !== constraints && !PLAN_DIRS.some((d) => p.startsWith(d)));
+  return changed.filter((p) => p !== "" && p !== constraints && !extra.includes(p) && !PLAN_DIRS.some((d) => p.startsWith(d)));
 }
 
 function validId(id) {
@@ -195,11 +198,13 @@ function checkPreconditions(root, git, id) {
   if (missing.length) {
     throw new Stop(`refused: memory bank not updated on this branch (vs ${base}); missing: ${missing.join(", ")}`);
   }
-  if (PLAN_ID_RE.test(id) && branch === `task/${id}-plan`) {
+  const approving = APPROVE_BRANCH_RE.test(branch);
+  if (approving || (PLAN_ID_RE.test(id) && branch === `task/${id}-plan`)) {
     const constraintsPath = gitPath(loadConfig(root).config.constraintsPath);
-    const extra = planBranchViolations(changed, constraintsPath);
+    const allowed = approving ? APPROVE_FILES : [];
+    const extra = planBranchViolations(changed, constraintsPath, allowed);
     if (extra.length) {
-      throw new Stop(`refused: a plan branch may change only docs/, memory-bank/ and ${constraintsPath}; also changed: ${extra.join(", ")}`);
+      throw new Stop(`refused: a plan branch may change only docs/, memory-bank/ and ${[constraintsPath, ...allowed].join(", ")}; also changed: ${extra.join(", ")}`);
     }
   }
   const lint = lintMemory(root);

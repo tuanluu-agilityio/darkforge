@@ -345,6 +345,23 @@ test("supervisor: an engine that dies without a word is marked crashed, then res
   assert.equal(waiting.current.step, "review", "the open step is kept for the restart");
 });
 
+test("supervisor: a dead engine's claude session is stopped before the restart, and the end of its session with limits is noted", async (t) => {
+  const root = project(t);
+  let waiting = null;
+  const killed = [];
+  const deaths = silentDeaths(root, 1);
+  const attempt = async () => {
+    const r = await deaths();
+    if (r.code === 1) writeRun(root, { current: { task: "001", step: "review", sessionPid: 5555 }, limited: { step: "review" } });
+    return r;
+  };
+  const d = sup(attempt, { onSleep: () => (waiting = readRun(root)), alive: (p) => p === 5555, kill: (p) => killed.push(p) });
+  assert.equal(await superviseRun(root, d), 0);
+  assert.deepEqual(killed, [5555]);
+  assert.equal(waiting.current.sessionPid, null);
+  assert.equal(waiting.limited.until, "2026-12-05T01:00:00.000Z");
+});
+
 test("supervisor: an engine that dies while it waits for the usage limit is restarted", async (t) => {
   const root = project(t);
   const attempt = silentDeaths(root, 1, 0, () => {}, "waiting");

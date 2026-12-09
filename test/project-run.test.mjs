@@ -1197,7 +1197,7 @@ for (const commits of [false, true]) {
 
 test("plan: live D2: the chief's question at a phase start reaches the owner with the options below its first line", async (t) => {
   const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
-  const report = fs.readFileSync(path.join(import.meta.dirname, "fixtures", "live", "chief-needs-owner.md"), "utf8");
+  const report = fs.readFileSync(new URL("./fixtures/live/chief-needs-owner.md", import.meta.url), "utf8");
   const s = planners((o) => (o.step === "chief" ? { reportText: report } : undefined));
   assert.equal((await plan(root, s)).reason, "waiting on owner: Q-01");
   assert.match(s.of("chief")[0].systemText, /NEEDS OWNER: <the question>\n<NEEDS OWNER only: its options and your reason, on the lines directly below, before any heading>/);

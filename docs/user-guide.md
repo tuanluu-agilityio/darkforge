@@ -147,7 +147,7 @@ Node, not a model, picks the next step, handles branches, the gate, merges and t
 Checks only a person can make (`manual`) never hold a phase up. The run summary has a section per reviewed phase: the verdict, the evidence file, the manual checks of its requirements ("for you to check"), the automatic decisions waiting for you, and the tokens against the Estimate.
 
 **What it decides alone.** With `run.autonomy` `"decide-safe"`:
-- A task's question goes to the decider, as in a phase run. The decider follows the run policy; it is not given the spec's `Never decide alone` list.
+- A task's question goes to the decider, as in a phase run, with one more rule: it never decides anything on the `Never decide alone` list of `docs/spec.md`. Such a question goes to you as a `Q-NN`. This holds in every run mode, in any project that has a `docs/spec.md`.
 - A phase's question (from the manager, or plans that stay unapproved after the fix rounds) goes to the chief, under the same rule plus one more: it never decides anything on the `Never decide alone` list of `docs/spec.md`. It makes at most 3 such decisions per phase; the fourth question goes to you, and the count starts again after it.
 - Every automatic decision is recorded as `D-NNN (auto, pending owner)` for you to approve or reject later. A rejected decision of a phase that is still being planned goes back to its manager.
 

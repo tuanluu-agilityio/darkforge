@@ -16,6 +16,7 @@
 ### Changed
 
 - `darkforge run`, in every mode, now runs the security review a task reviewer asks for with `ESCALATE: security`: once the general review approves, a read-only `security-reviewer` session reviews the branch and its blocking defects go through fix rounds it checks again. Once per task; should-fix lines go to `memory-bank/backlog.md`. A second escalation after code changed following the pass is written to the backlog instead. Before, the run only wrote `security review suggested by the reviewer` to the backlog.
+- In a project with `docs/spec.md`, the decider of a task's question (every run mode) never decides anything on the spec's `Never decide alone` list: such a question goes to the owner as a `Q-NN`.
 - `grill` and `prototype` put the ids a question blocks in the Blocks cell of its row under `## Waiting on owner`; `next-task` notes that `task begin` reads only that cell.
 
 ### Fixed

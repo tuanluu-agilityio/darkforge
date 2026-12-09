@@ -57,7 +57,7 @@ const APPROVED = "APPROVED\nALL CHECKS PASSED";
 function sessions(script = () => ({})) {
   const calls = [];
   const fn = async (root, opts) => {
-    calls.push({ step: opts.step, task: opts.task, model: opts.model, resume: opts.resume ?? null, readOnly: !!opts.readOnly, allow: opts.allow ?? null, prompt: opts.prompt, agent: opts.agent ?? null, role: opts.role });
+    calls.push({ step: opts.step, task: opts.task, model: opts.model, resume: opts.resume ?? null, readOnly: !!opts.readOnly, allow: opts.allow ?? null, prompt: opts.prompt, agent: opts.agent ?? null, role: opts.role, systemText: opts.systemText });
     const base = { code: 0, timedOut: false, sessionId: `s-${opts.step}-${opts.task}-${calls.length}`, usage: null, limitHit: false, authError: false, quota: null };
     const scripted = script(opts, calls.length, root) ?? {};
     const reportText = scripted.reportText ?? (opts.step === "review" ? APPROVED : DONE);
@@ -310,6 +310,30 @@ test("question decided continues the task", async (t) => {
   assert.match(s.calls[2].prompt, /^Owner policy decision D-001: A 'required'\. Continue\./);
   assert.match(mbText(root, "decisions.md"), /\| D-001 \| .* \| \(auto, pending owner\) A 'required'\./);
   assert.deepEqual(readRun(root).autoDecisions.map((d) => [d.id, d.task, d.state]), [["D-001", "001", "pending"]]);
+});
+
+test("a task's decider gets the spec's never-decide rule; without a spec it does not", async (t) => {
+  for (const spec of [true, false]) {
+    const root = project(t);
+    if (spec) {
+      fs.writeFileSync(path.join(root, "docs", "spec.md"), "# Spec\n\n## Decision rights\n\n- Never decide alone: file formats the user sees\n");
+      spawnSync("git", ["add", "docs/spec.md"], { cwd: root });
+      spawnSync("git", ["commit", "-q", "-m", "spec"], { cwd: root });
+    }
+    const s = sessions((o) => {
+      if (o.step === "implement") return { reportText: "QUESTION: export as csv or json?" };
+      if (o.step === "decide") return { reportText: "NEEDS OWNER: the export format is on the never-decide list" };
+      return {};
+    });
+    const r = await runEngine(root, {}, deps(s));
+    assert.equal(r.reason, "nothing runnable");
+    const decide = s.calls.find((c) => c.step === "decide");
+    const rule = /Never decide anything on the list `Never decide alone` in docs\/spec\.md\./;
+    if (spec) assert.match(decide.systemText, rule);
+    else assert.doesNotMatch(decide.systemText, rule);
+    assert.match(decide.systemText, /^You make one decision for an unattended darkforge run/);
+    assert.deepEqual(readRun(root).skipped.map((x) => [x.task, x.q]), [["001", "Q-01"]]);
+  }
 });
 
 test("question needs owner skips task and dependents", async (t) => {

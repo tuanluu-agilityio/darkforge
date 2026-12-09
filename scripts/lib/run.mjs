@@ -17,10 +17,10 @@ import { oneLine, openLimits, sessionLimits } from "./sessionlimits.mjs";
 import { readRecords } from "./ledger.mjs";
 import { limitWaits, refused } from "./limitwait.mjs";
 import { nextTask, progressRows, prOpen, unknownDepsText } from "./next.mjs";
-import { approvalStatus } from "./project.mjs";
+import { SPEC_PATH, approvalStatus } from "./project.mjs";
 import { phaseSections } from "./phasereview.mjs";
 import { projectStep } from "./projectnext.mjs";
-import { projectSteps } from "./projectrun.mjs";
+import { NEVER, projectSteps } from "./projectrun.mjs";
 import { approvedBlocking, parseBuilderReport, parseDecision, parseReviewReport, UNCLEAR } from "./report.mjs";
 import {
   addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, ensureQuestions, openQuestions, recordTaskDone, restoreAnswer, setDecisionVerdict, setNext, withoutQuestionIds,
@@ -816,7 +816,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
             step: "decide",
             phase: "orchestrator",
             role: "decider",
-            systemText: DECIDER,
+            // A project with a spec: what its owner keeps for themselves is never decided here.
+            systemText: fs.existsSync(path.join(root, SPEC_PATH)) ? `${DECIDER}
+${NEVER}` : DECIDER,
             model: rev.model,
             readOnly: true,
             prompt: `Task ${id}, package ${pkg.rel}, branch ${branch}. The implementer asks: ${b2.detail}\nAnswer with DECIDED: ... (with Reason:, Alternatives:, Assumptions:) or NEEDS OWNER: ...`,

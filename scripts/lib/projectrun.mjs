@@ -20,7 +20,8 @@ export { phaseChecks, phaseTokens } from "./phasereview.mjs";
 
 /** Decisions the chief makes for one phase before the next question goes to the owner; an owner question starts the count again. */
 const MAX_DECISIONS = 3;
-const NEVER = "Never decide anything on the list `Never decide alone` in docs/spec.md.";
+/** The rule of every automatic decision in a project with a spec: the owner's list stays the owner's. */
+export const NEVER = "Never decide anything on the list `Never decide alone` in docs/spec.md.";
 const ANSWER = "the owner answers this question";
 /** Characters of a phase question that the owner gets to see: it holds the options and the chief's reason. */
 const QUESTION_MAX = 1000;

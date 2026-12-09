@@ -135,6 +135,8 @@ export function reviewSteps(shared) {
     const base = landingCommit(n);
     if (!base) return setAside(n, `the commit that landed the plan of phase ${n} is not in the git history`, `the history has the commit that added the P${n} row to memory-bank/progress.md`);
     const plan = planOf(n);
+    // The located blocking lines of a report that was asked about again.
+    let asked = [];
     const r = await ask(
       {
         task: id, step: "review", phase: "review", role: "security-reviewer", agent: "security-reviewer", model: managerModel, readOnly: true,
@@ -148,9 +150,14 @@ export function reviewSteps(shared) {
         if (UNCLEAR.includes(x.blocking[0])) return null;
         if (!x.approved && !x.conflict) return { ...x, text };
         const { sure, loose } = approvedBlocking(text, config.gate.successMarker);
-        if (!loose.length || last) return { ...x, blocking: [...sure, ...loose], text };
+        if (!loose.length || last) {
+          // A clean APPROVED to the retry withdraws every line it listed; any other answer leaves the located ones counted.
+          const blocking = [...sure, ...loose];
+          return { ...x, blocking: blocking.length ? [...new Set([...asked, ...blocking])] : [], text };
+        }
+        asked = sure;
         return {
-          retry: `Your report starts with APPROVED but uses the word blocking:\n${part(`${id}-blocking`, loose.join("\n"))}\nIf nothing is blocking, report APPROVED without the word blocking; otherwise report CHANGES REQUIRED, each defect with file:line. Keep the rest of the report; do not review again.`,
+          retry: `Your report starts with APPROVED but uses the word blocking:\n${part(`${id}-blocking`, [...sure, ...loose].join("\n"))}\nIf none of these lines is blocking, report APPROVED without the word blocking; otherwise report CHANGES REQUIRED, each defect with file:line. Keep the rest of the report; do not review again.`,
         };
       },
       FORMATS.review,

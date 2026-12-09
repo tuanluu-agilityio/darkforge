@@ -285,6 +285,10 @@ export function projectSteps(ctx) {
     if (records.length && git1(["cherry-pick", ...records]).code !== 0) {
       git1(["cherry-pick", "--abort"]);
       drop = false;
+      // Verdicts and answers recorded there would never reach the base: the owner moves them.
+      const what = `${branch} was kept: its "${OWNER_RECORDS}" commits could not be cherry-picked onto ${config.git.baseBranch}; cherry-pick or merge them into ${config.git.baseBranch} by hand, then delete ${branch}`;
+      save({ keptBranches: [...(getRun().keptBranches ?? []), what] });
+      ctx.note("darkforge run", what);
     }
     if (drop) git1(["branch", "-D", branch]);
     return { kept };
@@ -348,8 +352,11 @@ export function projectSteps(ctx) {
       },
       (text) => {
         const r = parseChief(text, allowed);
-        const named = r.kind === "GO" ? r.detail.match(/^phase\s+(\d+)/i) : null;
-        return r.kind === "unknown" || (named && Number(named[1]) !== n) ? null : r;
+        if (r.kind === "unknown") return null;
+        if (r.kind !== "GO") return r;
+        // Only `GO phase <n>` is a GO: `GO/NO-GO: NO-GO`, a bare GO or a NO-GO anywhere on the line is asked again.
+        const named = r.detail.match(/^phase\s+(\d+)/i);
+        return named && Number(named[1]) === n && !/\bNO[\s_-]*GO\b/i.test(r.detail) ? r : null;
       },
       format,
     );

@@ -51,7 +51,8 @@ export function sessionLimits({ root, git1, currentBranch, getRun, save, warn, F
   };
   const copy = (from, to) => {
     fs.mkdirSync(path.dirname(to), { recursive: true });
-    fs.cpSync(from, to, { recursive: true });
+    // verbatimSymlinks: a relative link stays relative, in the copy and when it is put back.
+    fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true });
   };
   /** Copy a path of the working tree to `keptIn`; false when it is there and cannot be copied. */
   const keepCopy = (p, keptIn) => {

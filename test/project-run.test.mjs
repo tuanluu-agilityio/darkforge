@@ -643,6 +643,33 @@ test("allow: files that were dirty before are back after the session committed t
   dirtyIsBack(root, "better draft\n");
 });
 
+test("allow: an uncommitted relative symlink comes back relative, and its copy is relative too", async (t) => {
+  const probe = fs.mkdtempSync(path.join(os.tmpdir(), "df link "));
+  try {
+    fs.symlinkSync("target.txt", path.join(probe, "link"));
+  } catch {
+    t.skip("this platform does not let the test create a symlink");
+    return;
+  } finally {
+    fs.rmSync(probe, { recursive: true, force: true });
+  }
+  const { root, cleaned } = await limited(
+    t,
+    (r) => {
+      fs.rmSync(path.join(r, "link"));
+      put(r, "link", "a file now\n");
+      fs.symlinkSync("target.txt", path.join(r, "other"));
+    },
+    (r) => {
+      put(r, "target.txt", "t\n");
+      fs.symlinkSync("target.txt", path.join(r, "link"));
+    },
+  );
+  assert.equal(fs.readlinkSync(path.join(root, "link")), "target.txt");
+  assert.throws(() => fs.lstatSync(path.join(root, "other")), { code: "ENOENT" });
+  assert.equal(fs.readlinkSync(path.join(root, cleaned.keptIn, "other")), "target.txt");
+});
+
 test("allow: files that were dirty before are back after a stash", async (t) => {
   const { root } = await limited(t, (r) => void git(r, "stash", "-u", "-q") , (r) => put(r, "owner.txt", "mine\n"));
   assert.equal(read(root, "owner.txt"), "mine\n");
@@ -1193,7 +1220,7 @@ test("plan: only the owner's own row is called an owner answer; the owner sees t
   assert.match(prompt, /Decision D-050/);
 });
 
-for (const [name, bad] of [["unreadable", { reportText: "well" }], ["GO for another phase", { reportText: "GO phase 7" }], ["timed out", { timedOut: true, reportText: "" }], ["failed without a session", { code: 1, reportText: "", sessionId: null }]]) {
+for (const [name, bad] of [["unreadable", { reportText: "well" }], ["GO for another phase", { reportText: "GO phase 7" }], ["NO-GO after GO/", { reportText: "GO/NO-GO: NO-GO" }], ["GO without a phase", { reportText: "GO" }], ["GO phase 1 with NO-GO", { reportText: "GO phase 1 - NO-GO" }], ["timed out", { timedOut: true, reportText: "" }], ["failed without a session", { code: 1, reportText: "", sessionId: null }]]) {
   test(`plan: a chief report twice ${name} gives a question`, async (t) => {
     const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
     const s = planners((o) => (o.step === "chief" ? bad : undefined));
@@ -1231,6 +1258,29 @@ test("plan: an owner's answer that arrives while the roadmap branch is open reac
   assert.match(git(root, "show", "main:memory-bank/decisions.md"), /Answer to Q-09: blue/);
   assert.equal(read(root, "docs/roadmap.md"), roadmapText({ 1: "none" }));
   assert.deepEqual(branches(root), ["main"]);
+});
+
+test("plan: owner records that cannot be moved to the base keep the roadmap branch, with a note and a summary line", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  let first = true;
+  const s = planners((o, r) => {
+    if (o.step !== "chief" || !first) return undefined;
+    first = false;
+    writeRequest(r, "answer", { q: "Q-09", text: "blue" });
+    // The base gains a row at the same place meanwhile, from another worktree: the records do not apply there.
+    const wt = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "df wt ")), "w");
+    git(r, "worktree", "add", "-q", wt, "main");
+    fs.appendFileSync(path.join(wt, "memory-bank", "decisions.md"), "| D-090 | 2026-12-01 | other | owner |\n");
+    git(wt, "commit", "-q", "-am", "other row");
+    git(r, "worktree", "remove", "--force", wt);
+    fs.rmSync(path.dirname(wt), { recursive: true, force: true });
+    return { reportText: "well" };
+  });
+  const notes = [];
+  const r = await plan(root, s, { notify: (...a) => notes.push(a.join(": ")) });
+  assert.ok(branches(root).includes("task/RM01-roadmap"), branches(root).join(", "));
+  assert.ok(notes.some((x) => x.includes("task/RM01-roadmap")), notes.join("\n"));
+  assert.match(fs.readFileSync(r.summaryFile, "utf8"), /task\/RM01-roadmap[^\n]*cherry-pick/);
 });
 
 test("plan: an interrupted chief, manager or checker is started again; finished sessions are not", async (t) => {
@@ -1604,6 +1654,21 @@ test("review: APPROVED with a blocking line that names no place is asked again; 
   }
 });
 
+test("review: the retry about loose blocking lines names the located ones too; they count unless withdrawn", async (t) => {
+  const mixed = "APPROVED\n- src/up.js:12 upload has no authorization check, blocking\n- R1 retries are blocking somehow\nALL CHECKS PASSED";
+  for (const answer of ["APPROVED\nALL CHECKS PASSED", "APPROVED\n- R1 retries are blocking somehow\nALL CHECKS PASSED"]) {
+    const root = projectRepo(t, ONE_TASK);
+    let n = 0;
+    const s = everyone((o) => (o.step === "review" && o.task === "P1R" ? { reportText: ++n === 1 ? mixed : answer } : undefined));
+    assert.equal((await real(root, s)).reason, "project done");
+    const [, second] = s.of("review").filter((o) => o.task === "P1R");
+    assert.match(second.prompt, /src\/up\.js:12 upload has no authorization check, blocking[^]*retries are blocking somehow[^]*without the word blocking/);
+    const withdrawn = !/blocking/.test(answer);
+    assert.equal(statusOf(root, "P1R"), withdrawn ? "done" : "changes required");
+    if (!withdrawn) assert.match(s.of("fix")[0].prompt, /src\/up\.js:12 upload has no authorization check, blocking/);
+  }
+});
+
 test("review: code committed on the branch between a stop and the next run is reviewed from the start", async (t) => {
   for (const step of ["verify", "end"]) {
     const root = projectRepo(t, { ...ONE_TASK, run: STOPS });
@@ -1795,10 +1860,15 @@ test("review: a decision rejected during the review is changed after the merge, 
     if (o.step !== "package") return undefined;
     assert.equal(statusOf(r, "P1R"), "done");
     addFixTask(r, 1, "002");
+    put(r, "src/stray.js", "x\n");
     return {};
   });
   assert.equal((await real(root, s)).reason, "project done");
   assert.deepEqual(s.lines.slice(2), ["review P1R", "verify P1R", "end P1R", "package null", "implement 002", "review 002"]);
+  // The package writer may write packages and plans only.
+  assert.deepEqual(s.of("package")[0].allow, ["docs/tasks/", "docs/plans/"]);
+  assert.ok(!exists(root, "src/stray.js"));
+  assert.ok(exists(root, "docs/tasks/002-t002.md"));
 });
 
 test("review: a decision rejected while fix tasks are set aside waits for them: no number is used twice", async (t) => {

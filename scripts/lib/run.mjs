@@ -226,6 +226,7 @@ export function writeSummary(root, run) {
       L.push(`- ${c.task ?? "-"} ${c.step}: ${[...files, ...commits, ...branches].join("; ")}`);
     }
   }
+  if (run.keptBranches?.length) L.push("", "## Branches kept for you", "", ...run.keptBranches.map((k) => `- ${k}`));
   if (run.waits?.length) L.push("", "## Waits for the usage limit", "", ...run.waits.map((w) => `- ${w.task ?? "-"} ${w.step}: ${localTime(w.at)}, until ${localTime(w.until)}`));
   if (run.localMode && run.tasks?.some((t) => t.result === "merged")) {
     L.push("", "## Not pushed (local mode)", "", `Merges stayed on the local ${run.baseBranch}. To publish them: \`git push ${run.remote} ${run.baseBranch}\``);
@@ -346,6 +347,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
       cleaned: keep("cleaned", []),
       // Waits for the usage limit: [{ task, step, at, until }]; waitUntil is set while the status is `waiting`.
       waits: keep("waits", []),
+      // Branches kept because owner records on them could not reach the base: what the owner does, one line each.
+      keptBranches: keep("keptBranches", []),
       waitUntil: null,
       questions: always("questions", []),
       answered: always("answered", []),
@@ -732,6 +735,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
         role: "package-writer",
         systemText: PACKAGE_WRITER,
         model: config.routing.medium.implementer.model,
+        // A whole-project run limits it to what it writes: the package and the row in the plan.
+        ...(opts.all ? { allow: ["docs/tasks/", "docs/plans/"] } : {}),
         prompt:
           `Write docs/tasks/${nextId}-<short-slug>.md: a follow-up task that changes decision ${f.id} ("${oneLine(f.text)}") of task ${f.task} as the owner asked: ${oneLine(f.note) || "(no note)"}. ` +
           `Add a row for task ${nextId} to the tasks table of ${plan?.file ?? "the current phase plan"} with Depends ${f.task}. Write only those two files; do not commit.`,

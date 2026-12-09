@@ -419,6 +419,8 @@ test("reject after merge writes a follow-up package first", async (t) => {
   });
   const r = await runEngine(root, {}, deps(s));
   assert.equal(s.lines()[0], "package -");
+  // A plain run keeps its package writer as it was: no allowed paths.
+  assert.equal(s.calls[0].allow, null);
   assert.match(s.calls[0].prompt, /docs\/tasks\/003-/);
   assert.match(s.calls[0].prompt, /D-001/);
   assert.match(s.calls[0].prompt, /use B/);

@@ -55,7 +55,16 @@ Read the [user guide](docs/user-guide.md), the [config reference](docs/config.md
 
 ## Workflow
 
-Each phase is planned once, built one task at a time and closed by a whole-phase review. `/darkforge:status` and the dashboard are read-only views and can be used at any point. The live dashboard can also start and stop runs.
+There are two ways to work:
+
+- **Phase by phase:** you plan each phase, build its tasks (step by step or unattended) and close it with a phase review.
+- **Whole project:** you plan the project once and approve it, then `darkforge run --all` plans, builds, reviews and verifies every phase without you, and stops only when it needs you.
+
+`/darkforge:status` and the dashboard are read-only views and can be used at any point. The live dashboard can also start and stop runs.
+
+### Phase by phase
+
+Each phase is planned once, built one task at a time and closed by a whole-phase review.
 
 ```mermaid
 flowchart TD
@@ -69,6 +78,40 @@ flowchart TD
     run -->|phase done| review
     review["/darkforge:phase-review<br/>whole-phase review, exit checklist"] -->|next phase| plan
 ```
+
+### Whole project
+
+`/darkforge:plan-project` interviews you once and writes `docs/spec.md` (requirements, acceptance checks and a "Never decide alone" list), `docs/roadmap.md` (phases with their dependencies and token estimates) and an optional prototype. You approve the plan once. After that, `darkforge run --all`, started from a terminal, runs each phase in fresh `claude -p` sessions:
+
+```mermaid
+flowchart TD
+    pp["/darkforge:plan-project<br/>spec, roadmap, prototype"] --> approve["you approve once"]
+    approve --> runall["darkforge run --all"]
+    runall --> pick{"next phase<br/>whose Depends are reviewed"}
+    pick -->|none left| done["project done"]
+    pick --> start["Phase start: chief<br/>GO / RESTRUCTURE / NEEDS OWNER"]
+    start -->|RESTRUCTURE| pick
+    start -->|GO| planning["Planning: manager writes plan and packages,<br/>Node and the plan checker check them"]
+    planning --> tasks["Tasks: implement, review,<br/>security review if asked, gate, merge"]
+    tasks --> rv["Review: phase reviewer reads the whole phase,<br/>verifier runs the auto acceptance checks"]
+    rv --> endp["Phase end: chief<br/>CONTINUE / FIX / NEEDS OWNER"]
+    endp -->|passed| pick
+    endp -->|not passed: fix tasks| tasks
+    start -.->|needs you| q["question Q-NN;<br/>other phases go on"]
+    planning -.-> q
+    endp -.-> q
+    q -.->|you answer, run --all again| runall
+```
+
+- **Node decides, the chief advises.** Node picks the next step and handles branches, the gate, merges and the memory bank. A phase passes only when the reviewer reports no blocking defect and every acceptance check passed, whatever the chief says.
+- **Sessions stay in their lane.** Read-only sessions cannot change files, and the verifier writes only under `docs/testing/`. When a session changes something it may not change, Node undoes it and keeps a copy.
+- **What it decides alone.** With `run.autonomy` `"decide-safe"`, small reversible questions are decided and recorded as `D-NNN (auto, pending owner)` for you to approve or reject. Nothing on the spec's "Never decide alone" list is ever decided automatically; it becomes a question `Q-NN` for you.
+- **When it needs you**, the phase is set aside with a question and the run goes on with phases that do not depend on it. When nothing else can run, it stops with `waiting on owner: Q-01, ...`. Answer on the dashboard, then run `darkforge run --all` again: it continues from the open step.
+- **Waits:** at a usage limit the run waits for the reset and then continues (`run.waitOnLimit`). With auto-merge it waits for each pull request to merge (`run.mergeWaitMinutes`).
+- **Budgets:** `--budget` caps one start. `run.projectBudgetTokens` caps the whole project and stops the run with `project budget reached`.
+- **Crash-safe:** after a crash, a kill or a stop, `darkforge run --all` continues the open step and repeats no merged work.
+
+Each reviewed phase gets a section in the run summary: the verdict, the evidence file, the manual checks left for you, and the tokens against the phase's estimate. See [Running a whole project](docs/user-guide.md#running-a-whole-project).
 
 ### One task
 
@@ -88,9 +131,10 @@ flowchart LR
 
 - The model comes from `routing.<risk>` in `.darkforge/config.json`; a task that touches a `riskAreas` path is always `high`. Banned models are blocked by a hook.
 - After `escalation.raiseAfterFixRounds` fix rounds the model is raised one tier; after `escalation.askOwnerAfterFixRounds` the owner is asked.
-- Decide runs only in unattended runs with `run.autonomy` `"decide-safe"`. Its decisions are recorded as `D-NNN (auto, pending owner)`, and you approve or reject them on the dashboard. A question that is not safe to decide becomes `Q-NN`, and the task waits for you.
+- Decide runs only in unattended runs with `run.autonomy` `"decide-safe"`. Its decisions are recorded as `D-NNN (auto, pending owner)`, and you approve or reject them on the dashboard. A question that is not safe to decide, or that touches the spec's "Never decide alone" list, becomes `Q-NN`, and the task waits for you.
+- When the reviewer flags a security risk the task's risk level did not predict (`ESCALATE: security`), a `security-reviewer` session reviews the task once before the merge, in every run mode. Its blocking defects go through the fix rounds.
 - `should-fix` review items do not block; they go to `memory-bank/backlog.md`.
-- The phase review is done by `security-reviewer` at the `high` reviewer model. Each `blocking` defect becomes a new fix task in the phase; the review is recorded as `changes required` and the phase is reviewed again once the fix tasks are merged.
+- The phase review is done by `security-reviewer` at the `high` reviewer model. Each `blocking` defect becomes a new fix task in the phase; the review is recorded as `changes required` and the phase is reviewed again once the fix tasks are merged. In a whole-project run a verifier also runs the acceptance checks before the phase can pass.
 
 ### The dashboard
 

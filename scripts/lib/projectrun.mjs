@@ -5,7 +5,7 @@ import path from "node:path";
 import { phasePlans } from "./dashboard.mjs";
 import { DIRTY_PATHSPEC } from "./gate.mjs";
 import { archivedLines, archiveTexts, progressRows } from "./next.mjs";
-import { phaseTokens, reviewSteps } from "./phasereview.mjs";
+import { phaseTokens, reviewSteps, TOKENS_COUNT } from "./phasereview.mjs";
 import { PLAN_PATHS, memoryProblems, outputLines, planProblems, taskBranches } from "./plancheck.mjs";
 import { ROADMAP_PATH, SPEC_PATH, parseRoadmap, restructureProblems } from "./project.mjs";
 import { appendChiefLog, recordStep } from "./projectmemory.mjs";
@@ -35,7 +35,8 @@ const CHIEF = `${CHIEF_ROLE}
 At a phase start you decide whether the phase can be planned as the roadmap has it. Report in one of these forms, first line first:
 GO phase <n>
 RESTRUCTURE: <what changed and why>
-NEEDS OWNER: <the question, with the options>
+NEEDS OWNER: <the question>
+<NEEDS OWNER only: its options and your reason, on the lines directly below, before any heading>
 After the first line:
 ## Brief
 <GO only: what the phase manager must know that the roadmap does not say: interfaces to build on, risks, order, models that did badly>
@@ -340,7 +341,7 @@ export function projectSteps(ctx) {
         prompt: [
           `Phase start: phase ${n}.`,
           "Read docs/roadmap.md, memory-bank/chief.md and the `## After phase` sections of memory-bank/systemPatterns.md.",
-          `Tokens of the reviewed phases: ${reviewed.map((p) => `phase ${p.n} used ${phaseTokens(root, p.n)}, estimate ${p.estimate ?? "none"}`).join("; ") || "none reviewed yet"}.`,
+          `Tokens of the reviewed phases (${TOKENS_COUNT}): ${reviewed.map((p) => `phase ${p.n} used ${phaseTokens(root, p.n)}, estimate ${p.estimate ?? "none"}`).join("; ") || "none reviewed yet"}.`,
           ...settled(n),
           ...(again ? ["The roadmap was restructured just before this; RESTRUCTURE is not available now."] : []),
           `First line of your report: ${format}.`,

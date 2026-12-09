@@ -1195,6 +1195,18 @@ for (const commits of [false, true]) {
   });
 }
 
+test("plan: live D2: the chief's question at a phase start reaches the owner with the options below its first line", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  const report = fs.readFileSync(path.join(import.meta.dirname, "fixtures", "live", "chief-needs-owner.md"), "utf8");
+  const s = planners((o) => (o.step === "chief" ? { reportText: report } : undefined));
+  assert.equal((await plan(root, s)).reason, "waiting on owner: Q-01");
+  assert.match(s.of("chief")[0].systemText, /NEEDS OWNER: <the question>\n<NEEDS OWNER only: its options and your reason, on the lines directly below, before any heading>/);
+  const asked = readRun(root).questions[0].text;
+  assert.match(asked, /^What format should notes\.json have\?.*Options: - \(a\) A JSON array of strings.*- \(c\) An object with a version field.*I recommend \(c\)/);
+  assert.doesNotMatch(asked, /Phase 1 is held/);
+  assert.ok(questions(root)[0].includes("Options: - (a)"));
+});
+
 test("plan: only the owner's own row is called an owner answer; the owner sees the whole question", async (t) => {
   const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
   const long = `json or csv ${"x".repeat(300)} last option`;
@@ -1441,6 +1453,10 @@ test("review: a two-phase project runs to its end; the second review checks the 
   const [chief] = s.of("end");
   assert.deepEqual([chief.role, chief.readOnly, chief.allow], ["chief", true, []]);
   assert.match(chief.prompt, /estimate 1000[^]*APPROVED/);
+  // Live D6: the chief is told what the token figures count.
+  const counts = /all tokens the ledger counts: input, output, cache writes and cache reads, which are most of them; an Estimate counts the same/;
+  assert.match(chief.prompt, new RegExp(`Tokens: 0, estimate 1000 \\(${counts.source}\\)\\.`));
+  assert.match(s.of("chief").at(-1).prompt, new RegExp(`Tokens of the reviewed phases \\(${counts.source}\\): phase 1 used 0, estimate 1000\\.`));
 
   const summary = fs.readFileSync(r.summaryFile, "utf8");
   assert.match(summary, /### Phase 1: Name 1: reviewed \(P1R\)[^]*phase-1-acceptance\.md[^]*For you to check:[^]*R1: open the page[^]*R1: press save[^]*### Phase 2/);
@@ -1761,10 +1777,11 @@ test("review: CHANGES REQUIRED without a defect, and FIX without one, are asked 
 
 test("review: NEEDS OWNER records the review, merges it and asks", async (t) => {
   const root = projectRepo(t, ONE_TASK);
-  const s = everyone((o) => (o.step === "end" ? { reportText: "NEEDS OWNER: keep the old format?" } : undefined));
+  const s = everyone((o) => (o.step === "end" ? { reportText: "NEEDS OWNER: keep the old format?\n- a: keep it\n- b: migrate\n## Log\n- held" } : undefined));
   assert.equal((await real(root, s)).reason, "waiting on owner: Q-01");
   assert.equal(statusOf(root, "P1R"), "changes required");
-  assert.match(questions(root)[0], /keep the old format\?.*\| P1 \|$/);
+  assert.match(questions(root)[0], /keep the old format\? - a: keep it - b: migrate.*\| P1 \|$/);
+  assert.match(s.of("end")[0].systemText, /NEEDS OWNER: <the question>\n<NEEDS OWNER only: its options and your reason, on the lines directly below, before any heading>/);
   assert.equal(exists(root, "memory-bank/archive/phase-1.md"), false);
   assert.match(read(root, "docs/plans/phase-1-x.md"), /- \[ \] All tasks merged/);
 });

@@ -30,14 +30,15 @@ const DEPENDENCIES = new RegExp(
 const FORMATS = {
   review: "APPROVED or CHANGES REQUIRED, then each defect on its own line with `file:line` and `blocking` or `should-fix`",
   verify: "a line `CHECK <key> PASS|FAIL|NOT RUN - <evidence>`, and one such line for every other check",
-  end: "CONTINUE (with a `## Handoff`), FIX (with every defect under `## Defects`) or NEEDS OWNER: <the question, with the options>",
+  end: "CONTINUE (with a `## Handoff`), FIX (with every defect under `## Defects`) or NEEDS OWNER: <the question>, its options on the lines below",
   fix: "PLANNED: <plan file>, QUESTION: <question> or BLOCKED: <what is missing>",
 };
 
 const CHIEF_END = `At a phase end you judge whether the phase is finished, from the reports in the prompt. Change no file. Report in one of these forms, first line first:
 CONTINUE
 FIX
-NEEDS OWNER: <the question, with the options>
+NEEDS OWNER: <the question>
+<NEEDS OWNER only: its options and your reason, on the lines directly below, before any heading>
 After the first line, in this order:
 ## Handoff
 <CONTINUE only, at most 37 lines: what exists, the exact names of the interfaces later phases may use, conventions>
@@ -71,6 +72,9 @@ export function phaseTokens(root, n) {
   const step = new RegExp(`^P${n}(R\\d*)?$`, "i");
   return readRecords(root).reduce((sum, r) => sum + ((ids.has(r.task) || step.test(r.task ?? "")) && Number.isFinite(r.tokens) ? r.tokens : 0), 0);
 }
+
+/** What the token figures in a chief prompt count, as Estimates do: the ledger total of every kind. */
+export const TOKENS_COUNT = "all tokens the ledger counts: input, output, cache writes and cache reads, which are most of them; an Estimate counts the same";
 
 const tokensText = (root, project, n) => `${phaseTokens(root, n)}, estimate ${project?.roadmap.find((p) => p.n === n)?.estimate ?? "none"}`;
 
@@ -241,7 +245,7 @@ export function reviewSteps(shared) {
         prompt: [
           `Phase end: phase ${n}. Its section in docs/roadmap.md has the goal; your log is memory-bank/chief.md.`,
           ...settled(n),
-          `Tokens: ${tokensText(root, readProject(root), n)}.`,
+          `Tokens: ${tokensText(root, readProject(root), n)} (${TOKENS_COUNT}).`,
           `Fix rounds per task: ${ids.map((t) => `${t}: ${noted[t]?.rounds ?? "unknown"}`).join(", ")}.`,
           `Security notes of the task reviewers: ${part(`${id}-notes`, notes.join("; ")) || "none"}.`,
           `Manifest and lock files changed since ${base}: ${part(`${id}-dependencies`, changed.join(", ")) || "none"}.`,

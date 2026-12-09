@@ -22,7 +22,7 @@ Copy `${CLAUDE_PLUGIN_ROOT}/templates/roadmap.md` to `docs/roadmap.md` if it is 
 - A new roadmap lists only phases still to do, numbered after the highest existing phase plan. On a re-run every section stays, built ones included; new work gets a new phase. A phase number is never reused.
 - Scope: every requirement is in exactly one phase, or under `## Out of scope` in the spec.
 - Depends: exact phase numbers or `none`. Blocked by: `Q-NN` or `none`.
-- Estimate: tokens, from the task count and risk; say it is a guess.
+- Estimate: tokens as the ledger counts them (input, output, cache writes and cache reads; cache reads are usually most of them), from the task count and risk; say it is a guess.
 - Aim for at most about 8 tasks per phase.
 
 ## 5. Prototype

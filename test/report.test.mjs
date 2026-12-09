@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { approvedBlocking, parseBuilderReport, parseDecision, parseReviewReport, parseManager, parseChief, parseChecks } from "../scripts/lib/report.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 test("builder DONE with decisions and how to try", () => {
   const r = parseBuilderReport("DONE\nGate: ALL CHECKS PASSED\nDecisions:\n- CSV over JSON\n- keep order\nHow to try: npm start, open /sum\n");
@@ -274,4 +279,63 @@ test("approvedBlocking: what a report that says APPROVED still calls blocking", 
   assert.deepEqual(approvedBlocking("APPROVED\nBlocking:\nR1 open to all", "ALL CHECKS PASSED").loose, ["blocking: R1 open to all"]);
   assert.deepEqual(approvedBlocking("APPROVED, but R1 is open to all: blocking").loose, ["APPROVED, but R1 is open to all: blocking"]);
   assert.deepEqual(approvedBlocking("**APPROVED** - no blocking defects").loose, []);
+});
+
+// ---- reports of the live probe (2026-12-09), shortened ----
+const live = (name) => fs.readFileSync(path.join(here, "fixtures", "live", name), "utf8");
+
+test("live D2: a NEEDS OWNER question keeps its options on the lines below, up to the next heading", () => {
+  const r = parseChief(live("chief-needs-owner.md"), ["GO", "RESTRUCTURE", "NEEDS OWNER"]);
+  assert.equal(r.kind, "NEEDS OWNER");
+  assert.match(r.detail, /^What format should notes\.json have\?/);
+  assert.match(r.detail, /Options:\n- \(a\) A JSON array of strings/);
+  assert.match(r.detail, /- \(c\) An object with a version field/);
+  assert.match(r.detail, /I recommend \(c\)\./);
+  assert.doesNotMatch(r.detail, /## Log|Phase 1 is held/);
+  assert.equal(r.log.length, 2);
+  // Up to a report keyword or a heading of any kind; other verdicts keep their first line.
+  assert.equal(parseChief("NEEDS OWNER: pick a db\n- a: sqlite\n- b: postgres\n**Brief**\nx", ["GO", "NEEDS OWNER"]).detail, "pick a db\n- a: sqlite\n- b: postgres");
+  assert.equal(parseChief("NEEDS OWNER: pick a db\n\nGO phase 1\nmore", ["GO", "NEEDS OWNER"]).detail, "pick a db");
+  assert.equal(parseChief("NEEDS OWNER:\nWhich db?\n# Log\n- l", ["NEEDS OWNER"]).detail, "Which db?");
+  assert.equal(parseChief("RESTRUCTURE: split phase 2\nbecause it is big\n## Log\n- l", ["RESTRUCTURE"]).detail, "split phase 2");
+  assert.equal(parseChief("FIX\nsome prose\n## Defects\n- a.mjs:1", ["FIX", "NEEDS OWNER"]).detail, "");
+});
+
+test("live D2: a decision's NEEDS OWNER keeps the lines below it", () => {
+  assert.deepEqual(parseDecision("NEEDS OWNER: which payment provider?\n- a: Stripe\n- b: Adyen\nReason: needs a contract"), { kind: "needs-owner", what: "which payment provider?\n- a: Stripe\n- b: Adyen" });
+});
+
+test("live D3: a clear negation inside a longer line is no blocking line; a real one still is", () => {
+  assert.deepEqual(approvedBlocking(live("phase-review-approved.md"), "ALL CHECKS PASSED"), { sure: [], loose: [] });
+  const of = (l) => approvedBlocking(`APPROVED\n${l}\nALL CHECKS PASSED`, "ALL CHECKS PASSED").loose;
+  for (const l of [
+    "I found no blocking defects. Phase 1 has one task (001).",
+    "We found no blocking issues. The rest is naming.",
+    "Nothing blocking. Two should-fix items below.",
+    "Nothing blocking was found; the gate passed.",
+    "Three findings below. None are blocking.",
+    "None of them are blocking. Details below.",
+    "There are no blocking defects. Phase 2 can build on the store.",
+  ]) assert.deepEqual(of(l), [], l);
+  for (const l of [
+    "I found no blocking defects. R1 upload is open to all, which is blocking.",
+    "No blocking defects, but R1 is open to all",
+    "Nothing here is blocking.",
+    "I found no blocking defects, except that R1 is open to all.",
+    "I found no blocking defects in the store, but the upload in R1 is blocking",
+    "Nothing blocking in the store, but the upload leaks: blocking",
+  ]) assert.deepEqual(of(l), [l], l);
+});
+
+test("live D4: only list items and located lines are should-fix items, not a sentence about them", () => {
+  const first = parseReviewReport(live("phase-review-approved.md"));
+  assert.equal(first.approved, true);
+  assert.equal(first.shouldFix.length, 3);
+  assert.ok(first.shouldFix.every((l) => /^\d\. `/.test(l)));
+  const again = parseReviewReport(live("phase-review-retry.md"));
+  assert.equal(again.approved, true);
+  assert.deepEqual(again.shouldFix, first.shouldFix);
+  assert.deepEqual(approvedBlocking(live("phase-review-retry.md"), "ALL CHECKS PASSED"), { sure: [], loose: [] });
+  const c = parseReviewReport("CHANGES REQUIRED\nEverything else is should-fix.\n- naming of x - should-fix\n- src/a.js:1 crash - blocking\nGATE FAILED");
+  assert.deepEqual(c.shouldFix, ["- naming of x - should-fix"]);
 });

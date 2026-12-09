@@ -222,6 +222,13 @@ function mergedPrForHead(root, git, branch) {
   return step(root, "git", ["status", "--porcelain", "--", ...DIRTY_PATHSPEC]).stdout.trim() ? null : n;
 }
 
+/** Whether the local base has a merge commit of exactly this commit: the merge of a finish that was interrupted right after it. */
+export function mergedLocally(root, base, ref = "HEAD") {
+  const tip = run("git", ["rev-parse", "--verify", "-q", ref], { cwd: root }).stdout.trim();
+  const merges = run("git", ["log", "--merges", "--first-parent", "--format=%P", `${ref}..refs/heads/${base}`], { cwd: root });
+  return !!tip && merges.code === 0 && merges.stdout.split(/\r?\n/).some((l) => l.split(" ")[1] === tip);
+}
+
 /** Refuse unless all merge preconditions hold. Returns the branch name and the gated full SHA. */
 function checkPreconditions(root, git, id) {
   const branch = step(root, "git", ["branch", "--show-current"]).stdout.trim();
@@ -249,7 +256,8 @@ function checkPreconditions(root, git, id) {
   // --no-renames: a rename out of a guarded path must show its old path too (plan-branch guard).
   const changed = step(root, "git", ["diff", "--name-only", "--no-renames", `${base}...HEAD`]).stdout.split(/\r?\n/).map((l) => l.trim());
   const missing = MEMORY_FILES.filter((f) => !changed.includes(f));
-  if (missing.length) {
+  // After an interrupted local merge the branch has no difference left: the merge then changes nothing, and the rest is done.
+  if (missing.length && !(!git.prFlow && mergedLocally(root, git.baseBranch))) {
     throw new Stop(`refused: memory bank not updated on this branch (vs ${base}); missing: ${missing.join(", ")}`);
   }
   const approving = APPROVE_BRANCH_RE.test(branch);

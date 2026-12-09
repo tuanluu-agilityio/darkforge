@@ -136,17 +136,36 @@ export function setDecisionVerdict(root, id, verdict, note = "") {
   fs.writeFileSync(f, ls.join("\n"));
 }
 
-/** One decision row per line of a report, source = the task id. */
+/**
+ * An owner's answer that was written on another branch, as its row there: on this one too, unless the question has its
+ * answer here. The row keeps its id, so a later merge of that branch brings nothing twice.
+ */
+export function restoreAnswer(root, { q, row }) {
+  const f = file(root, "decisions.md");
+  const cur = read(f);
+  const rows = [...cur.split(/\r?\n/), ...archivedLines(archiveTexts(root), "decisions")];
+  if (!rows.some((l) => l.includes(`| Answer to ${q}: `))) {
+    const id = row.match(/^\| D-\d+ \|/)[0];
+    const free = `| D-${String(highestId(root, "D", ["decisions.md"]) + 1).padStart(3, "0")} |`;
+    fs.writeFileSync(f, `${cur.replace(/\n*$/, "\n")}${rows.some((l) => l.startsWith(id)) ? row.replace(id, free) : row}\n`);
+  }
+  ensureQuestions(root, [], [q]);
+}
+
+/** One decision row per line of a report, source = the task id. A row that is there already is not written again (a finish that was interrupted). */
 export function appendDecisions(root, task, items, now = new Date(), floor = 0) {
   const ids = [];
-  for (const t of items) ids.push(addDecisionRow(root, t, task, now, Math.max(floor, ...ids.map((x) => Number(x.slice(2))))));
+  const have = read(file(root, "decisions.md")).split(/\r?\n/);
+  for (const t of items.filter((x) => !have.some((l) => l.endsWith(` | ${cell(x)} | ${cell(task)} |`)))) ids.push(addDecisionRow(root, t, task, now, Math.max(floor, ...ids.map((x) => Number(x.slice(2))))));
   return ids;
 }
 
+/** Lines that are there already are not written again. */
 export function appendBacklog(root, items) {
-  if (!items.length) return;
   const f = file(root, "backlog.md");
-  fs.writeFileSync(f, `${read(f).replace(/\n*$/, "\n")}${items.map((t) => `- ${cell(t)}`).join("\n")}\n`);
+  const have = read(f).split(/\r?\n/);
+  const add = items.map((t) => `- ${cell(t)}`).filter((l) => !have.includes(l));
+  if (add.length) fs.writeFileSync(f, `${read(f).replace(/\n*$/, "\n")}${add.join("\n")}\n`);
 }
 
 /**

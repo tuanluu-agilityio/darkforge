@@ -97,14 +97,15 @@ export function phaseSections(root, run) {
 // ---------- the review ----------
 
 /**
- * `shared`, from projectSteps: ctx and its helpers. Returns reviewPhase(n, id, carry).
+ * `shared`, from projectSteps: ctx and its helpers. Returns reviewPhase(n, id, carry) and reviewsLanded(), for the base.
  *
  * run.current: step (review, verify, end, fix, finish), the commit the review began `at`, and what is finished:
  * base, report, blocking, shouldFix of the reviewer; failed of the verifier; verdict, defects, question, handoff, log of the phase end; written, retried, open,
  * todo of the fix tasks; before (the commit the records were written on) and recorded.
  * run.phases[n]: review (a run.current that was set aside with a question); failed (ids of the
  * reviews that did not pass since the owner was last asked); owed (a question to ask once the review has merged); tasks
- * { id: { rounds, escalate (with how the security review ended) } }, from run.mjs; result { id, verdict, evidence }, for the summary.
+ * { id: { rounds, escalate (with how the security review ended) } }, from run.mjs; passed (the owner is
+ * still to be told that the phase is reviewed); result { id, verdict, evidence }, for the summary.
  */
 export function reviewSteps(shared) {
   const { ctx, ask, part, askPhase, decide, settled, finishStep, recordBranch, memoryStop, commit, phase, savePhase, cur, startCommit, managerText, chiefText, managerModel, chiefModel } = shared;
@@ -370,7 +371,7 @@ export function reviewSteps(shared) {
     });
     if (done) archivePhase(root, n);
     commit(all, `docs: phase ${n} review`);
-    savePhase(n, { result: { id, verdict: done ? "reviewed" : "changes required", evidence: evidenceFile(n) }, owed: question });
+    savePhase(n, { result: { id, verdict: done ? "reviewed" : "changes required", evidence: evidenceFile(n) }, owed: question, passed: done });
   }
 
   /** Put plans and memory bank back as they were before record(), in a new commit. */
@@ -409,12 +410,18 @@ export function reviewSteps(shared) {
       savePhase(n, { owed: null, result: { ...phase(n).result, verdict: "review not merged" } });
       return setAside(n, `the review of phase ${n} could not be merged: ${f.refused}`, "the owner resolves what is named here", verdict === "FIX" ? { step: "fix", written: true, retried: false } : {});
     }
-    if (verdict === "NEEDS OWNER") return askOwed(n);
-    if (verdict === "CONTINUE") {
-      savePhase(n, { failed: [] });
+    return verdict === "NEEDS OWNER" ? askOwed(n) : {};
+  }
+
+  /** Passed reviews that have merged by now, in this run or, after a stop or crash, in an earlier one. */
+  function reviewsLanded() {
+    const passed = Object.keys(getRun().phases).filter((n) => phase(n).passed);
+    if (!passed.length) return;
+    const rows = progressRows(root);
+    for (const n of passed.filter((k) => isReviewed(rows, k))) {
+      savePhase(n, { failed: [], passed: false });
       ctx.note("darkforge run", `phase ${n} reviewed`);
     }
-    return {};
   }
 
   // ---------- the step ----------
@@ -425,21 +432,27 @@ export function reviewSteps(shared) {
     return r?.task === id && git1(["rev-parse", "--verify", "-q", `refs/heads/task/${id}-review`]).code === 0 ? r : null;
   };
   const codeChanged = (since) => !since || git1(["diff", "--quiet", since, "HEAD", "--", ".", ...RECORDS.map((p) => `:(exclude)${p}`)]).code !== 0;
-  const rowOnBase = (id) => new RegExp(`^\\|\\s*${id}\\s*\\|`, "m").test(git1(["show", `${ctx.base}:memory-bank/progress.md`]).stdout);
+  const hasRow = (ref, id) => new RegExp(`^\\|\\s*${id}\\s*\\|`, "m").test(git1(["show", `${ref}:memory-bank/progress.md`]).stdout);
 
-  return async function reviewPhase(n, id, carry) {
+  async function reviewPhase(n, id, carry) {
     const branch = `task/${id}-review`;
     const start = { kind: "review", phase: n, task: id, step: "review" };
     if (carry) {
       // Its branch was merged by hand: the id is used, so the loop gives the next review a new one.
-      if (carry.step !== "finish" && rowOnBase(id)) return {};
+      if (carry.step !== "finish" && hasRow(ctx.base, id)) return {};
     } else {
       if (phase(n).owed) return askOwed(n);
       if (!autoChecks(readProject(root), n).length) {
         askPhase(n, `phase ${n} has no auto check in its Scope, so nothing can show that it is finished`, `the owner puts a requirement in the Scope of phase ${n} in docs/roadmap.md, or removes the phase`);
         return {};
       }
-      save({ current: keptReview(n, id) ?? start });
+      const kept = keptReview(n, id);
+      // The owner gave its PR up: the phase reads as reviewed and archived there.
+      if (!kept && hasRow(`refs/heads/${branch}`, id)) {
+        askPhase(n, `${branch} has the records of a review that was not merged`, `the owner merges ${branch}, or deletes it for a new review`);
+        return {};
+      }
+      save({ current: kept ?? start });
     }
     const opened = ctx.openBranch(id, "review");
     if (!opened.ok && !opened.condition) {
@@ -470,5 +483,7 @@ export function reviewSteps(shared) {
       if (ended) return ended;
     }
     return finish(n, id);
-  };
+  }
+
+  return { reviewPhase, reviewsLanded };
 }

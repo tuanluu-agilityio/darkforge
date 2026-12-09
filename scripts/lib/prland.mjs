@@ -7,10 +7,35 @@ import { findPackage } from "./flow.mjs";
 import { progressRows, prOpen } from "./next.mjs";
 import { markDone } from "./runmemory.mjs";
 import { oneLine } from "./sessionlimits.mjs";
-import { readState } from "./state.mjs";
-import { landPr } from "./task.mjs";
+import { run as exec } from "./exec.mjs";
+import { DIRTY_PATHSPEC } from "./gate.mjs";
+import { readState, writeState } from "./state.mjs";
+import { landPr, mergedLocally } from "./task.mjs";
 
 const lastLine = (s) => oneLine(String(s).split("\n").filter((l) => l.trim()).at(-1), 500);
+
+/** The one local branch of a task, or null. */
+function branchOf(root, id) {
+  const r = exec("git", ["for-each-ref", "--format=%(refname:short)", `refs/heads/task/${id}-*`], { cwd: root });
+  const names = r.stdout.split(/\r?\n/).filter(Boolean);
+  return r.code === 0 && names.length === 1 ? names[0] : null;
+}
+
+/**
+ * The last engine died while it merged or parked the branch of its open step `c` (run.current): the base is checked out,
+ * with the step still active or its local merge not pushed. Go back to the branch, so that the step goes on there; a merge
+ * that has landed is not made again (mergedLocally). With uncommitted changes nothing is done.
+ */
+export function backToBranch(root, git, c) {
+  const { task } = readState(root);
+  if (!c?.task || c.kind === "merge" || (task !== c.task && !(task === null && c.step === "finish" && !(git.remote && git.prFlow)))) return;
+  if (exec("git", ["branch", "--show-current"], { cwd: root }).stdout.trim() !== git.baseBranch) return;
+  const branch = branchOf(root, c.task);
+  if (!branch || (task === null && !mergedLocally(root, git.baseBranch, `refs/heads/${branch}`))) return;
+  const dirty = exec("git", ["status", "--porcelain", "--", ...DIRTY_PATHSPEC], { cwd: root });
+  if (dirty.code !== 0 || dirty.stdout.trim()) return;
+  if (exec("git", ["switch", branch], { cwd: root }).code === 0 && task === null) writeState(root, { task: c.task, phase: "orchestrator", lastTask: null });
+}
 
 /**
  * ctx, from the engine: root, git (config), shared (the base is the remote's), git1, currentBranch, commitOnBase,
@@ -61,14 +86,18 @@ export function prLanding({ root, git, shared, git1, currentBranch, commitOnBase
   /**
    * With no task active, leave the task branch that mergeTask keeps checked out after it enabled auto-merge: what is
    * recorded between tasks belongs on the base. The base lacks that task's row until the PR merges, so the PR is noted.
+   * The same when the last engine died on the base while it finished `c` (its run.current): the local base may be old.
    */
-  const leaveTaskBranch = () => {
+  const leaveTaskBranch = (c) => {
     const st = readState(root);
-    const branch = currentBranch();
-    if (st.task !== null || !branch.startsWith("task/")) return;
-    const id = branch.match(/^task\/([A-Za-z0-9]+)-/)?.[1];
-    if (id && shared && git.prFlow && (st.lastTask === id || progressRows(root).get(id)?.status.includes("pending"))) {
-      const pr = { id, branch, head: git1(["rev-parse", "HEAD"]).stdout.trim() };
+    if (st.task !== null) return;
+    const on = currentBranch();
+    const finishing = shared && git.prFlow && c?.step === "finish" && c.kind !== "merge" ? c.task : null;
+    if (!on.startsWith("task/") && !(finishing && on === git.baseBranch)) return;
+    const branch = on.startsWith("task/") ? on : branchOf(root, finishing);
+    const id = branch?.match(/^task\/([A-Za-z0-9]+)-/)?.[1];
+    if (id && shared && git.prFlow && (finishing === id || st.lastTask === id || progressRows(root).get(id)?.status.includes("pending"))) {
+      const pr = { id, branch, head: git1(["rev-parse", branch]).stdout.trim() };
       save({ pending: [...otherPending(pr), pr] });
     }
     settleBase();

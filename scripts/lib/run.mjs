@@ -12,8 +12,8 @@ import { killPid, run as exec } from "./exec.mjs";
 import { beginTask, findPackage, finishTask, taskTokens } from "./flow.mjs";
 import { raiseTier } from "./models.mjs";
 import { parkTask, startTask } from "./task.mjs";
-import { prLanding } from "./prland.mjs";
-import { oneLine, sessionLimits } from "./sessionlimits.mjs";
+import { backToBranch, prLanding } from "./prland.mjs";
+import { oneLine, openLimits, sessionLimits } from "./sessionlimits.mjs";
 import { readRecords } from "./ledger.mjs";
 import { limitWaits, refused } from "./limitwait.mjs";
 import { nextTask, progressRows, prOpen, unknownDepsText } from "./next.mjs";
@@ -23,7 +23,7 @@ import { projectStep } from "./projectnext.mjs";
 import { projectSteps } from "./projectrun.mjs";
 import { approvedBlocking, parseBuilderReport, parseDecision, parseReviewReport, UNCLEAR } from "./report.mjs";
 import {
-  addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, ensureQuestions, openQuestions, recordTaskDone, setDecisionVerdict, setNext, withoutQuestionIds,
+  addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, ensureQuestions, openQuestions, recordTaskDone, restoreAnswer, setDecisionVerdict, setNext, withoutQuestionIds,
 } from "./runmemory.mjs";
 import { pruneRuns, runSession as realRunSession } from "./session.mjs";
 import { readState, writeState } from "./state.mjs";
@@ -46,6 +46,7 @@ export const STOP = {
   waitingMerge: "waiting for PR merge",
   owner: "stopped by owner",
   budget: "budget reached",
+  projectBudget: "project budget reached",
   limit: "usage limit",
   auth: "authentication failed",
   push: "needs push permission",
@@ -296,6 +297,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
   const lock = runLock(root);
   if (lock.held && lock.pid !== pid) throw new Error(`another run is active (pid ${lock.pid})`);
   const prev = readRun(root);
+  const limited = openLimits(root, prev);
+  if (!limited) backToBranch(root, config.git, prev?.current);
   const state = readState(root);
   // Continue the task a stopped or crashed run left open, when the checkout still has it active.
   // A step of a whole-project run has a `kind`; only --all continues it, until then it stays in run.json.
@@ -358,6 +361,11 @@ export async function runEngine(root, opts = {}, deps = {}) {
       verdicts: always("verdicts", []),
       // PRs left to auto-merge: [{ id, branch, head }].
       pending: always("pending", []),
+      // Owner's answers written on a branch, until the base has them: [{ q, row, branch }].
+      replay: always("replay", []),
+      // The session with limits that is open (sessionlimits.mjs). projectSpentStart, the ledger total at the first --all
+      // start after the approval, is kept too, by every run.
+      limited,
       supervisorPid: Number.isInteger(opts.supervisorPid) ? opts.supervisorPid : null,
       restart: null,
     },
@@ -426,14 +434,25 @@ export async function runEngine(root, opts = {}, deps = {}) {
       skipped: run.skipped.filter((s) => s.q !== q),
       answers,
     });
+    const row = onBase() ? null : memoryLines("decisions.md").findLast((l) => l.includes(`| Answer to ${q}: `));
+    if (row) save({ replay: [...run.replay, { q, row, branch: currentBranch() }] });
     commitOnBase(["memory-bank"], `docs: owner answer to ${q}`);
   }
 
+  /** Answers written on a branch that was parked since: on the base they unblock what waits. A PR that waits brings its own. */
+  const landAnswers = () => {
+    if (!run.replay.length || !onBase()) return;
+    const waits = (a) => run.pending.some((pr) => pr.branch === a.branch);
+    const ready = run.replay.filter((a) => !waits(a));
+    for (const a of ready) restoreAnswer(root, a);
+    commitOnBase(["memory-bank"], `docs: owner answer to ${ready.map((a) => a.q).join(", ")}`);
+    save({ replay: run.replay.filter(waits) });
+  };
+
+  const memoryLines = (name) => fs.readFileSync(path.join(root, "memory-bank", name), "utf8").split(/\r?\n/);
+
   function decisionSource(id) {
-    const row = fs
-      .readFileSync(path.join(root, "memory-bank", "decisions.md"), "utf8")
-      .split(/\r?\n/)
-      .find((l) => l.startsWith(`| ${id} |`));
+    const row = memoryLines("decisions.md").find((l) => l.startsWith(`| ${id} |`));
     if (!row) return null;
     const cells = row.split("|").map((c) => c.trim());
     return { text: cells[3] ?? "", task: cells[4] ?? "" };
@@ -474,6 +493,21 @@ export async function runEngine(root, opts = {}, deps = {}) {
     for (const v of run.verdicts) if (decisionSource(v.id)) applyDecision(v);
   };
 
+  /** A rejection that came too late for a fix round of its task, which has merged: a follow-up, as for one after the merge. */
+  const leftNotes = () => {
+    const open = Object.keys(run.rejectNotes).filter((t) => run.rejectNotes[t].length && t !== run.current?.task);
+    if (!open.length || !onBase()) return;
+    const rows = progressRows(root);
+    const merged = open.filter((t) => rows.get(t)?.status === "done");
+    const followUps = merged.flatMap((task) =>
+      run.rejectNotes[task].map((text) => {
+        const [, id, why] = text.match(/^Owner rejected (\S+): ([^]*)$/);
+        return { id, task, note: why, text: decisionSource(id)?.text ?? "" };
+      }),
+    );
+    if (merged.length) save({ followUps: [...run.followUps, ...followUps], rejectNotes: { ...run.rejectNotes, ...Object.fromEntries(merged.map((t) => [t, []])) } });
+  };
+
   const minFree = config.run.minFreeMb * 1024 * 1024;
   /** A full drive kills node without a word: stop while the reason can still be written. */
   const diskCheck = () => {
@@ -501,24 +535,24 @@ export async function runEngine(root, opts = {}, deps = {}) {
     diskCheck();
     ownerRequests();
     save({ spent: spent() });
+    const projectBudget = opts.all ? config.run.projectBudgetTokens : 0;
+    if (projectBudget > 0 && spentStart + run.spent - (run.projectSpentStart ?? spentStart) >= projectBudget) throw new Halt(STOP.projectBudget);
     if (budget > 0 && run.spent >= budget) throw new Halt(STOP.budget);
   };
 
-  const { treeState, undoReadOnly, checkoutState, undoOutside } = sessionLimits({ root, git1, currentBranch, getRun: () => run, save, warn, Fatal });
+  const { beginLimits, endLimits, recoverLimits } = sessionLimits({ root, git1, currentBranch, getRun: () => run, save, warn, Fatal, refuse: (m) => new Halt(m) });
 
   const startSession = async (o) => {
-    const limited = o.allow ? checkoutState() : null;
-    const before = o.readOnly && !limited ? treeState() : null;
+    const before = beginLimits(o);
     let r;
     try {
       r = await runSession(root, { runId: run.id, ...o, onSpawn: (p) => save({ current: { ...(run.current ?? {}), sessionPid: p } }) });
     } catch (e) {
       throw e?.code === "PROMPT_TOO_LONG" ? new Halt(e.message) : e;
     } finally {
-      if (limited) undoOutside(limited, o);
-      else if (before) undoReadOnly(before, o);
+      if (run.current?.sessionPid !== undefined) save({ current: { ...run.current, sessionPid: null } });
+      if (before) endLimits(before, o);
     }
-    if (run.current?.sessionPid !== undefined) save({ current: { ...run.current, sessionPid: null } });
     if (r.quota) {
       // The last known state of each window: the event of a rejected session may lack them.
       const last = (k) => r.quota.windows?.[k] ?? run.quota?.windows?.[k] ?? null;
@@ -642,6 +676,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     const parked = task === null ? { ok: true } : parkTask(root, task, { reason });
     if (!parked.ok) throw refused(parked.message);
     toBase();
+    landAnswers();
   };
 
   /**
@@ -673,7 +708,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
   };
 
   async function processFollowUps() {
+    landAnswers();
     applyVerdicts();
+    leftNotes();
     while (onBase()) {
       if (run.followUps.every(heldUp)) break;
       checkpoint();
@@ -986,7 +1023,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     }
 
     checkpoint();
-    cur({ step: "finish" });
+    cur({ step: "finish", ...(rv ? { shouldFix: rv.shouldFix } : {}) });
     const row = planRow(root, id);
     if (!run.current?.recorded) {
     recordTaskDone(root, {
@@ -1002,7 +1039,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
       drop: run.answered,
     });
     usedD(appendDecisions(root, id, builder.decisions.map(withoutQuestionIds), now(), run.lastD));
-    if (rv) appendBacklog(root, rv.shouldFix.map((l) => `${l} (task ${id})`));
+    appendBacklog(root, (run.current.shouldFix ?? []).map((l) => `${l} (task ${id})`));
     cur({ recorded: true });
     }
     const marker = config.gate.successMarker;
@@ -1032,6 +1069,11 @@ export async function runEngine(root, opts = {}, deps = {}) {
     if (!f.ok) {
       const last = f.message.split("\n").filter(Boolean).at(-1) ?? "finish refused";
       if (readState(root).task !== id) throw new Fatal(`finish refused after the merge started; fix by hand: ${last}`);
+      // The merge itself failed, on the base.
+      if (currentBranch() === git.baseBranch) {
+        git1(["merge", "--abort"]);
+        git1(["switch", branch]);
+      }
       askOwner(id, `finish refused: ${last}`, "the owner resolves what task finish names");
       return;
     }
@@ -1041,6 +1083,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     save({ current: null, tasks: [...run.tasks, merged], phases: phaseNotes(merged, run.current), pending: f.pending ? [...otherPending(f.pending), f.pending] : run.pending });
     // Also when gh merged at once: it then has deleted the branch and switched to the base itself.
     if (f.pending) settleBase();
+    leftNotes();
   }
 
   const taskStep = (c) => (["implement", "review", "finish"].includes(c.step) || (c.step === "decide" && c.question) ? c.step : "review");
@@ -1069,6 +1112,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
 
   async function runProject() {
     needApproval();
+    if (!Number.isFinite(run.projectSpentStart)) save({ projectSpentStart: ledgerTotal(root) });
     const steps = (deps.projectSteps ?? projectSteps)({
       root, config, getRun: () => run, save, session, checkpoint, needApproval, openBranch, finishAndWait, askOwner, autoDecision, decider: DECIDER, note, now, git1, base, localMode,
     });
@@ -1091,6 +1135,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
         await waitForPr(pr, { again: true });
         save({ current: null, pending: otherPending(pr) });
       }
+      steps.reviewsLanded?.();
       await processFollowUps();
       const n = nextStep();
       if (n.kind === "done") throw new Halt(STOP.projectDone);
@@ -1108,8 +1153,9 @@ export async function runEngine(root, opts = {}, deps = {}) {
   let reason;
   try {
     diskCheck();
+    recoverLimits();
     if (open && !opts.all && !opts.packageOnly) throw new Halt(STOP.openStep);
-    leaveTaskBranch();
+    leaveTaskBranch(prev?.current);
     if (opts.packageOnly) {
       checkpoint();
       await processFollowUps();
@@ -1154,7 +1200,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
 
   clearInterval(beat);
   // Questions the run raised live on parked branches: put the open ones on the base too.
-  if (onBase() && run.questions.length) {
+  if (!run.limited && onBase() && run.questions.length) {
     ensureQuestions(root, run.questions, run.answered);
     commitOnBase(["memory-bank"], `docs: open questions from run ${run.id}`);
   }
@@ -1163,7 +1209,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
   let summaryFile = null;
   try {
     summaryFile = writeSummary(root, run);
-    pruneRuns(root, 20);
+    // The snapshot of a session that is still to be undone is in an older run's files.
+    if (!run.limited) pruneRuns(root, 20);
   } catch (e) {
     // e.g. the drive is full: the reason is in run.json already
     warn(`darkforge run: could not write the run summary (${e.code ?? e.message})\n`);
@@ -1211,6 +1258,8 @@ export async function superviseRun(root, deps = {}) {
   const say = deps.say ?? ((s) => process.stderr.write(s));
   const note = deps.notify ?? notify;
   const me = deps.pid ?? process.pid;
+  const kill = deps.kill ?? killPid;
+  const alive = deps.alive ?? pidAlive;
   const loaded = loadConfig(root);
   const max = loaded.ok ? Math.max(0, Math.floor(loaded.config.run.maxRestarts)) : 0;
   const delayMs = loaded.ok ? Math.max(0, loaded.config.run.restartDelaySeconds) * 1000 : 0;
@@ -1230,6 +1279,12 @@ export async function superviseRun(root, deps = {}) {
     const r = readRun(root);
     const died = !!r && r.pid === pid && isActive(r) && !pidAlive(pid);
     if (!r || r.pid !== pid || !(r.status === "crashed" || died)) return code;
+    // The dead engine's claude session may go on and write.
+    const { current } = r;
+    if (Number.isInteger(current?.sessionPid)) {
+      if (alive(current.sessionPid)) kill(current.sessionPid);
+      mark({ current: { ...current, sessionPid: null } });
+    }
     const why =
       r.status === "crashed" && r.reason
         ? r.reason
@@ -1380,8 +1435,10 @@ async function engineRun(root, o, ctx) {
   // leave run.json saying `running`: record it like any other crash.
   const onUncaught = (e) => {
     try {
-      if (readRun(root)?.pid === process.pid) {
-        writeRun(root, { status: "crashed", reason: `error: ${e?.message ?? e}`, endedAt: new Date().toISOString() }, new Date(), { fallback: true });
+      const r = readRun(root);
+      if (r?.pid === process.pid) {
+        if (Number.isInteger(r.current?.sessionPid)) killPid(r.current.sessionPid);
+        writeRun(root, { current: r.current ? { ...r.current, sessionPid: null } : null, status: "crashed", reason: `error: ${e?.message ?? e}`, endedAt: new Date().toISOString() }, new Date(), { fallback: true });
       }
     } catch {
       // the stack below is all that is left

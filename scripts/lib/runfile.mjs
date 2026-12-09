@@ -23,6 +23,8 @@ export function readRun(root) {
  */
 export function writeRun(root, patch, now = new Date(), { fallback = false } = {}) {
   const next = { ...(readRun(root) ?? {}), ...patch, heartbeat: now.toISOString() };
+  // A run that ends during a session with limits: what changes later is not the session's (sessionlimits.mjs).
+  if (next.limited && !next.limited.until && !isActive(next)) next.limited = { ...next.limited, until: next.endedAt ?? next.heartbeat };
   const text = JSON.stringify(next, null, 2) + "\n";
   try {
     writeFileAtomic(runFile(root), text);

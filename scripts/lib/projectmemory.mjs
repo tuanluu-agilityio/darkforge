@@ -124,6 +124,7 @@ const archiveText = (root, n) => load(archiveFile(root, n)).text || `# Phase ${n
 /**
  * Add lines under `## Phase <phase>` of chief.md (created with the title `# Chief log`). Past 80 lines the oldest
  * entries of the oldest phase sections, the current one too when it alone is over, move to archive/phase-<phase>.md.
+ * A line the section already has is not added again.
  */
 export function appendChiefLog(root, phase, lines) {
   const add = (lines ?? []).flatMap((l) => String(l).split(/\r?\n/)).map(clean).filter((l) => l.trim());
@@ -132,7 +133,8 @@ export function appendChiefLog(root, phase, lines) {
     const c = parseChief(text);
     let sec = c.sections.find((s) => s.k === phase);
     if (!sec) c.sections.push((sec = { heading: `## Phase ${phase}`, k: phase, entries: [] }));
-    sec.entries.push(...add);
+    // A step that was interrupted while it wrote its records writes them again.
+    sec.entries.push(...add.filter((l) => !sec.entries.includes(l)));
     const moved = new Map();
     // Oldest first: reviewed phases in review order, then the others in file order, the current phase last.
     const reviewed = reviewedPhases(root);

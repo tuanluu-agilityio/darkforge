@@ -83,7 +83,7 @@ const readText = (root, rel) => {
  * autoDecision, decider (system text), note, now, git1, base, localMode. `carry` is the run.current of an interrupted
  * step, else null. A step may return { stop: reason } to end the run.
  *
- * run.phases[n]: go, brief and log of the chief's GO; manager (session id); questions [{ id, text }] put to the owner;
+ * run.phases[n]: go ("new" until the plan branch is open, then true), brief and log of the chief's GO; manager (session id); questions [{ id, text }] put to the owner;
  * asks (decisions made since the last of them); the rest is the review's (phasereview.mjs). run.restructured: the roadmap was changed since the last GO.
  */
 export function projectSteps(ctx) {
@@ -93,6 +93,7 @@ export function projectSteps(ctx) {
   const phase = (n) => getRun().phases[n] ?? {};
   const savePhase = (n, patch) => save({ phases: { ...getRun().phases, [n]: { ...phase(n), ...patch } } });
   const cur = (patch) => save({ current: { ...(getRun().current ?? {}), ...patch } });
+  const head = () => git1(["rev-parse", "HEAD"]).stdout.trim();
   const dirty = (...paths) => git1(["status", "--porcelain", "--", ...paths]).stdout.trim() !== "";
 
   /** Commit what changed under `paths` on the current branch. */
@@ -219,7 +220,7 @@ export function projectSteps(ctx) {
     return { refused: oneLine(last) };
   }
 
-  /** The memory-bank records of a step that is about to finish, committed on its branch. */
+  /** The memory-bank records of a step that is about to finish, committed on its branch. Interrupted, it can be done again. */
   function recordBranch(n, { log, ...row }) {
     const run = getRun();
     appendChiefLog(root, n, log);
@@ -261,23 +262,26 @@ export function projectSteps(ctx) {
     return kept;
   }
 
+  /** What the owner's requests wrote to the memory bank of the open roadmap branch, as commits of its own. */
+  const OWNER_RECORDS = "docs: owner records";
+
   /**
    * Undo the roadmap edit and drop the branch: { kept }, where a copy of the edit is (or ""), or { stop }. Owner's
    * answers written to the memory bank meanwhile move to the base; a branch with anything else uncommitted on it stays.
+   * Records of a roadmap change that the engine was writing when it died (run.current.recording) go with the branch.
    */
   function dropRoadmap(id) {
     const branch = roadmapBranch(id);
     const on = git1(["branch", "--show-current"]).stdout.trim();
     if (on !== branch) return { stop: `${id} is active, but ${on || "a detached HEAD"} is checked out; switch to ${branch} and start darkforge run --all again` };
     const kept = undoRoadmap(id);
-    const head = () => git1(["rev-parse", "HEAD"]).stdout.trim();
-    const start = head();
-    commit(["memory-bank"], "docs: owner records");
-    const records = head();
+    commit(["memory-bank"], getRun().current?.recording ? "docs: unfinished records" : OWNER_RECORDS);
+    const log = outputLines(git1(["log", "--reverse", "--no-merges", "--format=%H %s", "HEAD", "--not", ctx.base, `refs/heads/${config.git.baseBranch}`]));
+    const records = log.filter((l) => l.slice(l.indexOf(" ") + 1) === OWNER_RECORDS).map((l) => l.split(" ", 1)[0]);
     let drop = !dirty(...DIRTY_PATHSPEC);
     const parked = parkTask(root, id, { reason: "roadmap step" });
     if (!parked.ok) return { stop: `${id} cannot be left: ${oneLine(parked.message)}` };
-    if (records !== start && git1(["cherry-pick", records]).code !== 0) {
+    if (records.length && git1(["cherry-pick", ...records]).code !== 0) {
       git1(["cherry-pick", "--abort"]);
       drop = false;
     }
@@ -356,6 +360,8 @@ export function projectSteps(ctx) {
       if (after === before) problems.push("docs/roadmap.md was not changed");
       problems.push(...restructureProblems(before, after, spec, plannedPhases(), waitingIds(root), waitingPhases(root)));
       if (!problems.length) {
+        commit(["memory-bank"], OWNER_RECORDS);
+        cur({ recording: true });
         commit([ROADMAP_PATH], `docs: roadmap change before phase ${n}`);
         recordBranch(n, {
           id, branch: roadmapBranch(id), agent: "chief", model: chiefModel, where: `Roadmap changed before phase ${n} (${id}, run ${getRun().id}).`,
@@ -366,14 +372,14 @@ export function projectSteps(ctx) {
       }
     }
 
+    if (report?.kind === "GO") {
+      // First of all, so that no later run pays for it again. A manager session from before this GO knows another brief.
+      savePhase(n, { go: "new", brief: report.brief, log: report.log, manager: null });
+      save({ restructured: false });
+    }
     const left = dropRoadmap(id);
     if (left.stop) return left;
-    if (report?.kind === "GO") {
-      // A manager session from before this GO knows another brief.
-      savePhase(n, { go: true, brief: report.brief, log: report.log, manager: null });
-      save({ restructured: false });
-      return { go: true };
-    }
+    if (report?.kind === "GO") return { go: true };
     if (problems.length) {
       const copy = left.kept && ` (its version: ${left.kept})`;
       askPhase(n, `the chief's roadmap change was discarded: ${problems[0]}${copy}; its reason: ${report.detail}`, "the owner decides whether the roadmap changes");
@@ -452,6 +458,9 @@ export function projectSteps(ctx) {
     if (found.length) return { first: found[0], text: found.join("\n") };
     const memory = memoryStop(`task/P${n}-plan`, memoryProblems(root, n));
     if (memory) return memory;
+    // The result of a check that an interrupted run had finished, when the plan is still the one that was checked.
+    const { checked } = getRun().current;
+    if (checked && !dirty(...PLAN_PATHS) && git1(["diff", "--quiet", checked.at, "HEAD", "--", ...PLAN_PATHS]).code === 0) return checked.result;
     const assumptions = getRun().current.assumptions ?? [];
     const report = await ask(
       {
@@ -473,7 +482,9 @@ export function projectSteps(ctx) {
       askPhase(n, `the plan checker of phase ${n} gave no readable report`, "the owner checks why the session cannot finish");
       return null;
     }
-    return report.approved ? { ok: true } : { first: report.blocking[0], text: report.text.trim() };
+    const result = report.approved ? { ok: true } : { first: report.blocking[0], text: report.text.trim() };
+    cur({ checked: { at: head(), result } });
+    return result;
   }
 
   /** Send problems back to the manager; past the fix rounds the chief decides, for one last round. False when the phase was set aside. */
@@ -490,7 +501,7 @@ export function projectSteps(ctx) {
       if (!d) return false;
       todo = `Decision ${d.id}: ${d.choice}. It is in memory-bank/decisions.md.\n${todo}`;
     }
-    cur({ step: "manager", round, todo });
+    cur({ step: "manager", round, todo, checked: null });
     return true;
   }
 
@@ -508,6 +519,7 @@ export function projectSteps(ctx) {
       askPhase(n, opened.message, opened.condition);
       return {};
     }
+    if (phase(n).go === "new") savePhase(n, { go: true });
     while (getRun().current.step !== "finish") {
       if (getRun().current.step === "manager") {
         // Before a session is paid for. Rule 5 is about plans, which a draft on this branch may have changed.
@@ -558,7 +570,7 @@ export function projectSteps(ctx) {
       return {};
     }
     const started = git1(["rev-parse", "--verify", "-q", `refs/heads/task/${id}-plan`]).code === 0;
-    if (!(phase(n).go && started)) {
+    if (phase(n).go !== "new" && !(phase(n).go && started)) {
       const r = await startPhase(n);
       if (!r.go) return r;
     }
@@ -568,7 +580,7 @@ export function projectSteps(ctx) {
   return {
     planPhase,
     decide,
-    reviewPhase: reviewSteps({
+    ...reviewSteps({
       ctx, ask, part, askPhase, decide, settled, finishStep, recordBranch, memoryStop, commit, phase, savePhase, cur, startCommit,
       managerText: MANAGER, chiefText: `${CHIEF_ROLE} docs/spec.md is locked. ${NEVER} The owner's answers are in memory-bank/decisions.md.`, managerModel, chiefModel,
     }),

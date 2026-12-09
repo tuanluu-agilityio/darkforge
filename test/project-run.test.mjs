@@ -5,9 +5,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { main } from "../scripts/darkforge.mjs";
 import { collect } from "../scripts/lib/dashboard.mjs";
-import { resetRunner } from "../scripts/lib/exec.mjs";
+import { resetRunner, setRunner } from "../scripts/lib/exec.mjs";
 import { applyInit } from "../scripts/lib/init.mjs";
 import { specHash } from "../scripts/lib/project.mjs";
 import { lintMemory } from "../scripts/lib/memory.mjs";
@@ -2238,4 +2239,253 @@ test("limit: a session that is refused for ever stops the run after at most 8 da
     // The last one is the end of the run.
     assert.equal(notes.length, known ? 2 : 3, notes.join("\n"));
   }
+});
+
+// ---------- the engine dies, the next --all goes on ----------
+
+const DIES = () => {
+  throw new Error("engine died");
+};
+/** projectSteps whose finishAndWait dies once, before the finish of `id`. */
+const dyingFinish = (id) => {
+  let armed = true;
+  return (ctx) => projectSteps({ ...ctx, finishAndWait: async (x, ...rest) => {
+    if (armed && x === id) {
+      armed = false;
+      DIES();
+    }
+    return ctx.finishAndWait(x, ...rest);
+  } });
+};
+const RESUMES = [
+  ["chief", "roadmap", "chief", "chief"],
+  ["manager", "plan", "manager", "manager"],
+  ["plan-check", "plan", "check", "plan-check"],
+  ["finish P1", "plan", "finish", null],
+  ["review", "review", "review", "review"],
+  ["verify", "review", "verify", "verify"],
+  ["end", "review", "end", "end"],
+  ["fix", "review", "fix", "fix"],
+  ["finish P1R", "review", "finish", null],
+  ["merge", "merge", "finish", null],
+];
+for (const [at, kind, step, repeated] of RESUMES) {
+  test(`resume: the engine dies at ${at}: the next --all goes on there and repeats no finished session`, async (t) => {
+    // Phase 1 is planned here, its first review asks for a fix. The wait for a merge needs a PR.
+    const { root } = kind === "merge" ? autoHub(t, { tasks: { "001": "none" }, queuePolls: 1 }) : { root: projectRepo(t, { phases: { 1: "none" }, planned: {} }) };
+    const dies = first((o) => o.step === at && (kind !== "review" || isReview(o)), DIES);
+    const s = everyone((o, r) => dies(o, r) ?? (kind !== "merge" && o.step === "end" && o.task === "P1R" ? { reportText: FIX } : undefined));
+    let waits = 0;
+    const sleep = async () => {
+      if (readRun(root).current?.task === "P1R" && !waits++) DIES();
+    };
+    const run = () => all(root, deps(s, factory, { sleep }));
+    const factory = at.startsWith("finish ") ? dyingFinish(at.slice(7)) : undefined;
+    const go = factory ? run : () => real(root, s, { sleep });
+    await assert.rejects(go(), /engine died/);
+    const died = readRun(root);
+    assert.deepEqual([died.status, died.current.kind, died.current.phase, died.current.step], ["crashed", kind, 1, step]);
+    const before = s.lines.length;
+    assert.equal((await go()).reason, "project done");
+    assert.equal(readRun(root).id, died.id);
+    const want = kind === "merge"
+      ? ["implement 001", "review 001", "review P1R", "verify P1R", "end P1R"]
+      : ["chief RM01", "manager P1", "plan-check P1", "implement 001", "review 001", "review P1R", "verify P1R", "end P1R", "fix P1R", "implement 101", "review 101", "review P1R2", "verify P1R2", "end P1R2"];
+    if (repeated) want.splice(before, 0, want[before - 1]);
+    assert.deepEqual(s.lines, want);
+    if (repeated) assert.ok(s.lines[before].startsWith(`${repeated} `));
+    assert.deepEqual(readRun(root).tasks.map((x) => x.id), kind === "merge" ? ["001"] : ["001", "101"]);
+    assert.deepEqual(lintMemory(root).problems, []);
+  });
+}
+
+/** The first write to a file whose path ends with `name`, once on() is true, dies. */
+function dieWriting(t, name, on = () => true) {
+  const write = fs.writeFileSync;
+  let armed = true;
+  t.mock.method(fs, "writeFileSync", (f, ...rest) => {
+    if (armed && String(f).replaceAll("\\", "/").endsWith(name) && on()) {
+      armed = false;
+      DIES();
+    }
+    return write(f, ...rest);
+  });
+}
+
+/** The command line that `match`es runs, then the engine dies: no command runs any more until resetRunner(). */
+function dieAfter(match) {
+  let dead = false;
+  setRunner((cmd, args, o = {}) => {
+    if (dead) DIES();
+    const r = spawnSync(cmd, args, { cwd: o.cwd, input: o.input, env: o.env, encoding: "utf8", shell: !!o.shell, windowsHide: true });
+    dead = match([cmd, ...args].join(" "));
+    if (dead) DIES();
+    return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+  });
+}
+
+const restructured = (o, r) => {
+  if (o.step !== "chief" || /not available/.test(o.prompt)) return undefined;
+  put(r, "docs/roadmap.md", read(r, "docs/roadmap.md").replace("Estimate: 1000", "Estimate: 2000"));
+  return { reportText: "RESTRUCTURE: larger than thought" };
+};
+
+test("resume: the engine dies between a local merge and the state write, for roadmap, plan and review branches", async (t) => {
+  for (const branch of ["task/RM01-roadmap", "task/P1-plan", "task/P1R-review"]) {
+    const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+    const s = everyone(restructured);
+    dieAfter((l) => l.startsWith(`git merge --no-ff ${branch} `));
+    await assert.rejects(real(root, s), /engine died/);
+    resetRunner();
+    assert.equal(git(root, "branch", "--show-current"), "main");
+    assert.equal((await real(root, s)).reason, "project done");
+    assert.deepEqual(s.lines, ["chief RM01", "chief RM02", "manager P1", "plan-check P1", "implement 001", "review 001", "review P1R", "verify P1R", "end P1R"]);
+    assert.equal(git(root, "log", "--merges", "--format=%s", "main").split(/\r?\n/).length, 4);
+    assert.deepEqual(branches(root), ["main"]);
+  }
+});
+
+test("resume: a run that ends right after the chief's GO does not ask the chief again", async (t) => {
+  for (const match of [(l) => l === "git branch -D task/RM01-roadmap", (l) => l === "git switch -c task/P1-plan main"]) {
+    const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+    const s = planners();
+    dieAfter(match);
+    await assert.rejects(plan(root, s), /engine died/);
+    resetRunner();
+    assert.equal((await plan(root, s)).reason, "project done");
+    assert.deepEqual(steps(s), ["chief", "manager", "plan-check", "implement", "review"]);
+    assert.match(s.of("manager")[0].prompt, /brief 1/);
+  }
+});
+
+test("resume: a stop after the plan check does not pay for it again; a plan changed meanwhile is checked", async (t) => {
+  for (const changed of [false, true]) {
+    const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+    const s = planners((o, r) => {
+      if (o.step === "plan-check" && s.of("plan-check").length === 1) writeRequest(r, "stop");
+      return undefined;
+    });
+    assert.equal((await plan(root, s)).reason, "stopped by owner");
+    if (changed) {
+      fs.appendFileSync(path.join(root, "docs/tasks/001-t001.md"), "more\n");
+      commit(root, "owner's edit");
+    }
+    assert.equal((await plan(root, s)).reason, "project done");
+    assert.equal(s.of("plan-check").length, changed ? 2 : 1);
+    assert.equal(s.of("manager").length, 1);
+  }
+});
+
+test("resume: the engine dies while a roadmap change is recorded: no row of it reaches the base, the owner's answer does", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  // The answer is handled before the chief's second report, which restructures.
+  const s = planners((o, r) => {
+    if (o.step !== "chief") return undefined;
+    if (s.of("chief").length === 2) return restructured(o, r);
+    writeRequest(r, "answer", { q: "Q-09", text: "blue" });
+    return { reportText: "well" };
+  });
+  dieWriting(t, "memory-bank/activeContext.md", () => git(root, "branch", "--show-current") === "task/RM01-roadmap" && /^\| RM01 \|/m.test(read(root, "memory-bank/progress.md")));
+  await assert.rejects(plan(root, s), /engine died/);
+  t.mock.restoreAll();
+  assert.equal((await plan(root, planners())).reason, "project done");
+  assert.doesNotMatch(progressOf(root), /^\| RM01 \|/m);
+  assert.equal(read(root, "docs/roadmap.md"), roadmapText({ 1: "none" }));
+  assert.equal(git(root, "show", "main:memory-bank/decisions.md").match(/Answer to Q-09: blue/g).length, 1);
+  assert.deepEqual(branches(root), ["main"]);
+});
+
+test("resume: the engine dies while a plan's or a review's records are written: none is doubled or half", async (t) => {
+  for (const [name, row1] of [["activeContext.md", "P1"], ["backlog.md", null], ["activeContext.md", "P1R"], ["archive/phase-1.md", "P1R"]]) {
+    const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+    const s = everyone((o) => (o.step === "review" && isReview(o) ? { reportText: "APPROVED\nsrc/a.js:1 typo should-fix\nALL CHECKS PASSED" } : undefined));
+    dieWriting(t, `memory-bank/${name}`, () => !row1 || new RegExp(`^\\| ${row1} \\|`, "m").test(read(root, "memory-bank/progress.md")));
+    await assert.rejects(real(root, s), /engine died/);
+    t.mock.restoreAll();
+    const before = s.lines.length;
+    assert.equal((await real(root, s)).reason, "project done");
+    assert.equal(s.lines.length, row1 === "P1" ? 8 : before, s.lines.join());
+    const count = (rel, re) => (read(root, rel).match(re) ?? []).length;
+    assert.deepEqual([count("memory-bank/chief.md", /- start of 1/g), count("memory-bank/chief.md", /- P1R: /g), count("memory-bank/backlog.md", /typo/g)], [1, 1, 1]);
+    assert.deepEqual([count("memory-bank/progress.md", /^\| P1R \|/gm), count("memory-bank/archive/phase-1.md", /^\| 001 \|/gm), count("memory-bank/systemPatterns.md", /## After phase 1/g)], [1, 1, 1]);
+    assert.deepEqual(lintMemory(root).problems, []);
+  }
+});
+
+test("resume: a stop while the PR of a passed review waits: the next run says that the phase is reviewed, once", async (t) => {
+  const { root } = autoHub(t, { tasks: { "001": "none" }, queuePolls: 3, config: { run: { mergeWaitMinutes: 5 } } });
+  const notes = [];
+  const extra = {
+    notify: (...a) => notes.push(a.join(": ")),
+    sleep: async () => {
+      if (readRun(root).current?.task === "P1R" && !exists(root, ".git/once")) {
+        put(root, ".git/once", "");
+        writeRequest(root, "stop");
+      }
+    },
+  };
+  assert.equal((await real(root, everyone(), extra)).reason, "stopped by owner");
+  assert.ok(!notes.some((n) => n.includes("phase 1 reviewed")));
+  assert.equal((await real(root, everyone(), extra)).reason, "project done");
+  assert.equal(notes.filter((n) => n.includes("phase 1 reviewed")).length, 1);
+});
+
+test("resume: a review PR that the owner gave up is asked about; with the branch deleted the review starts anew", async (t) => {
+  const { root } = autoHub(t, { tasks: { "001": "none" }, queuePolls: 1000, config: { run: { mergeWaitMinutes: 1 } } });
+  // The task's PR merges; the review's never does.
+  const s = everyone();
+  assert.equal((await real(root, s)).reason, "waiting for PR merge");
+  git(root, "fetch", "-q", "origin");
+  git(root, "merge", "-q", "--no-ff", "-m", "Merge", "task/001-t001");
+  git(root, "push", "-q", "origin", "main");
+  assert.equal((await real(root, s)).reason, "waiting for PR merge");
+  assert.equal(readRun(root).current.task, "P1R");
+  git(root, "switch", "-q", "task/P1R-review");
+  git(root, "commit", "-q", "--allow-empty", "-m", "given up");
+  git(root, "switch", "-q", "main");
+  s.lines.length = 0;
+  assert.equal((await real(root, s)).reason, "waiting on owner: Q-01");
+  assert.match(questions(root)[0], /task\/P1R-review has the records of a review that was not merged/);
+  git(root, "branch", "-q", "-D", "task/P1R-review");
+  git(root, "push", "-q", "origin", "--delete", "task/P1R-review");
+  assert.deepEqual(s.lines, []);
+  writeRequest(root, "answer", { q: "Q-01", text: "deleted" });
+  await real(root, s);
+  assert.deepEqual(s.lines, ["review P1R", "verify P1R", "end P1R"]);
+});
+
+// ---------- project budget ----------
+
+test("project budget: counted over runs from the first --all start; a raised value lets the run go on", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: ONE, run: { projectBudgetTokens: 100 } });
+  const spend = (r, tokens) => fs.appendFileSync(path.join(r, ".darkforge", "ledger.jsonl"), `${JSON.stringify({ task: "001", tokens })}\n`);
+  spend(root, 5000);
+  const s = sessions((o, r) => {
+    spend(r, 30);
+    if (o.step === "implement" && o.task === "001") writeRequest(r, "stop");
+  });
+  assert.equal((await all(root, deps(s))).reason, "stopped by owner");
+  assert.equal(readRun(root).projectSpentStart, 5000);
+  // A plain run counts and does not check; a new approval does not start the count again.
+  assert.equal((await runEngine(root, { once: true }, deps(s))).reason, "task done (once)");
+  spend(root, 40);
+  put(root, ".darkforge/approval.json", JSON.stringify({ ...JSON.parse(read(root, ".darkforge/approval.json")), id: "A2" }));
+  commit(root, "A2");
+  const r = await all(root, deps(s));
+  assert.deepEqual([r.reason, r.status, readRun(root).projectSpentStart], ["project budget reached", "stopped", 5000]);
+  assert.deepEqual(s.lines, ["implement 001", "review 001"]);
+  const config = JSON.parse(read(root, ".darkforge/config.json"));
+  put(root, ".darkforge/config.json", JSON.stringify({ ...config, run: { ...config.run, projectBudgetTokens: 1000 } }));
+  commit(root, "more");
+  assert.equal((await all(root, deps(s))).reason, "project done");
+});
+
+test("project budget: reached by a session that hit the usage limit, the run stops instead of waiting", async (t) => {
+  const root = projectRepo(t, { ...ONE_TASK, run: { projectBudgetTokens: 100 } });
+  const c = clock();
+  const s = planners((_o, r) => {
+    fs.appendFileSync(path.join(r, ".darkforge", "ledger.jsonl"), `${JSON.stringify({ task: "001", tokens: 150 })}\n`);
+    return LIMIT;
+  });
+  assert.deepEqual([(await all(root, deps(s, fakeSteps(), timed(c)))).reason, c.sleeps], ["project budget reached", []]);
 });

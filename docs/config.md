@@ -28,10 +28,14 @@ Project config lives in `.darkforge/config.json`. Only `schemaVersion` is requir
 | `git.mergeMethod` | `"merge"` \| `"squash"` \| `"rebase"` | `"merge"` | How pull requests are merged. |
 | `git.autoMerge` | boolean | `false` | Merge automatically when checks pass. |
 | `superpowers` | `"auto"` \| `"off"` | `"auto"` | Use the superpowers plugin when installed, or never. |
-| `run.projectBudgetTokens` | number | `0` | Token limit for the whole project since its approval; `0` = none. Written by `darkforge project approve`; used by whole-project runs (a later release). |
-| `run.spikes` | `"ask"` \| `"auto"` | `"ask"` | `"auto"`: a whole-project run may spike unknowns while planning a phase; `"ask"`: it asks first. Written by `darkforge project approve`; used by whole-project runs (a later release). |
+| `run.projectBudgetTokens` | number | `0` | Token limit for the whole project; `0` = none. Written by `darkforge project approve`. A whole-project run (`darkforge run --all`) counts the tokens in the ledger since the first `--all` start after the approval, across stops and restarts and including plain runs in between, and stops with `project budget reached` when they reach it. Raise it to go on. |
+| `run.spikes` | `"ask"` \| `"auto"` | `"ask"` | Written by `darkforge project approve`. Meant to let a whole-project run spike unknowns while it plans a phase (`"auto"`) or ask first (`"ask"`). `"auto"` has no effect yet: an unknown becomes a question, as with `"ask"`. |
+| `run.chiefModel` | string | `""` | Model of the chief sessions of a whole-project run; empty = the model of `routing.high.reviewer`. |
+| `run.waitOnLimit` | boolean | `true` | Only with `darkforge run --all`: when a session hits the usage limit, the run waits (status `waiting`) and then starts the same session again. It waits until one minute after the known reset time, or, without one, 30 minutes doubling up to 5 hours; a reset more than 8 days ahead is ignored, and the waits for one session stop after 8 days in all. You are notified when a wait starts. The run stops if the checkout changes during the wait. `false`, or a run without `--all`, stops with `usage limit`. See the user guide, "Running a whole project". |
+| `run.mergeWaitMinutes` | number | `60` | How long a whole-project run waits for a pull request that merges later (auto-merge, merge queue), looking once a minute, before it stops with `waiting for PR merge`. |
+| `run.maxPhaseReviews` | number | `3` | Reviews of one phase that did not pass, counted since the owner was last asked about it, before a whole-project run asks the owner instead of writing more fix tasks. |
 
-The other `run` fields are described in the [user guide](user-guide.md).
+The other `run` fields are described in the [user guide](user-guide.md). Keep `.darkforge/runs/` out of `run.denyRead`: run sessions read the long parts of their prompts from `.darkforge/runs/<run id>/`. `darkforge doctor` warns about a glob that covers it.
 
 Default routing:
 

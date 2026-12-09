@@ -195,6 +195,10 @@ test('plan-project: interview, documents, prototype, spikes, approval, in that o
   for (const s of ['never `git add -A`', 'exactly one phase', 'Estimate', 'df run --all']) assert.ok(t.includes(s), `plan-project lacks "${s}"`);
 });
 
+test('plan-project: live D6: an Estimate counts tokens as the ledger does, cache reads included', () => {
+  assert.match(read('plan-project'), /^- Estimate: tokens as the ledger counts them \(input, output, cache writes and cache reads;/m);
+});
+
 test('plan-phase: a roadmap section is the input when the project has a roadmap', () => {
   assert.ok(read('plan-phase').includes('docs/roadmap.md'));
 });

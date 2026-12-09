@@ -122,7 +122,7 @@ test("config: run defaults", () => {
   const r = loadConfig(tmpProject({ schemaVersion: 1 }));
   assert.ok(r.ok);
   assert.deepEqual(r.config.run, {
-    autonomy: "decide-safe", budgetTokens: 0, projectBudgetTokens: 0, spikes: "ask", sessionTimeoutMinutes: 45, stallWarnMinutes: 10, allowPush: false, allowWeb: false,
+    autonomy: "decide-safe", budgetTokens: 0, projectBudgetTokens: 0, spikes: "ask", chiefModel: "", waitOnLimit: true, mergeWaitMinutes: 60, maxPhaseReviews: 3, sessionTimeoutMinutes: 45, stallWarnMinutes: 10, allowPush: false, allowWeb: false,
     denyRead: [], keepPlugins: ["darkforge"], sessionMaxUsd: 0, pluginDir: "", claudeCommand: "claude",
     maxRestarts: 5, restartDelaySeconds: 45, minFreeMb: 500,
   });
@@ -149,4 +149,14 @@ test("run.projectBudgetTokens and run.spikes: defaults and validation", () => {
   assert.ok(/run\.spikes must be one of "ask", "auto"/.test(bad.error));
   assert.ok(/run\.projectBudgetTokens/.test(bad.error));
   assert.equal(load({ run: { spikes: "auto", projectBudgetTokens: 5 } }).config.run.spikes, "auto");
+});
+
+test("run.chiefModel, waitOnLimit, mergeWaitMinutes, maxPhaseReviews: defaults and types", () => {
+  const load = (run) => loadConfig(tmpProject({ schemaVersion: 1, run }));
+  const d = load({}).config.run;
+  assert.deepEqual([d.chiefModel, d.waitOnLimit, d.mergeWaitMinutes, d.maxPhaseReviews], ["", true, 60, 3]);
+  const bad = load({ chiefModel: 1, waitOnLimit: "yes", mergeWaitMinutes: "60", maxPhaseReviews: null });
+  assert.equal(bad.ok, false);
+  for (const f of ["chiefModel", "waitOnLimit", "mergeWaitMinutes", "maxPhaseReviews"]) assert.match(bad.error, new RegExp(`run\\.${f} must be`));
+  assert.equal(load({ chiefModel: "opus", waitOnLimit: false, mergeWaitMinutes: 5, maxPhaseReviews: 1 }).config.run.chiefModel, "opus");
 });

@@ -602,6 +602,18 @@ test("merge: plan branch with docs only merges", () => {
   assert.ok(f.lines().includes("git merge --no-ff task/P3-plan -m Merge task/P3-plan"));
 });
 
+test("merge refused: a roadmap branch of a whole-project run changes a non-doc file", () => {
+  const merge = (diff) => {
+    const root = idProject("RM01");
+    fake({ "git branch --show-current": { stdout: "task/RM01-roadmap\n" }, "git diff --name-only --no-renames main...HEAD": { stdout: diff } });
+    return mergeTask(root, "RM01", { title: "Roadmap" });
+  };
+  const bad = merge(PLAN_DOCS + "src/a.js\n");
+  assert.equal(bad.ok, false);
+  assert.match(bad.message, /a plan branch may change only .*also changed: src\/a\.js$/);
+  assert.equal(merge(PLAN_DOCS + "docs/roadmap.md\n").ok, true);
+});
+
 test("plan guard applies only to task/P<N>-plan", () => {
   for (const [id, branch] of [["12", "task/12-plan"], ["P3R", "task/P3R-review"], ["P3", "task/P3-planning"]]) {
     const root = idProject(id);

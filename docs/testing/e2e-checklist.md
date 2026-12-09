@@ -32,6 +32,17 @@ In the repository of run A, or a fresh one after `/darkforge:init`:
 - [ ] After your yes, `task/P0-plan` and `task/P0A-approve` are merged; `.darkforge/config.json` holds the decision rights you gave.
 - [ ] `darkforge project status` prints `approval: valid (A1, ...)`; after an edit to `docs/spec.md` it prints `approval: changed (docs/spec.md)`. Undo the edit.
 
+## Run C: whole-project run
+
+A small project, planned and approved as in run A2: two phases, one requirement whose choice is on the `Never decide alone` list and left open, `run.sessionMaxUsd` 8. It costs tokens.
+
+- [ ] `darkforge run --all --budget 3000000` from a terminal: the chief's phase start, the manager, the plan checker and the tasks of phase 1 run; `task/P1-plan` is merged; no `task/RM<nn>-roadmap` branch is left unless the roadmap changed.
+- [ ] The open choice ends with `waiting on owner: Q-NN`, the question blocks its phase or task (Blocks cell), and `docs/spec.md` is unchanged.
+- [ ] Answer in the dashboard's "Waiting on you" card, then `darkforge run --all` again: the step continues with the answer, and the run ends with `project done`.
+- [ ] Each phase has a `done` review row, `docs/testing/phase-N-acceptance.md`, a `## After phase N` handoff in `memory-bank/systemPatterns.md` and `memory-bank/archive/phase-N.md`; phase 2's evidence also holds phase 1's checks; `darkforge memory lint` prints `memory: ok`.
+- [ ] The run summary has a section per phase with the manual checks "for you to check".
+- [ ] Record the time, the tokens per role (`darkforge ledger report`) and every deviation in the spec's live findings.
+
 ## Run B: with superpowers
 
 Install superpowers; write a two-task plan with its planning skill into `docs/superpowers/plans/` and leave it uncommitted.

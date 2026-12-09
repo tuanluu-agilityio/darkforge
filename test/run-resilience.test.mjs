@@ -314,7 +314,7 @@ test("supervisor: the token budget carries over a restart", async (t) => {
 });
 
 /** attempt() of an engine killed from outside: run.json keeps `running` with a pid that no longer exists. */
-function silentDeaths(root, times, thenCode = 0, onAttempt = () => {}) {
+function silentDeaths(root, times, thenCode = 0, onAttempt = () => {}, status = "running") {
   let n = 0;
   const attempt = async () => {
     n += 1;
@@ -323,7 +323,7 @@ function silentDeaths(root, times, thenCode = 0, onAttempt = () => {}) {
       writeRun(root, { status: thenCode === 0 ? "done" : "stopped", reason: "phase done", pid: 999999, restart: null });
       return { code: thenCode, pid: 999999 };
     }
-    writeRun(root, { id: "r9", status: "running", reason: null, pid: 999999, current: { task: "001", step: "review" } });
+    writeRun(root, { id: "r9", status, reason: null, pid: 999999, current: { task: "001", step: "review" } });
     return { code: 1, pid: 999999 };
   };
   attempt.count = () => n;
@@ -343,6 +343,30 @@ test("supervisor: an engine that dies without a word is marked crashed, then res
   assert.deepEqual(waiting.restart, { n: 1, max: 5, at: "2026-12-05T01:00:45.000Z" });
   assert.equal(waiting.supervisorPid, process.pid);
   assert.equal(waiting.current.step, "review", "the open step is kept for the restart");
+});
+
+test("supervisor: a dead engine's claude session is stopped before the restart, and the end of its session with limits is noted", async (t) => {
+  const root = project(t);
+  let waiting = null;
+  const killed = [];
+  const deaths = silentDeaths(root, 1);
+  const attempt = async () => {
+    const r = await deaths();
+    if (r.code === 1) writeRun(root, { current: { task: "001", step: "review", sessionPid: 5555 }, limited: { step: "review" } });
+    return r;
+  };
+  const d = sup(attempt, { onSleep: () => (waiting = readRun(root)), alive: (p) => p === 5555, kill: (p) => killed.push(p) });
+  assert.equal(await superviseRun(root, d), 0);
+  assert.deepEqual(killed, [5555]);
+  assert.equal(waiting.current.sessionPid, null);
+  assert.equal(waiting.limited.until, "2026-12-05T01:00:00.000Z");
+});
+
+test("supervisor: an engine that dies while it waits for the usage limit is restarted", async (t) => {
+  const root = project(t);
+  const attempt = silentDeaths(root, 1, 0, () => {}, "waiting");
+  assert.equal(await superviseRun(root, sup(attempt)), 0);
+  assert.equal(attempt.count(), 2);
 });
 
 test("supervisor: gives up after run.maxRestarts crashes in a row, with growing delays, and says why", async (t) => {
@@ -492,6 +516,16 @@ test("run status: a live engine reads running", async (t) => {
   const root = project(t);
   writeRun(root, { id: "r1", status: "running", pid: process.pid });
   assert.match(await statusOut(root), /^run r1: running\n/);
+});
+
+test("a run that waits for the usage limit is active: status with date and time, no second run, a stop request", async (t) => {
+  const root = project(t);
+  writeRun(root, { id: "r1", status: "waiting", pid: process.pid, waitUntil: new Date(2026, 11, 9, 5, 4).toISOString() });
+  assert.match(await statusOut(root), /^run r1: waiting until 2026-12-09 05:04\n/);
+  await assert.rejects(runEngine(root, {}, deps(sessions(), { pid: 999998 })), /another run is active/);
+  assert.deepEqual(stopRun(root), { ok: true, message: "stop requested" });
+  writeRun(root, { pid: 999999 });
+  assert.match(await statusOut(root), /^run r1: stale /);
 });
 
 test("run status: a crashed run shows its reason and the pending restart", async (t) => {

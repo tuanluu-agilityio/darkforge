@@ -46,10 +46,16 @@ const RIGHTS = [
 function parseRights(lines) {
   const rights = {};
   const rightsErrors = [];
-  const items = lines.map((l) => l.match(/^\s*[-*]\s+([^:]+?)\s*:(.*)$/)).filter(Boolean);
+  const items = lines.map((l, i) => {
+    const m = l.match(/^\s*[-*]\s+([^:]+?)\s*:(.*)$/);
+    // A list that wraps to the next line, or ends in a comma, would be read as its first part only.
+    const next = lines[i + 1] ?? "";
+    return m && { 1: m[1], 2: m[2], wrapped: /,\s*$/.test(m[2]) || (/^\s+\S/.test(next) && !/^\s*[-*]\s/.test(next)) };
+  }).filter(Boolean);
   for (const { key, label, allowed, parse } of RIGHTS) {
-    const values = items.filter((m) => m[1].toLowerCase() === label.toLowerCase()).map((m) => m[2].trim());
-    rights[key] = values.length === 1 ? parse(values[0]) : null;
+    const matching = items.filter((m) => m[1].toLowerCase() === label.toLowerCase());
+    const values = matching.map((m) => m[2].trim());
+    rights[key] = values.length === 1 && !(key === "never" && matching.some((m) => m.wrapped)) ? parse(values[0]) : null;
     if (rights[key] === null) rightsErrors.push(`Decision rights: "${label}" is missing or not readable (${allowed})`);
   }
   rights.never ??= [];
@@ -121,6 +127,61 @@ export function readProject(root) {
 /** Problems that make the spec and the roadmap disagree with each other or with themselves. */
 export function lintProjectText(specText, roadmapText) {
   return lintParsed(parseSpec(specText), parseRoadmap(roadmapText));
+}
+
+const squash = (s) => s.replace(/\s+/g, " ").trim();
+const sameSet = (a, b) => {
+  const [x, y] = [new Set(a), new Set(b)];
+  return x.size === y.size && [...x].every((v) => y.has(v));
+};
+
+/**
+ * What a rewritten roadmap may not do (spec 5.2): the lint problems of the new one, a change of the Scope of a phase
+ * that is planned or built, a phase number used before, and a dropped acceptance check. `planned` holds the numbers
+ * of the phases that have a plan file; those count as used even when the old roadmap no longer lists them. A question
+ * in `open` (ids) that blocked a phase goes on blocking every requirement of that phase, wherever it is placed now. A phase in
+ * `waiting` ([{ n, id }]: the open question `id` set phase n aside) keeps its Scope and stays.
+ */
+export function restructureProblems(oldRoadmap, newRoadmap, spec, planned, open = [], waiting = []) {
+  const problems = lintProjectText(spec, newRoadmap);
+  const before = parseRoadmap(oldRoadmap);
+  const after = parseRoadmap(newRoadmap);
+  const oldNumbers = new Set(before.map((p) => p.n));
+
+  const scopeChanged = (n) => {
+    const old = before.find((p) => p.n === n);
+    const now = after.filter((p) => p.n === n);
+    return old && (now.length !== 1 || !sameSet(old.scope, now[0].scope));
+  };
+  for (const n of [...new Set(planned)].sort((a, b) => a - b)) {
+    if (scopeChanged(n)) problems.push(`phase ${n} is planned or built; its Scope may not change`);
+  }
+  for (const { n, id } of waiting) if (scopeChanged(n)) problems.push(`phase ${n} waits on ${id}; its Scope may not change`);
+
+  const top = Math.max(0, ...oldNumbers, ...planned);
+  for (const p of after) {
+    if (!oldNumbers.has(p.n) && p.n <= top) problems.push(`phase number ${p.n} was used before; a new phase takes the next free number`);
+  }
+
+  const blocks = (p) => p.blockedBy.join(" ").match(/\bQ-\d+\b/g) ?? [];
+  const unblocked = new Set();
+  for (const old of before) {
+    for (const q of blocks(old).filter((id) => open.includes(id))) {
+      for (const p of after) {
+        if (p.scope.some((r) => old.scope.includes(r)) && !blocks(p).includes(q)) unblocked.add(`phase ${p.n} must stay blocked by ${q}`);
+      }
+    }
+  }
+  problems.push(...unblocked);
+
+  const kept = new Set(after.flatMap((p) => p.acceptance.map(squash)));
+  const shown = new Set();
+  for (const check of before.flatMap((p) => p.acceptance)) {
+    if (kept.has(squash(check)) || shown.has(squash(check))) continue;
+    shown.add(squash(check));
+    problems.push(`acceptance check "${check}" was dropped`);
+  }
+  return problems;
 }
 
 /** The same for a project; [] when it has no spec or no roadmap. */

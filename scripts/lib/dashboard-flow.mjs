@@ -1,5 +1,7 @@
 // The task pipeline's state for the dashboard flow page: which step glows, what is done, which detours happened.
 // Pure function over already-collected data; every input is untrusted-shaped, so every access is guarded.
+import { isActive } from "./runfile.mjs";
+
 const MAIN = ["implement", "review", "finish"];
 const STEPS = ["implement", "decide", "review", "fix", "finish"];
 const POS = { implement: 0, decide: 0, review: 1, fix: 1, finish: 2 };
@@ -29,7 +31,7 @@ export function flowModel(d = {}) {
   const cur = obj(run?.current) ?? {};
   const steps = obj(cur.steps) ?? {};
 
-  const running = !!run && (run.status === "running" || run.status === "stopping");
+  const running = isActive(run);
   let mode, task, s = null, mainSession = false;
   if (running) {
     task = str(cur.task);

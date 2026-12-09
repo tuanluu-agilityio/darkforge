@@ -1,14 +1,15 @@
 // Task start and merge: the git/gh sequence around one task branch.
 // merge is the last safety net before code lands on the base branch: every precondition is
 // checked before any push, PR or merge command, and any failing step stops the sequence.
+import { syncBase } from "./basesync.mjs";
 import { findProjectRoot, loadConfig } from "./config.mjs";
 import { run } from "./exec.mjs";
 import { DIRTY_PATHSPEC, gateFresh } from "./gate.mjs";
 import { lintMemory } from "./memory.mjs";
 import { writeState } from "./state.mjs";
 
-const ID_RE = /^[A-Za-z0-9]+$/;
-const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+export const ID_RE = /^[A-Za-z0-9]+$/;
+export const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const MEMORY_FILES = ["memory-bank/progress.md", "memory-bank/activeContext.md"];
 const NO_REQUIRED_RE = /no required checks/i;
 const NO_CHECKS_RE = /no checks reported/i;
@@ -58,7 +59,8 @@ function config(root, { noPush = false } = {}) {
   return git;
 }
 
-const PLAN_ID_RE = /^P\d+$/i;
+/** The branches that carry only documents: a phase plan, and a roadmap change of a whole-project run. */
+const PLAN_BRANCH_RE = /^task\/(P\d+-plan|RM\d+-roadmap)$/i;
 const PLAN_DIRS = ["docs/", "memory-bank/"];
 /** The project approval branch (darkforge project approve): Node, never a model session, writes these two files there. */
 const APPROVE_BRANCH_RE = /^task\/P0A-approve$/i;
@@ -198,11 +200,16 @@ function prNumber(r) {
   return null;
 }
 
-/** Number of a merged PR from `branch` into the base whose head is `sha` (a value, or a function read only when there are PRs); else null. */
-function mergedPr(root, git, branch, sha) {
+/** The merged PRs from `branch` into the base: [number, head][]. */
+function mergedPrs(root, git, branch) {
   const list = run("gh", ["pr", "list", "--head", branch, "--base", git.baseBranch, "--state", "merged", "--json", "number,headRefOid", "--jq", '.[] | "\\(.number) \\(.headRefOid)"'], { cwd: root });
-  if (list.code !== 0) return null;
-  const prs = list.stdout.split(/\r?\n/).map((l) => l.trim().split(/\s+/)).filter(([n, sha]) => /^\d+$/.test(n ?? "") && sha);
+  if (list.code !== 0) return [];
+  return list.stdout.split(/\r?\n/).map((l) => l.trim().split(/\s+/)).filter(([n, sha]) => /^\d+$/.test(n ?? "") && sha);
+}
+
+/** Number of the one whose head is `sha` (a value, or a function read only when there are PRs); else null. */
+function mergedPr(root, git, branch, sha) {
+  const prs = mergedPrs(root, git, branch);
   if (!prs.length) return null;
   const head = typeof sha === "function" ? sha() : sha;
   return prs.find(([, s]) => s === head)?.[0] ?? null;
@@ -213,6 +220,13 @@ function mergedPrForHead(root, git, branch) {
   const n = mergedPr(root, git, branch, () => step(root, "git", ["rev-parse", "HEAD"]).stdout.trim());
   if (!n) return null;
   return step(root, "git", ["status", "--porcelain", "--", ...DIRTY_PATHSPEC]).stdout.trim() ? null : n;
+}
+
+/** Whether the local base has a merge commit of exactly this commit: the merge of a finish that was interrupted right after it. */
+export function mergedLocally(root, base, ref = "HEAD") {
+  const tip = run("git", ["rev-parse", "--verify", "-q", ref], { cwd: root }).stdout.trim();
+  const merges = run("git", ["log", "--merges", "--first-parent", "--format=%P", `${ref}..refs/heads/${base}`], { cwd: root });
+  return !!tip && merges.code === 0 && merges.stdout.split(/\r?\n/).some((l) => l.split(" ")[1] === tip);
 }
 
 /** Refuse unless all merge preconditions hold. Returns the branch name and the gated full SHA. */
@@ -242,11 +256,12 @@ function checkPreconditions(root, git, id) {
   // --no-renames: a rename out of a guarded path must show its old path too (plan-branch guard).
   const changed = step(root, "git", ["diff", "--name-only", "--no-renames", `${base}...HEAD`]).stdout.split(/\r?\n/).map((l) => l.trim());
   const missing = MEMORY_FILES.filter((f) => !changed.includes(f));
-  if (missing.length) {
+  // After an interrupted local merge the branch has no difference left: the merge then changes nothing, and the rest is done.
+  if (missing.length && !(!git.prFlow && mergedLocally(root, git.baseBranch))) {
     throw new Stop(`refused: memory bank not updated on this branch (vs ${base}); missing: ${missing.join(", ")}`);
   }
   const approving = APPROVE_BRANCH_RE.test(branch);
-  if (approving || (PLAN_ID_RE.test(id) && branch === `task/${id}-plan`)) {
+  if (approving || PLAN_BRANCH_RE.test(branch)) {
     const constraintsPath = gitPath(loadConfig(root).config.constraintsPath);
     const allowed = approving ? APPROVE_FILES : [];
     const extra = planBranchViolations(changed, constraintsPath, allowed);
@@ -299,23 +314,67 @@ function deleteMerged(root, branch) {
   return del.code === 0 ? "" : `; could not delete branch ${branch}: ${output(del) || `exit ${del.code}`}`;
 }
 
-/** After the PR merged: clear the task, switch to the updated base and drop the local task branch. */
-function cleanupAfterMerge(root, git, id, branch, n) {
+/** After the PR merged with head `landed`: clear the task, switch to the updated base and drop the local task branch (null: keep it). */
+function cleanupAfterMerge(root, git, id, branch, n, landed) {
   const base = git.baseBranch;
   writeState(root, { task: null, phase: null, lastTask: id });
   step(root, "git", ["switch", base]);
-  step(root, "git", ["pull", "--ff-only", git.remote, base]);
+  const synced = syncBase(root, git.remote, base, { landed });
+  if (!synced.ok) throw new Stop(synced.message);
   // gh pr merge --delete-branch may already have removed the local branch.
-  if (step(root, "git", ["branch", "--list", branch]).stdout.trim()) step(root, "git", ["branch", "-D", branch]);
+  if (branch && step(root, "git", ["branch", "--list", branch]).stdout.trim()) step(root, "git", ["branch", "-D", branch]);
   return { ok: true, message: `PR #${n} merged into ${base}; on ${base}, up to date` };
+}
+
+const contains = (root, commit, part) => run("git", ["merge-base", "--is-ancestor", part, commit], { cwd: root }).code === 0;
+
+/** The merged PR of `branch` with this head, or with a later one that contains it ("Update branch" on GitHub): [number, head]. */
+function mergedWith(root, git, branch, head) {
+  const prs = mergedPrs(root, git, branch);
+  const later = ([, sha]) => {
+    // After a squash the later head is on no branch; GitHub still hands it out by its id.
+    if (run("git", ["cat-file", "-e", `${sha}^{commit}`], { cwd: root }).code !== 0) run("git", ["fetch", "--quiet", git.remote, sha], { cwd: root });
+    return contains(root, sha, head);
+  };
+  return prs.find(([, sha]) => sha === head) ?? prs.find(later) ?? null;
+}
+
+/** Whether the remote base has the task's row: it gets there only with the task's work. A reused id has older rows. */
+function rowLanded(root, git, id) {
+  if (Object.hasOwn(REUSED_IDS, id) || run("git", ["fetch", "--quiet", git.remote, git.baseBranch], { cwd: root }).code !== 0) return false;
+  const progress = run("git", ["show", `${git.remote}/${git.baseBranch}:memory-bank/progress.md`], { cwd: root }).stdout;
+  // A plain run writes the row as "auto-merge pending", a phase review that did not pass as "changes required".
+  return progress.split(/\r?\n/).map((l) => l.split("|")).some((c) => c[1]?.trim() === id && /^\s*(done|changes required|.*pending.*)\s*$/i.test(c[5] ?? ""));
+}
+
+/**
+ * The local cleanup for a PR that was left to auto-merge or to a merge queue: null while the work of `branch` at
+ * `head` has not landed, else { ok, message }. A local branch with commits that did not land is kept.
+ */
+export function landPr(root, { id, branch, head }) {
+  let n = null;
+  try {
+    const git = config(root);
+    const pr = mergedWith(root, git, branch, head);
+    if (!pr && !rowLanded(root, git, id)) return null;
+    n = pr?.[0] ?? "(unknown)";
+    const tip = run("git", ["rev-parse", "--verify", "-q", `refs/heads/${branch}`], { cwd: root }).stdout.trim();
+    const whole = tip && (tip === pr?.[1] || contains(root, pr?.[1] ?? `${git.remote}/${git.baseBranch}`, tip));
+    return cleanupAfterMerge(root, git, id, whole ? branch : null, n, pr?.[1] ?? head);
+  } catch (e) {
+    if (e instanceof Stop) return fail(`${n ? `PR #${n} merged, but local cleanup failed:\n` : ""}${e.message}`);
+    throw e;
+  }
 }
 
 /**
  * Merge the current task branch into the base branch (PR flow or local), then clear the task state.
  * `lastTask` keeps the id so the next Stop hook still attributes this turn's orchestrator tokens to it.
+ * When the PR merges later (auto-merge, or ok: false for a merge queue) the result has `pending`, for landPr.
  */
 export function mergeTask(root, id, { title, noPush = false } = {}) {
   let merged = null; // set once the merge has landed; later failures are cleanup failures
+  let pending = null; // the PR, while GitHub merges it later
   try {
     validId(id);
     if (typeof title !== "string" || !title.trim()) throw new Stop("a non-empty --title is required");
@@ -324,7 +383,7 @@ export function mergeTask(root, id, { title, noPush = false } = {}) {
     const base = git.baseBranch;
     if (alreadyMerged) {
       merged = alreadyMerged;
-      return cleanupAfterMerge(root, git, id, branch, alreadyMerged);
+      return cleanupAfterMerge(root, git, id, branch, alreadyMerged, `refs/heads/${branch}`);
     }
 
     if (!git.prFlow || !git.remote) {
@@ -365,7 +424,7 @@ export function mergeTask(root, id, { title, noPush = false } = {}) {
     if (git.autoMerge) {
       step(root, "gh", ["pr", "merge", n, method, "--delete-branch", "--auto", ...pin]);
       writeState(root, { task: null, phase: null, lastTask: id });
-      return { ok: true, message: `auto-merge enabled for PR #${n}; it merges when required checks pass` };
+      return { ok: true, message: `auto-merge enabled for PR #${n}; it merges when required checks pass`, pending: { id, branch, head } };
     }
 
     waitForChecks(root, git, n);
@@ -374,6 +433,7 @@ export function mergeTask(root, id, { title, noPush = false } = {}) {
       const why = output(mergeRun) || `exit ${mergeRun.code}`;
       // A re-run while the PR still waits in a merge queue: say so instead of a raw gh error.
       if (/queue/i.test(why)) {
+        pending = { id, branch, head };
         throw new Stop(`PR #${n} is still waiting in a merge queue; the task stays active. Re-run "darkforge task merge ${id}" once GitHub shows it merged:\n${why}`);
       }
       throw new Stop(`gh pr merge failed:\n${why}`);
@@ -381,16 +441,17 @@ export function mergeTask(root, id, { title, noPush = false } = {}) {
     // With a merge queue, `gh pr merge` succeeds once the PR is queued; only MERGED means it landed.
     const state = step(root, "gh", ["pr", "view", n, "--json", "state", "--jq", ".state"]).stdout.trim();
     if (state !== "MERGED") {
+      pending = { id, branch, head };
       throw new Stop(
         `PR #${n} is not merged yet (state ${state || "unknown"}), probably waiting in a merge queue; ` +
           `the task stays active. Once GitHub shows it merged, re-run "darkforge task merge ${id}" to finish the local cleanup.`,
       );
     }
     merged = n;
-    return cleanupAfterMerge(root, git, id, branch, n);
+    return cleanupAfterMerge(root, git, id, branch, n, head);
   } catch (e) {
     if (!(e instanceof Stop)) throw e;
-    return fail(merged ? `PR #${merged} merged, but local cleanup failed:\n${e.message}` : e.message);
+    return { ...fail(merged ? `PR #${merged} merged, but local cleanup failed:\n${e.message}` : e.message), ...(pending ? { pending } : {}) };
   }
 }
 

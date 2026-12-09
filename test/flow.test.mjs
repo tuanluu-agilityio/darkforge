@@ -363,3 +363,22 @@ test("final #11: resuming a parked branch refuses a dirty tree", (t) => {
   assert.match(r.message, /uncommitted changes/);
   assert.equal(git(root, "branch", "--show-current"), "main");
 });
+
+test("blockingQuestions: the Blocks cell of a table that has one; whole lines elsewhere", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "df blocking "));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, "memory-bank"));
+  const blocks = (id, ...lines) => {
+    fs.writeFileSync(path.join(root, "memory-bank", "activeContext.md"), `## Waiting on owner\n\n${lines.join("\n")}\n\n## Other\n`);
+    return blockingQuestions(root, id);
+  };
+  const table = ["| ID | Question | Blocks |", "|---|---|---|"];
+  assert.deepEqual(blocks("005", ...table, "| Q-01 | split 005 | 003 |"), []);
+  assert.deepEqual(blocks("005", ...table, "| Q-01 | a | b 003 | 004, 005 (see Q-003) |"), ["Q-01"]);
+  assert.deepEqual(blocks("003", ...table, "| Q-01 | a | b 003 | 004, 005 (see Q-003) |"), []);
+  // No Blocks column (or not the last one), no header, free text before and after a table.
+  assert.deepEqual(blocks("005", "| ID | Question |", "|---|---|", "| Q-01 | split 005 |"), ["Q-01"]);
+  assert.deepEqual(blocks("005", "| ID | Blocks | Question |", "|---|---|---|", "| Q-01 | 005 | x |"), ["Q-01"]);
+  assert.deepEqual(blocks("005", "| Q-01 | split 005 | x |"), ["Q-01"]);
+  assert.deepEqual(blocks("005", "- Q-02 for 005", "", ...table, "| Q-01 | 005 | 003 |", "", "Q-03: 005 waits"), ["Q-02", "Q-03"]);
+});

@@ -405,7 +405,9 @@ function paintSecs(p,tasks,cnt,unp){
   setList($("#backlog"),DATA.backlog.length?DATA.backlog.map(b=>`<li><span style="color:var(--dim)">·</span><span>${esc(b)}</span></li>`).join(""):`<li class="empty">${V("Backlog is empty.","Backlog trống.")}</li>`);
 }
 /* header: phase switcher, snapshot label, run controls (live only) */
-const running=()=>{const r=DATA.run;return !!r&&(r.status==="running"||r.status==="stopping");};
+const running=()=>!!DATA.run?.active;
+const fmtDay=iso=>{const d=new Date(iso),z=n=>String(n).padStart(2,"0");return iso&&!isNaN(d)?`${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())} ${fmtTime(iso)}`:"—";};
+const statusTxt=r=>r.waitUntil?`${V("waiting until","chờ đến")} ${fmtDay(r.waitUntil)}`:r.status;
 function paintHead(){
   const p=phase(),pb=$("#phBtn");
   pb.textContent=p?`${V("Phase","Phase")} ${p.n}: ${p.title}`:V("No phase yet","Chưa có phase");
@@ -491,12 +493,12 @@ function paintChip(){
   const b=$("#runChip"),r=DATA.run;b.hidden=!r;if(!r)return;
   const on=running(),st=on&&r.stalled;
   b.className="rchip"+(st?" stall":on?" on":"");
-  b.textContent=`run ${r.id} · ${r.status||"?"} · ${spentTxt(r)}`+(st?" · ⚠ "+chipStall():"");
+  b.textContent=`run ${r.id} · ${statusTxt(r)||"?"} · ${spentTxt(r)}`+(st?" · ⚠ "+chipStall():"");
   b.setAttribute("aria-label",`${V("Run","Lần chạy")} ${r.id}: ${b.textContent} · ${V("details","chi tiết")}`);
 }
 function tipChip(){
   const r=DATA.run;if(!r)return null;
-  return [`${V("Run","Lần chạy")} ${r.id}`,[r.status,r.reason].filter(Boolean).join(" · "),`${V("spent","đã dùng")}: ${spentTxt(r)}`,r.stalled&&running()?"⚠ "+chipStall():"",V("Click for details","Bấm để xem chi tiết")];
+  return [`${V("Run","Lần chạy")} ${r.id}`,[statusTxt(r),r.reason].filter(Boolean).join(" · "),`${V("spent","đã dùng")}: ${spentTxt(r)}`,r.stalled&&running()?"⚠ "+chipStall():"",V("Click for details","Bấm để xem chi tiết")];
 }
 const focusAt=f=>f.focus==="decide"?f.decide?.at:f.focus==="fix"?f.fix?.at:(f.items||[]).find(i=>i.key===f.focus)?.at;
 function paintPipe(){
@@ -702,7 +704,7 @@ function drawerView(d){
     if(!r||r.id!==d.key)return null;
     const pct=x=>typeof x==="number"?Math.round(x*100)+"%":"—",q=r.quota;
     return {h:`${V("Run","Lần chạy")} ${r.id}`,b:dl([
-      [V("Status","Trạng thái"),esc([r.status,r.reason].filter(Boolean).join(" · ")||"—")],
+      [V("Status","Trạng thái"),esc([statusTxt(r),r.reason].filter(Boolean).join(" · ")||"—")],
       [V("Elapsed","Thời gian"),esc(minTxt(Math.floor((r.elapsedMs||0)/6e4)))+(r.endedAt?` · ${V("ended","kết thúc")} ${esc(fmtTime(r.endedAt))}`:"")],
       [V("Spent / budget","Đã dùng / ngân sách"),esc(`${k(r.spent||0)}${r.budget?" / "+k(r.budget):""} ${V("tokens","token")}`)],
       [V("Quota","Hạn mức"),q?esc(`5h ${pct(q.fiveHour)} · 7d ${pct(q.sevenDay)}${q.status?" · "+q.status:""}`):"—"],

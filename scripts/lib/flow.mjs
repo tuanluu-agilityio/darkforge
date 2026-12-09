@@ -66,7 +66,28 @@ export function parseHeader(text) {
   };
 }
 
-/** Open questions under "## Waiting on owner" whose row names the task id. */
+/** The header of a task's package (see parseHeader) with its `slug`, or { error } when the task cannot be run under this config. */
+export function checkPackage(root, id, config) {
+  const pkg = findPackage(root, id);
+  if (pkg.error) return { error: pkg.error };
+  const rel = path.relative(root, pkg.file).split(path.sep).join("/");
+  const h = parseHeader(fs.readFileSync(pkg.file, "utf8"));
+  if (h.error) return { error: `${rel}: ${h.error}` };
+  if (h.branch !== `task/${id}-${pkg.slug}`) {
+    return { error: `${rel}: header Branch "${h.branch}" does not match the file name (expected task/${id}-${pkg.slug})` };
+  }
+  if (h.implementer.agent === h.reviewer.agent) return { error: `${rel}: implementer and reviewer are the same agent (${h.reviewer.agent})` };
+  for (const who of [h.implementer, h.reviewer]) {
+    const d = decide({ subagent_type: `darkforge:${who.agent}`, model: who.model }, config);
+    if (!d.allow) return { error: `${rel}: ${d.reason}` };
+  }
+  return { ...h, slug: pkg.slug };
+}
+
+/**
+ * Open questions under "## Waiting on owner" that block the task. In a table whose last column is Blocks only that cell
+ * counts: a question's text may name any task. Any other line counts as a whole.
+ */
 export function blockingQuestions(root, id) {
   const text = read(path.join(root, "memory-bank", "activeContext.md"));
   if (text === null) return [];
@@ -77,11 +98,17 @@ export function blockingQuestions(root, id) {
   if (end < 0) end = lines.length;
   const idRe = new RegExp(`(^|[^A-Za-z0-9])${escapeRe(id)}([^A-Za-z0-9]|$)`);
   const out = [];
-  for (const l of lines.slice(start + 1, end)) {
+  const rows = lines.slice(start + 1, end).map((l) => l.trim());
+  const isRow = (l) => /^\|.*\|$/.test(l);
+  let hasBlocks = false;
+  for (const [i, l] of rows.entries()) {
+    if (!isRow(l)) hasBlocks = false;
+    else if (/^\|[\s:|-]+\|$/.test(rows[i + 1] ?? "")) hasBlocks = /\|\s*blocks\s*\|$/i.test(l);
     const q = l.match(/\bQ-\d+\b/);
     if (!q) continue;
+    const where = hasBlocks ? l.split("|").at(-2) : l;
     // Drop every question id first, so "see Q-001" never reads as task 001.
-    if (idRe.test(l.replace(/\bQ-\d+\b/g, ""))) out.push(q[0]);
+    if (idRe.test(where.replace(/\bQ-\d+\b/g, ""))) out.push(q[0]);
   }
   return out;
 }
@@ -100,19 +127,8 @@ export function beginTask(root, id, { noPush = false } = {}) {
   const loaded = loadConfig(root);
   if (!loaded.ok) return fail(loaded.error);
   const config = loaded.config;
-  const pkg = findPackage(root, id);
-  if (pkg.error) return fail(`refused: ${pkg.error}`);
-  const rel = path.relative(root, pkg.file).split(path.sep).join("/");
-  const h = parseHeader(fs.readFileSync(pkg.file, "utf8"));
-  if (h.error) return fail(`refused: ${rel}: ${h.error}`);
-  if (h.branch !== `task/${id}-${pkg.slug}`) {
-    return fail(`refused: ${rel}: header Branch "${h.branch}" does not match the file name (expected task/${id}-${pkg.slug})`);
-  }
-  if (h.implementer.agent === h.reviewer.agent) return fail(`refused: ${rel}: implementer and reviewer are the same agent (${h.reviewer.agent})`);
-  for (const who of [h.implementer, h.reviewer]) {
-    const d = decide({ subagent_type: `darkforge:${who.agent}`, model: who.model }, config);
-    if (!d.allow) return fail(`refused: ${rel}: ${d.reason}`);
-  }
+  const h = checkPackage(root, id, config);
+  if (h.error) return fail(`refused: ${h.error}`);
   const blocked = blockingQuestions(root, id);
   if (blocked.length) return fail(`refused: task ${id} is blocked by ${blocked.join(", ")} under "## Waiting on owner" in memory-bank/activeContext.md`);
 
@@ -137,7 +153,7 @@ export function beginTask(root, id, { noPush = false } = {}) {
       return { ok: true, message: block(id, h, base, "resumed") };
     }
   }
-  const s = startTask(root, id, pkg.slug, { noPush });
+  const s = startTask(root, id, h.slug, { noPush });
   if (!s.ok) return s;
   writeState(root, { implementer: h.implementer, reviewer: h.reviewer, round: 0 });
   return { ok: true, message: block(id, h, base) };
@@ -180,7 +196,7 @@ const out = (r) => [r.stdout, r.stderr].map((s) => (s ?? "").trim()).filter(Bool
 
 /**
  * Close a task: token total into progress.md, commit memory-bank/, memory lint, gate, merge, ledger row.
- * Stops at the first failure with that step's output; a re-run continues where it stopped.
+ * Stops at the first failure with that step's output; a re-run continues where it stopped. `pending`: see mergeTask.
  */
 export function finishTask(root, id, { title, noPush = false } = {}) {
   if (typeof id !== "string" || !ID_RE.test(id)) return fail(`invalid id "${id ?? ""}": use letters and digits only`);
@@ -224,9 +240,10 @@ export function finishTask(root, id, { title, noPush = false } = {}) {
 function merge(root, id, title, done, noPush = false) {
   writeState(root, { phase: "orchestrator" });
   const merged = mergeTask(root, id, { title, noPush });
-  if (!merged.ok) return fail([...done, merged.message].join("\n"));
+  const pending = merged.pending ? { pending: merged.pending } : {};
+  if (!merged.ok) return { ...fail([...done, merged.message].join("\n")), ...pending };
   done.push(merged.message);
   const t = taskTokens(root, id);
   done.push(`tokens ${id}: implement ${t.implement} · review ${t.review} · fix ${t.fix} · orchestrator ${t.orchestrator} · total ${t.total} (this turn's orchestrator tokens are added when it ends)`);
-  return { ok: true, message: done.join("\n") };
+  return { ok: true, message: done.join("\n"), ...pending };
 }

@@ -23,7 +23,7 @@ const COMMAND_DENY = [
 const basename = (p) => String(p).split(/[\\/]/).filter(Boolean).at(-1) ?? "";
 
 /** Glob (only * and **) to a RegExp over forward-slash paths; matches a path or any suffix of it. */
-function globRe(glob) {
+export function globRe(glob) {
   const g = String(glob).replace(/\\/g, "/");
   let re = "";
   for (let i = 0; i < g.length; i++) {

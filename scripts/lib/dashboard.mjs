@@ -10,10 +10,10 @@ import { findProjectRoot, loadConfig } from "./config.mjs";
 import { blockingQuestions } from "./flow.mjs";
 import { readRecords } from "./ledger.mjs";
 import { PRICES_AS_OF, costOf, modelKey, priceFor, resolvePrices } from "./prices.mjs";
-import { nextTask } from "./next.mjs";
+import { nextTask, progressRows } from "./next.mjs";
 import { fixHistory, flowModel } from "./dashboard-flow.mjs";
 import { PHASES, readState } from "./state.mjs";
-import { restartPending, runView } from "./runfile.mjs";
+import { isActive, restartPending, runView } from "./runfile.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (file) => {
@@ -232,7 +232,8 @@ function runInfo(root, config, now) {
   const lastQuota = [...events].reverse().find((e) => e.kind === "quota");
   const last = events.at(-1);
   const lastAt = last ? Date.parse(last.at) : Date.parse(r.startedAt ?? "");
-  const running = r.status === "running" || r.status === "stopping";
+  const running = isActive(r);
+  const waiting = r.status === "waiting";
   const stallMs = (config.run?.stallWarnMinutes ?? 10) * 60_000;
   const started = Date.parse(r.startedAt ?? "");
   const activity = (e) => ({ at: e.at, task: e.task, step: e.step, role: e.role, kind: e.kind, tool: e.tool ?? null, target: e.target ?? null, ok: e.ok ?? null, firstLine: e.firstLine ?? null });
@@ -248,6 +249,8 @@ function runInfo(root, config, now) {
   return {
     id: r.id,
     status: r.status ?? "",
+    active: running,
+    waitUntil: waiting ? str(r.waitUntil) : null,
     reason: r.reason ?? null,
     restartPending: waitingRestart,
     mode: r.mode ?? "",
@@ -275,7 +278,7 @@ function runInfo(root, config, now) {
     skipped: Array.isArray(r.skipped) ? r.skipped : [],
     autoDecisions: Array.isArray(r.autoDecisions) ? r.autoDecisions : [],
     tasks: Array.isArray(r.tasks) ? r.tasks.map((t) => ({ id: t.id, title: t.title, result: t.result, rounds: Number.isInteger(t?.rounds) && t.rounds > 0 ? t.rounds : 0, fixes: fixHistory(t?.fixes) })) : [],
-    stalled: running && Number.isFinite(lastAt) && now.getTime() - lastAt > stallMs,
+    stalled: running && !waiting && Number.isFinite(lastAt) && now.getTime() - lastAt > stallMs,
     quota: lastQuota ? { status: lastQuota.status, fiveHour: lastQuota.fiveHour, sevenDay: lastQuota.sevenDay, resetsAt: lastQuota.resetsAt } : r.quota ?? null,
     activity: shown.slice(-30).map(activity),
     summary: running ? null : (read(path.join(root, ".darkforge", "runs", `${r.id}-summary.md`)) ?? "").slice(0, 8000) || null,
@@ -290,10 +293,7 @@ export function collect(root, now = new Date()) {
   const active = mb("activeContext.md");
   const state = readState(root);
 
-  const progress = new Map();
-  for (const r of tableRows((mb("progress.md") ?? "").split(/\r?\n/))) {
-    if (r.task) progress.set(r.task, { status: (r.status ?? "").toLowerCase(), tokens: r.tokens ?? "", model: r.model ?? "" });
-  }
+  const progress = progressRows(root);
   const plans = phasePlans(root);
   for (const p of plans) {
     for (const t of p.tasks) {

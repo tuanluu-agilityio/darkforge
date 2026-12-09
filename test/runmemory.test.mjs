@@ -6,7 +6,7 @@ import path from "node:path";
 import { applyInit } from "../scripts/lib/init.mjs";
 import { lintMemory } from "../scripts/lib/memory.mjs";
 import {
-  addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, openQuestions, recordTaskDone, setDecisionVerdict,
+  addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, ensureQuestions, openQuestions, recordTaskDone, setDecisionVerdict,
 } from "../scripts/lib/runmemory.mjs";
 
 const PLAN = "# Phase 1: Core\n\n## Tasks\n\n| Task | Title | Depends | Risk |\n|---|---|---|---|\n| 001 | One | none | low |\n| 002 | Two | 001 | low |\n";
@@ -106,4 +106,45 @@ test("recordTaskDone keeps the run's open questions on the branch it writes", (t
     questions: [{ id: "Q-04", text: "Format?; continue when: pick", blocks: "002" }],
   });
   assert.match(mb(root, "activeContext.md"), /\| Q-04 \| Format\?; continue when: pick \| 002 \|/);
+});
+
+const DECISIONS_HEAD = "| ID | Date | Decision | Source |\n|---|---|---|---|\n";
+function archive(root, text) {
+  fs.mkdirSync(path.join(root, "memory-bank", "archive"), { recursive: true });
+  fs.writeFileSync(path.join(root, "memory-bank", "archive", "phase-1.md"), text);
+}
+
+test("new Q and D numbers count the archive", (t) => {
+  const root = project(t);
+  archive(root, `# Phase 1\n\n${DECISIONS_HEAD}| D-014 | 2026-12-01 | Answer to Q-07: x | 001 |\n`);
+  assert.equal(addQuestion(root, { text: "Port?", blocks: "002", condition: "a port" }, NOW), "Q-08");
+  assert.equal(answerQuestion(root, "Q-08", "80", NOW), "D-015");
+  assert.deepEqual(appendDecisions(root, "002", ["a", "b"], NOW), ["D-016", "D-017"]);
+});
+
+test("a question answered in an archived decision is answered; one a chief log names is not", (t) => {
+  const root = project(t);
+  for (const x of ["A?", "B?"]) addQuestion(root, { text: x, blocks: "002", condition: "c" }, NOW);
+  archive(root, `# Phase 1\n\n${DECISIONS_HEAD}| D-001 | 2026-12-01 | As Q-01 says: x | 001 |\n\n## Phase 1\n\n- Q-02 waits on the owner\n`);
+  assert.match(lintMemory(root).problems.join("\n"), /Q-01 .*memory-bank\/archive/);
+  ensureQuestions(root);
+  assert.deepEqual(openQuestions(root).map((q) => q.id), ["Q-02"]);
+  assert.equal(lintMemory(root).ok, true, lintMemory(root).problems.join("\n"));
+});
+
+test("an automatic decision that mentions a question does not answer it, in decisions.md or archived", (t) => {
+  const root = project(t);
+  for (const x of ["A?", "B?", "C?"]) addQuestion(root, { text: x, blocks: "002", condition: "c" }, NOW);
+  for (const choice of ["not Q-01", "Q-01 aside", "Q-01 later"]) addAutoDecision(root, { task: "P1", choice, reason: "r", alternatives: "-", assumptions: "-" }, NOW);
+  setDecisionVerdict(root, "D-002", "approve");
+  setDecisionVerdict(root, "D-003", "reject", "see Q-01");
+  archive(root, `# Phase 1\n\n${DECISIONS_HEAD}| D-010 | 2026-12-01 | (auto, confirmed) Q-02 aside | 001 |\n`);
+  assert.deepEqual(lintMemory(root).problems, []);
+  ensureQuestions(root);
+  assert.deepEqual(openQuestions(root).map((q) => q.id), ["Q-01", "Q-02", "Q-03"]);
+  // A row written by hand closes one as before.
+  fs.appendFileSync(path.join(root, "memory-bank", "decisions.md"), "| D-011 | 2026-12-01 | As Q-03 asks: x | 001 |\n");
+  assert.match(lintMemory(root).problems.join("\n"), /Q-03 .*decisions\.md/);
+  ensureQuestions(root);
+  assert.deepEqual(openQuestions(root).map((q) => q.id), ["Q-01", "Q-02"]);
 });

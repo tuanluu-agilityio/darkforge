@@ -65,6 +65,19 @@ test("banned entries that are numeric or 'claude' warn", () => {
   assert.ok(!r.lines.some((l) => /"fable"/.test(l)));
 });
 
+test("live D5: a run.denyRead glob that covers .darkforge/runs/ warns; others do not", () => {
+  setRunner(fake());
+  for (const g of [".darkforge/**", ".darkforge", ".darkforge/runs/**", "./.darkforge/runs/*/*", "/.darkforge/**", "**/runs/**", "**/*.md", ".darkforge\\runs\\**"]) {
+    const r = doctor({ cwd: withConfig({ run: { denyRead: ["private/**", g] } }) });
+    assert.equal(r.ok, true, g);
+    const warned = r.lines.filter((l) => /^warn: run\.denyRead/.test(l));
+    assert.equal(warned.length, 1, g);
+    assert.ok(warned[0].includes(JSON.stringify(g)) && warned[0].includes(".darkforge/runs/"), warned[0]);
+  }
+  const r = doctor({ cwd: withConfig({ run: { denyRead: ["private/**", "**/*.pem", ".darkforge/secrets/**", "docs/runs/**"] } }) });
+  assert.ok(!r.lines.some((l) => /denyRead/.test(l)), r.lines.join("\n"));
+});
+
 test("doctor command exits 1 on failure, 0 on success", async () => {
   const mk = () => {
     const o = { s: "" };

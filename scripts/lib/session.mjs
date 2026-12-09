@@ -64,6 +64,16 @@ export function sessionArgs({ prompt, model, systemFile, settingsFile, resume, r
   return a;
 }
 
+/**
+ * Whether the system would refuse this command line. Windows: 32,767 characters for all of it, with every argument
+ * quoted and the quotes in it escaped. Elsewhere: 128 KiB for one argument.
+ */
+export function commandTooLong(command, args, platform = process.platform) {
+  if (platform !== "win32") return args.some((a) => Buffer.byteLength(a) > 130_000);
+  const quoted = (a) => a.replace(/(\\*)("|$)/g, (_, slashes, quote) => slashes + slashes + (quote && '\\"')).length + 3;
+  return [command, ...args].reduce((n, a) => n + quoted(a), 0) > 32_000;
+}
+
 /** Replace values that look like credentials with [redacted]. */
 export function redact(text) {
   return String(text)
@@ -128,14 +138,18 @@ export function toEvents(line, ctx, now = new Date()) {
   if (o.type === "rate_limit_event" && isObj(o.rate_limit_info)) {
     const i = o.rate_limit_info;
     const w = isObj(i.unifiedWindows) ? i.unifiedWindows : {};
+    const num = (v) => (Number.isFinite(v) ? v : null);
+    const window = (v) => (isObj(v) ? { used: num(v.utilization), resetsAt: num(v.resetsAt) } : null);
     const status = typeof i.status === "string" ? i.status : "unknown";
     return [{
       ...base,
       kind: "quota",
       status,
-      fiveHour: Number.isFinite(w.five_hour?.utilization) ? w.five_hour.utilization : null,
-      sevenDay: Number.isFinite(w.seven_day?.utilization) ? w.seven_day.utilization : null,
-      resetsAt: Number.isFinite(i.resetsAt) ? i.resetsAt : null,
+      fiveHour: num(w.five_hour?.utilization),
+      sevenDay: num(w.seven_day?.utilization),
+      // resetsAt is in epoch seconds.
+      resetsAt: num(i.resetsAt),
+      windows: { fiveHour: window(w.five_hour), sevenDay: window(w.seven_day) },
       limitHit: status === "rejected",
       quotaWarning: status !== "allowed" && status !== "rejected",
     }];
@@ -158,15 +172,22 @@ export function toEvents(line, ctx, now = new Date()) {
   return [];
 }
 
-/** The agent file body without its frontmatter. */
+/**
+ * The agent file body without its frontmatter. `${CLAUDE_PLUGIN_ROOT}` becomes the plugin root this engine runs from,
+ * with forward slashes, so the gate command works in PowerShell too, where the variable would not be expanded.
+ */
 function agentBody(agent) {
   if (!NAME_RE.test(agent)) throw new Error(`invalid agent name "${agent}"`);
   const text = fs.readFileSync(path.join(PLUGIN_ROOT, "agents", `${agent}.md`), "utf8");
-  return text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").trim();
+  return text
+    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "")
+    .trim()
+    .replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN_ROOT.replaceAll("\\", "/"));
 }
 
 /**
  * Run one session. opts: { runId, task, step, phase, role, agent?, systemText?, model, prompt, resume?, readOnly?, timeoutMs? }.
+ * In the result, finished: the session ended with a result that is no error.
  * agent names an agents/<agent>.md body; roles without an agent file pass systemText. The run policy is always appended.
  */
 export async function runSession(root, opts, deps = {}) {
@@ -199,23 +220,25 @@ export async function runSession(root, opts, deps = {}) {
     maxUsd: config.run.sessionMaxUsd,
     pluginDir: config.run.pluginDir,
   });
-  const env = { ...process.env, DARKFORGE_RUN_ID: opts.runId, DARKFORGE_RUN_PHASE: opts.phase, DARKFORGE_RUN_AGENT: opts.agent ?? opts.role };
+  // The gate command of every agent body names ${CLAUDE_PLUGIN_ROOT}: always this engine's own plugin root.
+  const env = { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, DARKFORGE_RUN_ID: opts.runId, DARKFORGE_RUN_PHASE: opts.phase, DARKFORGE_RUN_AGENT: opts.agent ?? opts.role };
   const log = path.join(runsDir, `${opts.runId}.jsonl`);
   const ctx = { task: opts.task, step: opts.step, role: opts.role };
-  const out = { sessionId: opts.resume ?? null, reportText: "", usage: null, limitHit: false, authError: false, quota: null, quotaWarning: false };
+  const out = { sessionId: opts.resume ?? null, reportText: "", usage: null, limitHit: false, authError: false, finished: false, quota: null, quotaWarning: false };
 
   const onLine = (line) => {
     for (const e of toEvents(line, ctx, now())) {
       fs.appendFileSync(log, JSON.stringify(e) + "\n");
       if (e.kind === "init" && e.sessionId) out.sessionId = e.sessionId;
       if (e.kind === "quota") {
-        out.quota = { status: e.status, fiveHour: e.fiveHour, sevenDay: e.sevenDay, resetsAt: e.resetsAt };
+        out.quota = { status: e.status, fiveHour: e.fiveHour, sevenDay: e.sevenDay, resetsAt: e.resetsAt, windows: e.windows };
         if (e.limitHit) out.limitHit = true;
         if (e.quotaWarning) out.quotaWarning = true;
       }
       if (e.kind === "status") {
         if (e.sessionId) out.sessionId = e.sessionId;
         out.usage = e.usage;
+        out.finished = !e.isError;
         if (e.limitHit) out.limitHit = true;
         if (e.authError) out.authError = true;
       }
@@ -229,10 +252,15 @@ export async function runSession(root, opts, deps = {}) {
     }
   };
 
+  // A restart would run into the same limit: the engine stops the run on this code.
+  const tooLong = () =>
+    Object.assign(new Error(`the prompt is too long to start the ${opts.step} session of ${opts.task ?? "the run"} (${opts.prompt.length} characters on the command line)`), { code: "PROMPT_TOO_LONG" });
+  if (commandTooLong(config.run.claudeCommand, args)) throw tooLong();
   let r;
   try {
     r = await spawn(config.run.claudeCommand, args, { cwd: root, env, onLine, onSpawn: opts.onSpawn, timeoutMs: opts.timeoutMs ?? config.run.sessionTimeoutMinutes * 60_000 });
   } catch (e) {
+    if (e?.code === "ENAMETOOLONG" || e?.code === "E2BIG") throw tooLong();
     if (e?.code === "ENOENT" || e?.code === "EINVAL") {
       throw new Error(`cannot start ${config.run.claudeCommand}; set run.claudeCommand in .darkforge/config.json to the claude executable (${e.code})`);
     }

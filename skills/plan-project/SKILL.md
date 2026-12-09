@@ -22,7 +22,7 @@ Copy `${CLAUDE_PLUGIN_ROOT}/templates/roadmap.md` to `docs/roadmap.md` if it is 
 - A new roadmap lists only phases still to do, numbered after the highest existing phase plan. On a re-run every section stays, built ones included; new work gets a new phase. A phase number is never reused.
 - Scope: every requirement is in exactly one phase, or under `## Out of scope` in the spec.
 - Depends: exact phase numbers or `none`. Blocked by: `Q-NN` or `none`.
-- Estimate: tokens, from the task count and risk; say it is a guess.
+- Estimate: tokens as the ledger counts them (input, output, cache writes and cache reads; cache reads are usually most of them), from the task count and risk; say it is a guess.
 - Aim for at most about 8 tasks per phase.
 
 ## 5. Prototype
@@ -44,4 +44,4 @@ Show the owner a summary: phases in order, number of requirements, open question
 - `df project approve`, on the base branch: it records the approval, copies the decision rights into the config and merges both. Never write `.darkforge/approval.json` yourself.
 
 ## 10. Tell the owner
-Briefly: what was approved, the open questions and the phases they block, and the next step: `/darkforge:plan-phase` for the first phase (`df run --all`, which runs every phase, comes in a later release).
+Briefly: what was approved, the open questions and the phases they block, and the next step: `df run --all` in a terminal runs every phase unattended (plan, tasks, review, verification); or `/darkforge:plan-phase` for the first phase, to go phase by phase.

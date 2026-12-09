@@ -6,8 +6,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_CONFIG } from "../scripts/lib/config.mjs";
 import { spawnStream } from "../scripts/lib/exec.mjs";
+import { limitWait } from "../scripts/lib/limitwait.mjs";
 import { applyInit } from "../scripts/lib/init.mjs";
-import { pruneRuns, readEnabledPlugins, redact, runSession, runSettings, sessionArgs, toEvents } from "../scripts/lib/session.mjs";
+import { commandTooLong, pruneRuns, readEnabledPlugins, redact, runSession, runSettings, sessionArgs, toEvents } from "../scripts/lib/session.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = fs.readFileSync(path.join(here, "fixtures", "stream", "approved.jsonl"), "utf8");
@@ -140,6 +141,7 @@ test("quota event carries utilisation", () => {
   assert.equal(q.fiveHour, 0.2);
   assert.equal(q.sevenDay, 0.48);
   assert.equal(q.limitHit, false);
+  assert.deepEqual(q.windows, { fiveHour: { used: 0.2, resetsAt: 1796119800 }, sevenDay: { used: 0.48, resetsAt: 1796421600 } });
 });
 
 test("limit error sets limitHit; allowed_warning sets quotaWarning, not limitHit", () => {
@@ -155,6 +157,51 @@ test("limit error sets limitHit; allowed_warning sets quotaWarning, not limitHit
   assert.equal(res({ is_error: true, api_error_status: 401, result: "x" }).authError, true);
   assert.equal(res({ is_error: true, api_error_status: null, result: "Not logged in" }).authError, true);
   assert.equal(res({ is_error: true, api_error_status: 500, result: "bad credentials file in repo" }).authError, false);
+});
+
+test("a quota event without windows has null for each", () => {
+  const [q] = toEvents(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", unifiedWindows: { five_hour: "x" } } }), ctx);
+  assert.deepEqual(q.windows, { fiveHour: null, sevenDay: null });
+});
+
+test("limitWait: the rejected quota's reset, else the latest reset of a used-up window, else 30 minutes doubled up to 5 hours", () => {
+  const now = 1_796_000_000_000;
+  const MIN = 60_000;
+  const at = (min) => now / 1000 + min * 60;
+  const windows = (five, seven) => ({ fiveHour: five && { used: five[0], resetsAt: at(five[1]) }, sevenDay: seven && { used: seven[0], resetsAt: at(seven[1]) } });
+  const wait = (quota, attempt = 0) => limitWait(quota, now, attempt) / MIN;
+  assert.equal(wait({ status: "rejected", resetsAt: at(10), windows: windows([1, 10], [1, 5000]) }), 11);
+  assert.equal(wait({ status: "rejected", resetsAt: at(-1), windows: windows([0.99, 20], [0.5, 5000]) }), 21);
+  assert.equal(wait({ status: "allowed", resetsAt: at(10), windows: windows([1, 20], [1, 5000]) }, 3), 5001);
+  assert.equal(wait({ status: "allowed", resetsAt: at(10), windows: windows([0.98, 20], null) }), 30);
+  assert.equal(wait({ status: "rejected", resetsAt: null, windows: windows([1, -5], [1, 0]) }, 1), 60);
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 5000].map((n) => wait(null, n)), [30, 60, 120, 240, 300, 300, 300]);
+  assert.equal(wait({ status: "rejected" }), 30);
+});
+
+test("limitWait: a reset more than 8 days ahead, or one that is no finite number, is ignored", () => {
+  const now = 1_796_000_000_000;
+  const DAY = 86_400;
+  const s = now / 1000;
+  for (const resetsAt of [now + 600_000, s + 400 * DAY, 8.64e13, s + 8 * DAY + 1, Infinity, NaN, String(s + 600), null]) {
+    assert.equal(limitWait({ status: "rejected", resetsAt }, now, 0), 30 * 60_000, String(resetsAt));
+    const windows = { fiveHour: { used: 1, resetsAt: s + 600 }, sevenDay: { used: 1, resetsAt } };
+    assert.equal(limitWait({ status: "rejected", resetsAt, windows }, now, 0), 11 * 60_000, String(resetsAt));
+  }
+  assert.equal(limitWait({ status: "rejected", resetsAt: s + 7 * DAY }, now, 0), 7 * DAY * 1000 + 60_000);
+});
+
+test("runSession: finished only after a result that is no error, also when the quota event says rejected", async (t) => {
+  const root = project(t);
+  const rejected = { type: "rate_limit_event", rate_limit_info: { status: "rejected" } };
+  for (const [result, finished] of [[{ type: "result", is_error: false, result: "DONE" }, true], [{ type: "result", is_error: true, result: "usage limit" }, false], [null, false]]) {
+    const spawnStream = async (_c, _a, { onLine }) => {
+      for (const l of [rejected, result].filter(Boolean)) onLine(JSON.stringify(l));
+      return { code: 0, timedOut: false };
+    };
+    const r = await runSession(root, { runId: "r1", task: "001", step: "implement", phase: "implement", role: "builder", agent: "builder", model: "m", prompt: "p" }, { spawnStream, userPlugins: {} });
+    assert.deepEqual([r.limitHit, r.finished], [true, finished]);
+  }
 });
 
 test("malformed lines give no events", () => {
@@ -196,6 +243,29 @@ test("runSession replays approved.jsonl", async (t) => {
   const log = fs.readFileSync(path.join(root, ".darkforge", "runs", "r1.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(log.filter((e) => e.kind === "tool").length, 2);
   assert.ok(!JSON.stringify(log).includes("SECRET-FILE-CONTENT"));
+});
+
+test("live D1: every session knows the plugin root the engine runs from, in its environment and in the agent body", async (t) => {
+  const root = project(t);
+  const pluginRoot = path.resolve(here, "..");
+  const seen = [];
+  const fakeSpawn = async (cmd, args, opts) => {
+    seen.push({ env: opts.env, sys: fs.readFileSync(args[args.indexOf("--append-system-prompt-file") + 1], "utf8") });
+    return { code: 0, timedOut: false };
+  };
+  const before = process.env.CLAUDE_PLUGIN_ROOT;
+  process.env.CLAUDE_PLUGIN_ROOT = path.join(os.tmpdir(), "some-other-plugin");
+  t.after(() => (before === undefined ? delete process.env.CLAUDE_PLUGIN_ROOT : (process.env.CLAUDE_PLUGIN_ROOT = before)));
+  for (const agent of ["builder", "reviewer", "security-reviewer", "verifier"]) {
+    await runSession(root, { runId: "r1", task: "001", step: "s", phase: "review", role: agent, agent, model: "m", prompt: "p" }, { spawnStream: fakeSpawn, userPlugins: {} });
+  }
+  await runSession(root, { runId: "r1", task: "P1", step: "start", phase: "plan", role: "chief", systemText: "You lead.", model: "m", prompt: "p" }, { spawnStream: fakeSpawn, userPlugins: {} });
+  for (const s of seen) {
+    assert.equal(s.env.CLAUDE_PLUGIN_ROOT, pluginRoot);
+    assert.ok(!s.sys.includes("${CLAUDE_PLUGIN_ROOT}"), "no unexpanded variable in the system text");
+  }
+  assert.ok(seen[1].sys.includes(`node "${pluginRoot.replaceAll("\\", "/")}/scripts/darkforge.mjs" gate`));
+  assert.ok(fs.existsSync(path.join(pluginRoot, "scripts", "darkforge.mjs")));
 });
 
 test("spawn EINVAL names run.claudeCommand", async (t) => {
@@ -261,4 +331,26 @@ test("final #4: redact PowerShell env, Basic auth, URL userinfo, -u, --password,
   ];
   for (const [s, secret] of samples) assert.ok(!redact(s).includes(secret), `leaked in: ${redact(s)}`);
   assert.equal(redact("git push -u origin main"), "git push -u origin main");
+});
+
+test("a command line the system cannot take is refused before the session starts", async (t) => {
+  const root = tmp(t);
+  applyInit(root, { config: { project: { name: "p" } } });
+  let started = 0;
+  const go = (prompt, spawnStream = async () => ({ code: ++started, timedOut: false })) =>
+    runSession(root, { runId: "r1", task: "P1R", step: "verify", phase: "review", role: "verifier", agent: "verifier", model: "m", prompt }, { spawnStream, userPlugins: {} });
+  await assert.rejects(go("x".repeat(200_000)), (e) => e.code === "PROMPT_TOO_LONG" && /verify session of P1R/.test(e.message));
+  assert.equal(started, 0);
+  for (const code of ["ENAMETOOLONG", "E2BIG"]) await assert.rejects(go("p", async () => { throw Object.assign(new Error(code), { code }); }), { code: "PROMPT_TOO_LONG" });
+});
+
+test("commandTooLong counts the whole quoted command line on Windows, each argument elsewhere", () => {
+  const fits = (args, platform) => !commandTooLong("claude", args, platform);
+  assert.ok(fits(["-p", "x".repeat(31_000)], "win32"));
+  assert.ok(!fits(["-p", "x".repeat(32_700)], "win32"));
+  assert.ok(!fits(["x".repeat(16_500), "x".repeat(16_500)], "win32"));
+  assert.ok(!fits(['"'.repeat(17_000)], "win32"));
+  assert.ok(!fits(['\\"'.repeat(9_000)], "win32"));
+  assert.ok(fits(["x".repeat(120_000), "x".repeat(120_000)], "linux"));
+  assert.ok(!fits(["€".repeat(50_000)], "linux"));
 });

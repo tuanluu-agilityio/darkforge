@@ -22,7 +22,7 @@ One spike per unknown from `grill` plan or project mode.
 2. Dispatch `darkforge:prototyper` with `isolation: "worktree"`, model `routing.<risk>.implementer.model` for the highest risk among the tasks it informs. The worktree holds only committed files, so the prompt is `Spike mode.` followed by the full text of the spike file. If worktree isolation is unavailable, tell it to work in a fresh temporary directory outside the repository.
 3. Write its report under `## Findings`: answer, evidence (real command output, trimmed), recommended interface, limits or values, key snippets (at most 30 lines), risks. Spike code is never merged or copied into the repository.
 4. Clean up at once, if the result names one: `git worktree remove --force <path>` and `git branch -D <branch>`, or delete the temporary directory it reports. Then `git worktree list` no longer shows it, and `git status` shows only planning docs and `memory-bank/` changes.
-5. Inconclusive: never guess. Record a `Q-NN` under `## Waiting on owner` in `memory-bank/activeContext.md`, or raise the dependent tasks' risk, or (owner's choice) move the question to a separate discovery phase of spike tasks.
+5. Inconclusive: never guess. Record a `Q-NN` under `## Waiting on owner` in `memory-bank/activeContext.md`, task ids in its Blocks cell, or raise the dependent tasks' risk, or (owner's choice) move the question to a separate discovery phase of spike tasks.
 6. Update the phase plan (interfaces, risk, acceptance), or from `plan-project` the spec and roadmap, from the findings and add one line per decision to `memory-bank/decisions.md`.
 
 ## Backstop

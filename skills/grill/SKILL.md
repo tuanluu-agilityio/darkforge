@@ -11,7 +11,7 @@ Ask in `project.ownerLanguage` from `.darkforge/config.json`; write results in E
 ## Rules
 - One question per message. Each question says in one sentence why it matters (what the build does differently depending on the answer). Offer 2-4 concrete options with your recommendation first when you can.
 - Answer from the repo first: `memory-bank/`, the constraints file (`constraintsPath`), `docs/plans/`, existing code and tests. Ask the owner only what they must decide. Say which file answered a point you did not ask.
-- "Not decided yet" is a valid answer: record it as an open question `Q-NN` (next free number) under `## Waiting on owner` in `memory-bank/activeContext.md`, with what it blocks. Never guess.
+- "Not decided yet" is a valid answer: record it as an open question `Q-NN` (next free number) under `## Waiting on owner` in `memory-bank/activeContext.md`, with the ids it blocks (task `NNN`, phase `P<N>`) in its Blocks cell. Never guess.
 - Record each answer that changes the build as one line in `memory-bank/decisions.md`.
 - Stop when nothing open would change what gets built. Do not ask about style, naming or wording.
 - Order questions by impact: what decides scope and interfaces first, details last.

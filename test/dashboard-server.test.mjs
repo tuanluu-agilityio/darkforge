@@ -351,6 +351,8 @@ test("run-phase starts the engine once", async (t) => {
   assert.deepEqual(started, [["run", "--budget", "400000", "--allow-push"]]);
   fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ id: "r1", status: "running", pid: process.pid, heartbeat: new Date().toISOString() }));
   assert.equal((await post(s, "run-next", {})).status, 409);
+  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ id: "r1", status: "waiting", pid: process.pid, heartbeat: new Date().toISOString() }));
+  assert.equal((await post(s, "run-next", {})).status, 409);
   assert.equal(started.length, 1);
 });
 

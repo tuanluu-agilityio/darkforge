@@ -2,7 +2,7 @@
 // Every function keeps `memory lint` passing.
 import fs from "node:fs";
 import path from "node:path";
-import { formatNext, nextTask } from "./next.mjs";
+import { archivedLines, archiveTexts, formatNext, nextTask } from "./next.mjs";
 
 const file = (root, f) => path.join(root, "memory-bank", f);
 const read = (p) => {
@@ -28,7 +28,7 @@ export function setSection(text, heading, body) {
   return out.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\n*$/, "\n");
 }
 
-function sectionLines(text, heading) {
+export function sectionLines(text, heading) {
   const ls = text.split(/\r?\n/);
   const start = ls.findIndex((l) => l.trim() === heading);
   if (start < 0) return [];
@@ -37,35 +37,65 @@ function sectionLines(text, heading) {
   return ls.slice(start + 1, end);
 }
 
-/** Open questions under `## Waiting on owner`: [{ id, text, blocks }]. */
-export function openQuestions(root) {
-  return sectionLines(read(file(root, "activeContext.md")), "## Waiting on owner")
+/** Open questions under `## Waiting on owner` in the text of an activeContext.md: [{ id, text, blocks }]. */
+export function parseQuestions(text) {
+  return sectionLines(text, "## Waiting on owner")
     .map((l) => l.trim().match(/^\|\s*(Q-\d+)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|$/))
     .filter(Boolean)
     .map((m) => ({ id: m[1], text: m[2], blocks: m[3] }));
 }
+export const openQuestions = (root) => parseQuestions(read(file(root, "activeContext.md")));
 
 const isPlaceholder = (l) => /^\s*(none|-)\.?\s*$/i.test(l);
 const isTableLine = (l) => /^\s*\|.*\|\s*$/.test(l);
 
-/** Rewrite the questions table; other lines in the section (free-form Q-NN written by skills) are kept. */
-function writeQuestions(root, questions) {
-  const f = file(root, "activeContext.md");
-  const text = read(f);
-  const free = sectionLines(text, "## Waiting on owner").filter((l) => l.trim() && !isTableLine(l) && !isPlaceholder(l) && !/^\s*<!--.*-->\s*$/.test(l));
+/** The other lines under `## Waiting on owner`: free-form Q-NN written by skills. */
+export const questionNotes = (text) =>
+  sectionLines(text, "## Waiting on owner").filter((l) => l.trim() && !isTableLine(l) && !isPlaceholder(l) && !/^\s*<!--.*-->\s*$/.test(l));
+
+/** The text of an activeContext.md with this questions table; the free-form lines are kept unless given. */
+export function setQuestions(text, questions, free = questionNotes(text)) {
   const table = questions.length
     ? ["| ID | Question | Blocks |", "|---|---|---|", ...questions.map((q) => `| ${q.id} | ${cell(q.text)} | ${cell(q.blocks)} |`)]
     : [];
   const body = [...free, ...(free.length && table.length ? [""] : []), ...table];
-  fs.writeFileSync(f, setSection(text, "## Waiting on owner", body.length ? body : ["None."]));
+  return setSection(text, "## Waiting on owner", body.length ? body : ["None."]);
+}
+
+function writeQuestions(root, questions) {
+  const f = file(root, "activeContext.md");
+  fs.writeFileSync(f, setQuestions(read(f), questions));
 }
 
 const maxId = (text, prefix) => Math.max(0, ...[...text.matchAll(new RegExp(`\\b${prefix}-(\\d+)\\b`, "g"))].map((m) => Number(m[1])));
 
-/** Add an open question; returns its id (next free Q number across activeContext and decisions). */
+/** The highest Q or D number in these memory-bank files and the archive: an archived id is never given again. */
+const highestId = (root, prefix, files) => maxId([...files.map((f) => read(file(root, f))), ...archiveTexts(root)].join("\n"), prefix);
+
+/**
+ * Text of a session, for a record the run writes, with every Q-NN put another way (`question NN`): the id in a decision
+ * row would close that question, and in the question table count as one more open question.
+ */
+export const withoutQuestionIds = (text) => String(text ?? "").replace(/\bQ-(\d+)\b/g, "question $1");
+
+/**
+ * Question ids that the lines of a decisions.md (or archived rows) answer: every id they name. An automatic decision,
+ * whatever its verdict, answers none: only the owner does, and the run's own words may mention an open question.
+ */
+export const answersIn = (text) =>
+  text
+    .split(/\r?\n/)
+    .filter((l) => !(/^\s*\|/.test(l) && l.split("|").some((c) => c.trim().startsWith("(auto"))))
+    .flatMap((l) => l.match(/\bQ-\d+\b/g) ?? []);
+/** Question ids these archive texts answer: those in decision rows; a chief log also names open questions. */
+export const archivedAnswers = (texts) => answersIn(archivedLines(texts, "decisions").join("\n"));
+/** Every question answered by a decision, in decisions.md or archived. */
+export const answeredQuestions = (root) => new Set([...answersIn(read(file(root, "decisions.md"))), ...archivedAnswers(archiveTexts(root))]);
+
+/** Add an open question; returns its id (next free Q number across activeContext, decisions and the archive). */
 export function addQuestion(root, { text, blocks, condition }, now = new Date()) {
   void now;
-  const n = Math.max(maxId(read(file(root, "activeContext.md")), "Q"), maxId(read(file(root, "decisions.md")), "Q")) + 1;
+  const n = highestId(root, "Q", ["activeContext.md", "decisions.md"]) + 1;
   const id = `Q-${String(n).padStart(2, "0")}`;
   writeQuestions(root, [...openQuestions(root), { id, text: `${text}; continue when: ${condition}`, blocks }]);
   return id;
@@ -75,7 +105,7 @@ export function addQuestion(root, { text, blocks, condition }, now = new Date())
 function addDecisionRow(root, text, source, now, floor = 0) {
   const f = file(root, "decisions.md");
   const cur = read(f);
-  const id = `D-${String(Math.max(maxId(cur, "D"), floor) + 1).padStart(3, "0")}`;
+  const id = `D-${String(Math.max(highestId(root, "D", ["decisions.md"]), floor) + 1).padStart(3, "0")}`;
   fs.writeFileSync(f, `${cur.replace(/\n*$/, "\n")}| ${id} | ${day(now)} | ${cell(text)} | ${cell(source)} |\n`);
   return id;
 }
@@ -106,17 +136,36 @@ export function setDecisionVerdict(root, id, verdict, note = "") {
   fs.writeFileSync(f, ls.join("\n"));
 }
 
-/** One decision row per line of a report, source = the task id. */
+/**
+ * An owner's answer that was written on another branch, as its row there: on this one too, unless the question has its
+ * answer here. The row keeps its id, so a later merge of that branch brings nothing twice.
+ */
+export function restoreAnswer(root, { q, row }) {
+  const f = file(root, "decisions.md");
+  const cur = read(f);
+  const rows = [...cur.split(/\r?\n/), ...archivedLines(archiveTexts(root), "decisions")];
+  if (!rows.some((l) => l.includes(`| Answer to ${q}: `))) {
+    const id = row.match(/^\| D-\d+ \|/)[0];
+    const free = `| D-${String(highestId(root, "D", ["decisions.md"]) + 1).padStart(3, "0")} |`;
+    fs.writeFileSync(f, `${cur.replace(/\n*$/, "\n")}${rows.some((l) => l.startsWith(id)) ? row.replace(id, free) : row}\n`);
+  }
+  ensureQuestions(root, [], [q]);
+}
+
+/** One decision row per line of a report, source = the task id. A row that is there already is not written again (a finish that was interrupted). */
 export function appendDecisions(root, task, items, now = new Date(), floor = 0) {
   const ids = [];
-  for (const t of items) ids.push(addDecisionRow(root, t, task, now, Math.max(floor, ...ids.map((x) => Number(x.slice(2))))));
+  const have = read(file(root, "decisions.md")).split(/\r?\n/);
+  for (const t of items.filter((x) => !have.some((l) => l.endsWith(` | ${cell(x)} | ${cell(task)} |`)))) ids.push(addDecisionRow(root, t, task, now, Math.max(floor, ...ids.map((x) => Number(x.slice(2))))));
   return ids;
 }
 
+/** Lines that are there already are not written again. */
 export function appendBacklog(root, items) {
-  if (!items.length) return;
   const f = file(root, "backlog.md");
-  fs.writeFileSync(f, `${read(f).replace(/\n*$/, "\n")}${items.map((t) => `- ${cell(t)}`).join("\n")}\n`);
+  const have = read(f).split(/\r?\n/);
+  const add = items.map((t) => `- ${cell(t)}`).filter((l) => !have.includes(l));
+  if (add.length) fs.writeFileSync(f, `${read(f).replace(/\n*$/, "\n")}${add.join("\n")}\n`);
 }
 
 /**
@@ -125,9 +174,8 @@ export function appendBacklog(root, items) {
  */
 /** Make `## Waiting on owner` hold `questions` (added when missing) and none of the ids in `drop`. */
 export function ensureQuestions(root, questions = [], drop = []) {
-  // A question mentioned in decisions.md is answered (memory lint rule 3): never keep or re-add it.
-  const decided = new Set(read(file(root, "decisions.md")).match(/\bQ-\d+\b/g) ?? []);
-  drop = [...drop, ...decided];
+  // A question mentioned in a decision is answered (memory lint rule 3): never keep or re-add it.
+  drop = [...drop, ...answeredQuestions(root)];
   const before = openQuestions(root);
   const open = before.filter((q) => !drop.includes(q.id));
   for (const q of questions) if (!drop.includes(q.id) && !open.some((x) => x.id === q.id)) open.push(q);

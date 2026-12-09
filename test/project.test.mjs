@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { finishTask } from "../scripts/lib/flow.mjs";
 import { readState, writeState } from "../scripts/lib/state.mjs";
 import { startTask } from "../scripts/lib/task.mjs";
-import { applyRights, approvalStatus, approveProject, lintProjectText, parseRoadmap, parseSpec, specHash, writeApproval } from "../scripts/lib/project.mjs";
+import { applyRights, approvalStatus, approveProject, lintProjectText, parseRoadmap, parseSpec, restructureProblems, specHash, writeApproval } from "../scripts/lib/project.mjs";
 
 const SPEC = `# Spec: Demo
 
@@ -74,6 +74,17 @@ test("parseSpec: a right given twice, or a blank or missing never-decide list, i
   }
   const none = parseSpec(SPEC.replace(line, "- Never decide alone: none\n"));
   assert.deepEqual([none.rights.never, none.rightsErrors], [[], []]);
+});
+
+test("parseSpec: a never-decide list that wraps is one error, not a short list", () => {
+  const line = "- Never decide alone: public API names, data format\n";
+  for (const wrapped of ["- Never decide alone: public API names,\n  data format\n", "- Never decide alone: public API names,\n", "- Never decide alone: public API names\n  and data format\n"]) {
+    const s = parseSpec(SPEC.replace(line, wrapped));
+    assert.equal(s.rightsErrors.length, 1);
+    assert.ok(s.rightsErrors[0].includes('"Never decide alone"'));
+  }
+  const nested = parseSpec(SPEC.replace(line, line + "  - sub item\n"));
+  assert.deepEqual(nested.rights.never, ["public API names", "data format"]);
 });
 
 const ROADMAP = `# Roadmap: Demo
@@ -433,4 +444,107 @@ test("approveProject never reuses an unmerged approval branch; task start contin
   assert.match(finishTask(root, "P0A", { title: "T" }).message, /run task start P0A approve first/);
   assert.equal(startTask(root, "P0A", "approve").ok, true);
   assert.equal(readState(root).task, "P0A");
+});
+
+const RS_SPEC = GOOD_SPEC.replace("| R4 | Export | export_test | - |", "| R4 | Export | export_test | - |\n| R5 | Print | print_test | - |");
+const RS_OLD = `# Roadmap: Demo
+
+## Phase 1: Notes
+
+Scope: R1, R2
+Depends: none
+
+Acceptance:
+- notes_add_test
+- notes_delete_test
+
+## Phase 2: Export
+
+Scope: R4, R5
+Depends: 1
+
+Acceptance:
+- export_test
+- print_test
+`;
+
+test("restructureProblems: unchanged, reordered unplanned phases and a split with the next number are fine", () => {
+  assert.deepEqual(restructureProblems(RS_OLD, RS_OLD, RS_SPEC, [1]), []);
+  const reordered = RS_OLD.replace("## Phase 1: Notes", "## Phase 1: Notes, renamed").replace("Depends: 1", "Depends: none");
+  const swapped = reordered.split("## Phase 2")[1];
+  assert.deepEqual(restructureProblems(RS_OLD, "# Roadmap: Demo\n\n## Phase 2" + swapped + "\n" + reordered.split("## Phase 2")[0].replace("# Roadmap: Demo\n\n", ""), RS_SPEC, []), []);
+  const split = RS_OLD.replace("Scope: R4, R5", "Scope: R4").replace("- print_test\n", "") + "\n## Phase 3: Print\n\nScope: R5\nDepends: 2\n\nAcceptance:\n- print_test\n";
+  assert.deepEqual(restructureProblems(RS_OLD, split, RS_SPEC, [1]), []);
+});
+
+test("restructureProblems: a planned phase keeps its Scope, whatever the order", () => {
+  const said = "phase 1 is planned or built; its Scope may not change";
+  const moved = RS_OLD.replace("Scope: R1, R2", "Scope: R1").replace("Scope: R4, R5", "Scope: R4, R5, R2");
+  assert.deepEqual(restructureProblems(RS_OLD, moved, RS_SPEC, [1]), [said]);
+  assert.deepEqual(restructureProblems(RS_OLD, moved, RS_SPEC, []), []);
+  assert.deepEqual(restructureProblems(RS_OLD, RS_OLD.replace("Scope: R1, R2", "Scope: R2,R1"), RS_SPEC, [1]), []);
+  const gone = RS_OLD.replace(/## Phase 1[\s\S]*?## Phase 2/, "## Phase 2").replace("Scope: R4, R5", "Scope: R1, R2, R4, R5");
+  assert.ok(restructureProblems(RS_OLD, gone, RS_SPEC, [1]).includes(said));
+  assert.ok(!restructureProblems(RS_OLD, gone, RS_SPEC, []).includes(said));
+});
+
+test("restructureProblems: a number used before is not reused", () => {
+  const said = (n) => `phase number ${n} was used before; a new phase takes the next free number`;
+  const withPhase = (n) => RS_OLD.replace("Scope: R4, R5", "Scope: R4") + `
+## Phase ${n}: Print
+
+Scope: R5
+Depends: 2
+
+Acceptance:
+- print_test
+`;
+  assert.deepEqual(restructureProblems(RS_OLD, withPhase(3), RS_SPEC, []), []);
+  assert.deepEqual(restructureProblems(RS_OLD, withPhase(7), RS_SPEC, []), []);
+  // 3 was planned once, so it stays used although the old roadmap no longer lists it
+  assert.deepEqual(restructureProblems(RS_OLD, withPhase(3), RS_SPEC, [3]), [said(3)]);
+});
+
+test("restructureProblems: a dropped or reworded acceptance check is named; a moved one is not", () => {
+  const dropped = (text) => `acceptance check "${text}" was dropped`;
+  assert.deepEqual(restructureProblems(RS_OLD, RS_OLD.replace("- print_test\n", ""), RS_SPEC, []), [dropped("print_test")]);
+  assert.deepEqual(restructureProblems(RS_OLD, RS_OLD.replace("- print_test", "- print_test works"), RS_SPEC, []), [dropped("print_test")]);
+  const moved = RS_OLD.replace("Scope: R1, R2", "Scope: R1, R2, R5").replace("Scope: R4, R5", "Scope: R4")
+    .replace("- notes_delete_test\n", "- notes_delete_test\n- print_test\n").replace(/- export_test\n- print_test\n$/, "- export_test\n");
+  assert.deepEqual(restructureProblems(RS_OLD, moved, RS_SPEC, []), []);
+});
+
+test("restructureProblems: a dropped requirement gives the lint message", () => {
+  const dropped = RS_OLD.replace("Scope: R4, R5", "Scope: R4");
+  assert.deepEqual(restructureProblems(RS_OLD, dropped, RS_SPEC, []), ['docs/roadmap.md: requirement R5 is in no phase and not under "Out of scope" in docs/spec.md']);
+});
+
+test("restructureProblems: an open question goes on blocking the requirements it covers", () => {
+  const old = RS_OLD.replace("Depends: 1\n", "Depends: 1\nBlocked by: Q-05, Q-06\n");
+  const open = ["Q-05"];
+  const said = (n) => `phase ${n} must stay blocked by Q-05`;
+  const drop = old.replace("Blocked by: Q-05, Q-06\n", "");
+  assert.deepEqual(restructureProblems(old, drop, RS_SPEC, [], open), [said(2)]);
+  assert.deepEqual(restructureProblems(old, drop, RS_SPEC, [], []), []);
+  assert.deepEqual(restructureProblems(old, drop, RS_SPEC, []), []);
+  // Q-06 is answered; Q-05 has to go with both halves of a split.
+  const split = (blocked) =>
+    old.replace("Q-05, Q-06", "Q-05").replace("Scope: R4, R5", "Scope: R4").replace("- print_test\n", "") + `\n## Phase 3: Print\n\nScope: R5\nDepends: 2\nBlocked by: ${blocked}\n\nAcceptance:\n- print_test\n`;
+  assert.deepEqual(restructureProblems(old, split("Q-05"), RS_SPEC, [], open), []);
+  assert.deepEqual(restructureProblems(old, split("none"), RS_SPEC, [], open), [said(3)]);
+  // A requirement that moves to a phase without the block.
+  const moved = old.replace("Scope: R1, R2", "Scope: R1, R2, R5").replace("Scope: R4, R5", "Scope: R4");
+  assert.deepEqual(restructureProblems(old, moved, RS_SPEC, [], open), [said(1)]);
+});
+
+test("restructureProblems: a phase that an open question waits on keeps its Scope and stays", () => {
+  const waiting = [{ n: 2, id: "Q-01" }];
+  const said = "phase 2 waits on Q-01; its Scope may not change";
+  const moved = RS_OLD.replace("Scope: R1, R2", "Scope: R1, R2, R5").replace("Scope: R4, R5", "Scope: R4");
+  const gone = RS_OLD.replace("Scope: R1, R2", "Scope: R1, R2, R4, R5").replace(/## Phase 2[^]*?Acceptance:\n/, "");
+  for (const next of [moved, gone]) {
+    assert.deepEqual(restructureProblems(RS_OLD, next, RS_SPEC, [], [], waiting), [said]);
+    assert.deepEqual(restructureProblems(RS_OLD, next, RS_SPEC, []), []);
+  }
+  assert.deepEqual(restructureProblems(RS_OLD, RS_OLD.replace("Depends: 1", "Depends: none"), RS_SPEC, [], [], waiting), []);
 });

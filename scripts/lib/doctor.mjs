@@ -1,7 +1,20 @@
 import { run } from "./exec.mjs";
 import { findProjectRoot, loadConfig } from "./config.mjs";
+import { globRe } from "./runguard.mjs";
 
 const first = (s) => String(s).trim().split(/\r?\n/)[0];
+
+// A file that run sessions read long prompt parts from, and the folders above it: a denied folder denies its files.
+const RUN_PART = [".darkforge", ".darkforge/runs", ".darkforge/runs/run-id", ".darkforge/runs/run-id/P1-checks-0123456789ab.md"];
+
+/** The run.denyRead globs that keep run sessions from reading .darkforge/runs/. */
+export function runPartsDenied(denyRead) {
+  const covers = (g) => {
+    const re = globRe(g.replace(/\\/g, "/").replace(/^\.?\//, ""));
+    return RUN_PART.some((p) => re.test(p));
+  };
+  return denyRead.filter((g) => typeof g === "string" && covers(g));
+}
 
 export function doctor(opts = {}) {
   const cwd = opts.cwd ?? process.cwd();
@@ -50,6 +63,9 @@ export function doctor(opts = {}) {
     if (/^\d+$/.test(entry) || entry.toLowerCase() === "claude") {
       lines.push(`warn: models.banned entry ${JSON.stringify(entry)} would block almost every model`);
     }
+  }
+  for (const g of runPartsDenied(cfg.run.denyRead)) {
+    lines.push(`warn: run.denyRead entry ${JSON.stringify(g)} covers .darkforge/runs/; run sessions read long prompt parts there and would report BLOCKED`);
   }
   return { ok, lines };
 }

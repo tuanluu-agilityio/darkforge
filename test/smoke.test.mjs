@@ -9,7 +9,7 @@ const readJson = (rel) => JSON.parse(readFileSync(root + rel, 'utf8'));
 test('plugin manifest identifies darkforge 0.7.0 under MIT', () => {
   const m = readJson('.claude-plugin/plugin.json');
   assert.equal(m.name, 'darkforge');
-  assert.equal(m.version, '0.10.0');
+  assert.equal(m.version, '0.11.0');
   assert.equal(m.license, 'MIT');
 });
 

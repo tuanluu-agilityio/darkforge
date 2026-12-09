@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-09
+
 ### Added
 
 - `/darkforge:plan-project`: plan a whole project once. A detailed interview (`grill` project mode) writes `docs/spec.md` and `docs/roadmap.md`, with a prototype of every flow or, without screens, a written walkthrough. `plan-phase` uses the roadmap as its input when there is one.

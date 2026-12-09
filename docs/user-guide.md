@@ -95,7 +95,7 @@ The quiet line under the phase rail ends with the run chip (`run <id> · <status
 **When a task gets stuck.** The builder stops after 3 approaches that fail for the same requirement and reports `BLOCKED:`, or reports `QUESTION:` when the package leaves a decision open.
 
 1. Failing tests or gate: fix rounds and model escalation as in `next-task`.
-2. A question, with `run.autonomy` `"decide-safe"` (the default): a read-only decision session decides it under the run policy (`templates/run-policy.md`), but only when the choice can be undone by changing code, stays inside the phase goal, needs no permission the run lacks and is backed by the repo. The decision is recorded as `D-NNN (auto, pending owner)`; you approve or reject it later. A rejection goes into the task's next fix round, or becomes a follow-up task when the task is already merged.
+2. A question, with `run.autonomy` `"decide-safe"` (the default): a read-only decision session decides it under the run policy (`templates/run-policy.md`), but only when the choice can be undone by changing code, stays inside the phase goal, needs no permission the run lacks and is backed by the repo. In a project with a `docs/spec.md` it also never decides anything on that spec's `Never decide alone` list (see [Planning a whole project](#planning-a-whole-project)); such a question goes to you. The decision is recorded as `D-NNN (auto, pending owner)`; you approve or reject it later. A rejection goes into the task's next fix round, or becomes a follow-up task when the task is already merged.
 3. Otherwise the task is set aside: its work is committed on its branch as `wip: blocked (...)`, an open question `Q-NN` is committed on the base branch, and the run continues with tasks that do not depend on it. When you answer, the task resumes from its branch with your answer.
 4. When nothing is left to run, the run stops and notifies you.
 
@@ -147,8 +147,8 @@ Node, not a model, picks the next step, handles branches, the gate, merges and t
 Checks only a person can make (`manual`) never hold a phase up. The run summary has a section per reviewed phase: the verdict, the evidence file, the manual checks of its requirements ("for you to check"), the automatic decisions waiting for you, and the tokens against the Estimate.
 
 **What it decides alone.** With `run.autonomy` `"decide-safe"`:
-- A task's question goes to the decider, as in a phase run, with one more rule: it never decides anything on the `Never decide alone` list of `docs/spec.md`. Such a question goes to you as a `Q-NN`. This holds in every run mode, in any project that has a `docs/spec.md`.
-- A phase's question (from the manager, or plans that stay unapproved after the fix rounds) goes to the chief, under the same rule plus one more: it never decides anything on the `Never decide alone` list of `docs/spec.md`. It makes at most 3 such decisions per phase; the fourth question goes to you, and the count starts again after it.
+- A task's question goes to the decider, as in a phase run. It never decides anything on the `Never decide alone` list of `docs/spec.md`; such a question goes to you as a `Q-NN`.
+- A phase's question (from the manager, or plans that stay unapproved after the fix rounds) goes to the chief, under the same rule. It makes at most 3 such decisions per phase; the fourth question goes to you, and the count starts again after it.
 - Every automatic decision is recorded as `D-NNN (auto, pending owner)` for you to approve or reject later. A rejected decision of a phase that is still being planned goes back to its manager.
 
 With `"ask"` every question goes to you. `run.spikes: "auto"` has no effect yet: an unknown that needs a spike becomes a question, as with `"ask"`. A run never changes `docs/spec.md`: your answers go to `memory-bank/decisions.md`.

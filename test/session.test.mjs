@@ -245,6 +245,29 @@ test("runSession replays approved.jsonl", async (t) => {
   assert.ok(!JSON.stringify(log).includes("SECRET-FILE-CONTENT"));
 });
 
+test("live D1: every session knows the plugin root the engine runs from, in its environment and in the agent body", async (t) => {
+  const root = project(t);
+  const pluginRoot = path.resolve(here, "..");
+  const seen = [];
+  const fakeSpawn = async (cmd, args, opts) => {
+    seen.push({ env: opts.env, sys: fs.readFileSync(args[args.indexOf("--append-system-prompt-file") + 1], "utf8") });
+    return { code: 0, timedOut: false };
+  };
+  const before = process.env.CLAUDE_PLUGIN_ROOT;
+  process.env.CLAUDE_PLUGIN_ROOT = path.join(os.tmpdir(), "some-other-plugin");
+  t.after(() => (before === undefined ? delete process.env.CLAUDE_PLUGIN_ROOT : (process.env.CLAUDE_PLUGIN_ROOT = before)));
+  for (const agent of ["builder", "reviewer", "security-reviewer", "verifier"]) {
+    await runSession(root, { runId: "r1", task: "001", step: "s", phase: "review", role: agent, agent, model: "m", prompt: "p" }, { spawnStream: fakeSpawn, userPlugins: {} });
+  }
+  await runSession(root, { runId: "r1", task: "P1", step: "start", phase: "plan", role: "chief", systemText: "You lead.", model: "m", prompt: "p" }, { spawnStream: fakeSpawn, userPlugins: {} });
+  for (const s of seen) {
+    assert.equal(s.env.CLAUDE_PLUGIN_ROOT, pluginRoot);
+    assert.ok(!s.sys.includes("${CLAUDE_PLUGIN_ROOT}"), "no unexpanded variable in the system text");
+  }
+  assert.ok(seen[1].sys.includes(`node "${pluginRoot.replaceAll("\\", "/")}/scripts/darkforge.mjs" gate`));
+  assert.ok(fs.existsSync(path.join(pluginRoot, "scripts", "darkforge.mjs")));
+});
+
 test("spawn EINVAL names run.claudeCommand", async (t) => {
   const root = project(t);
   const failing = async () => {

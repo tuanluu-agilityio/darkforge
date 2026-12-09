@@ -172,11 +172,17 @@ export function toEvents(line, ctx, now = new Date()) {
   return [];
 }
 
-/** The agent file body without its frontmatter. */
+/**
+ * The agent file body without its frontmatter. `${CLAUDE_PLUGIN_ROOT}` becomes the plugin root this engine runs from,
+ * with forward slashes, so the gate command works in PowerShell too, where the variable would not be expanded.
+ */
 function agentBody(agent) {
   if (!NAME_RE.test(agent)) throw new Error(`invalid agent name "${agent}"`);
   const text = fs.readFileSync(path.join(PLUGIN_ROOT, "agents", `${agent}.md`), "utf8");
-  return text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").trim();
+  return text
+    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "")
+    .trim()
+    .replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN_ROOT.replaceAll("\\", "/"));
 }
 
 /**
@@ -214,7 +220,8 @@ export async function runSession(root, opts, deps = {}) {
     maxUsd: config.run.sessionMaxUsd,
     pluginDir: config.run.pluginDir,
   });
-  const env = { ...process.env, DARKFORGE_RUN_ID: opts.runId, DARKFORGE_RUN_PHASE: opts.phase, DARKFORGE_RUN_AGENT: opts.agent ?? opts.role };
+  // The gate command of every agent body names ${CLAUDE_PLUGIN_ROOT}: always this engine's own plugin root.
+  const env = { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, DARKFORGE_RUN_ID: opts.runId, DARKFORGE_RUN_PHASE: opts.phase, DARKFORGE_RUN_AGENT: opts.agent ?? opts.role };
   const log = path.join(runsDir, `${opts.runId}.jsonl`);
   const ctx = { task: opts.task, step: opts.step, role: opts.role };
   const out = { sessionId: opts.resume ?? null, reportText: "", usage: null, limitHit: false, authError: false, finished: false, quota: null, quotaWarning: false };

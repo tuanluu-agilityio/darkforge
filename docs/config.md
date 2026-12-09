@@ -35,7 +35,7 @@ Project config lives in `.darkforge/config.json`. Only `schemaVersion` is requir
 | `run.mergeWaitMinutes` | number | `60` | How long a whole-project run waits for a pull request that merges later (auto-merge, merge queue), looking once a minute, before it stops with `waiting for PR merge`. |
 | `run.maxPhaseReviews` | number | `3` | Reviews of one phase that did not pass, counted since the owner was last asked about it, before a whole-project run asks the owner instead of writing more fix tasks. |
 
-The other `run` fields are described in the [user guide](user-guide.md). Keep `.darkforge/runs/` out of `run.denyRead`: run sessions read the long parts of their prompts from `.darkforge/runs/<run id>/`.
+The other `run` fields are described in the [user guide](user-guide.md). Keep `.darkforge/runs/` out of `run.denyRead`: run sessions read the long parts of their prompts from `.darkforge/runs/<run id>/`. `darkforge doctor` warns about a glob that covers it.
 
 Default routing:
 

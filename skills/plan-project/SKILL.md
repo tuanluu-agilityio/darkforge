@@ -44,4 +44,4 @@ Show the owner a summary: phases in order, number of requirements, open question
 - `df project approve`, on the base branch: it records the approval, copies the decision rights into the config and merges both. Never write `.darkforge/approval.json` yourself.
 
 ## 10. Tell the owner
-Briefly: what was approved, the open questions and the phases they block, and the next step: `/darkforge:plan-phase` for the first phase (`df run --all`, which runs every phase, comes in a later release).
+Briefly: what was approved, the open questions and the phases they block, and the next step: `df run --all` in a terminal runs every phase unattended (plan, tasks, review, verification); or `/darkforge:plan-phase` for the first phase, to go phase by phase.

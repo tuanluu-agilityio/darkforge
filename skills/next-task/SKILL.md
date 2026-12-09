@@ -9,7 +9,7 @@ user-invocable: true
 You orchestrate. You never write task code or tests yourself. `df <args>` means `node "${CLAUDE_PLUGIN_ROOT}/scripts/darkforge.mjs" <args>`. Talk to the owner in `project.ownerLanguage` from `.darkforge/config.json`; files stay in English. When a `df` command exits non-zero, stop and report its output; never work around a refusal. Every model call re-reads this whole session: batch independent tool calls in one message, and read nothing you do not need.
 
 ## 1. Pick
-Run `df task next` and read `memory-bank/activeContext.md` (one message, nothing else). `task NNN` is the task. `plan` or `phase-review P<N>`: tell the owner to run `/darkforge:plan-phase` or `/darkforge:phase-review` and stop. `none`: report what blocks and stop. If a `## Waiting on owner` question blocks it in words (`task begin` only catches rows naming its id), stop and ask.
+Run `df task next` and read `memory-bank/activeContext.md` (one message, nothing else). `task NNN` is the task. `plan` or `phase-review P<N>`: tell the owner to run `/darkforge:plan-phase` or `/darkforge:phase-review` and stop. `none`: report what blocks and stop. If a `## Waiting on owner` question blocks it in words (`task begin` only catches rows with its id under Blocks), stop and ask.
 `waiting-merge <ids>`: per id, `gh pr list --state merged --head task/<id>-<slug> --json number`; `[]`: tell the owner the PR has not merged and stop; else set its `progress.md` row to `done`, commit `memory-bank/` (`docs: <id> merged`) and run `df task next` again.
 
 ## 2. Begin

@@ -2,7 +2,7 @@
 
 Status: approved by the owner, 2026-12-08. Requirements closed with the owner on 2026-12-08 (23 points). First of three specs agreed that day; the other two (new dashboard; always-on Windows host with remote access) come later and are out of scope here.
 
-Marks: **[owner]** = decided by the owner. **[call]** = the writer's call, open to correction.
+Marks: **[owner]** = decided by the owner. **[call]** = the writer's call, open to correction. **[decided]** = settled while delivery step 3 was built (plan `docs/superpowers/plans/2026-12-08-project-engine.md`, 2026-12-08 to 2026-12-09); `R<n>` names the ruling in that build's ledger. Where the text below and a **[decided]** note differ, the note holds.
 
 ## 1. Why
 
@@ -117,12 +117,12 @@ The approval locks the spec, not the roadmap's structure: the chief may restruct
 | Role | What | Session | Model |
 |---|---|---|---|
 | Engine (Node) | Branch, gate, merge, memory bank, ledger, waits, restarts, notifications | - | - |
-| Chief | Project-level judgment at fixed moments (§5.2) | Fresh each time, read-only for code | `run.chiefModel` (default: `routing.high.reviewer.model`) |
+| Chief | Project-level judgment at fixed moments (§5.2) | Fresh each time; may edit only `docs/roadmap.md` (§5.2) | `run.chiefModel` (default: `routing.high.reviewer.model`) |
 | Phase manager (a "dragon") | Plans one phase, writes its packages and its fix tasks | One per phase, resumed within the phase | `routing.high.reviewer.model` |
 | Plan checker | Checks a phase plan against its roadmap section | Fresh, read-only | `routing.high.reviewer.model` |
 | Implementer, reviewer, decider | As today, per task | As today | As today |
 | Phase reviewer | Cross-task review of a phase | Fresh, read-only | `routing.high.reviewer.model` |
-| Verifier | Runs acceptance checks, records evidence | Fresh; writes only under `docs/testing/` | `routing.low.implementer.model` |
+| Verifier | Runs acceptance checks, records evidence | Fresh, agent `verifier`; writes only under `docs/testing/` | `routing.low.implementer.model` |
 
 ### 5.2 The chief
 
@@ -140,9 +140,15 @@ Rights **[owner]**: the chief may split, merge and reorder phases and change the
 
 The chief may restructure only phases that have no plan file yet; a phase that is planned or part-built keeps its Scope (changing it is a change request). A split gives the new phase the next free number.
 
-The chief writes only `docs/roadmap.md`, `memory-bank/chief.md` and `memory-bank/systemPatterns.md`; anything else it changed is undone by the existing read-only cleanup. Where the writes land **[call]**: at phase end, on the open review branch. At phase start Node first opens a roadmap branch `task/RM<nn>-roadmap` (a planning branch, docs and memory-bank only); the chief's log entry and any roadmap edit are committed there and merged through the normal finish (so they reach the remote under PR flow) before the plan branch of the chosen phase is started. When the chief changed nothing but its log, the same branch still carries the log. The brief for the manager travels in the manager's prompt.
+The chief reports its log, its brief and its handoff in its report (sections `## Log`, `## Brief`, `## Handoff`); Node writes them. **[decided]** The only file a chief session may edit is `docs/roadmap.md`, and only at phase start; a phase-end chief is read-only. Anything else a chief session changes or commits is undone by Node, with a copy under `.darkforge/runs/<run id>/stray/`. Node writes the log to `memory-bank/chief.md` (at most 80 lines; past that the oldest entries move to `memory-bank/archive/phase-N.md`) and the handoff to `memory-bank/systemPatterns.md`.
 
-Task-level questions stay with the existing decider (cheaper, and it has the task context). Its rule gains: the choice is not on the spec's "never decide alone" list.
+Where the writes land: at phase end, on the open review branch. At phase start Node first opens a roadmap branch `task/RM<nn>-roadmap` (a planning branch, docs and memory-bank only). **[decided]** That branch is merged through the normal finish only when the chief's `RESTRUCTURE` passed Node's checks; the run then picks the next phase from the new roadmap. On `GO` the branch is dropped, any roadmap edit undone, and the log and brief are kept in `run.phases[n]`; the log is written with the phase's plan branch. This saves a gate run and a PR per phase. A `RESTRUCTURE` that Node refuses is undone (a copy of the edit is kept under `.darkforge/runs/<run id>/`) and the phase gets a `Q-NN`. The brief for the manager travels in the manager's prompt.
+
+After a restructure the next phase start may answer only `GO` or `NEEDS OWNER`; the flag is kept on the run, not on a phase, because the next start may be another phase, and a `GO` clears it. **[decided, R3]** An open question in `Blocked by` stays with each of its `R#` through a restructure, also in a split, and a phase that an open question under "Waiting on owner" blocks keeps its Scope; Node checks both. **[decided, R14, R16]**
+
+Task-level questions stay with the existing decider (cheaper, and it has the task context). Its rule gains: the choice is not on the spec's "never decide alone" list. Not built yet: in the code of delivery step 3 the task decider's system text does not name that list; only the phase-level decisions of the chief and the plan checker do.
+
+Phase-level questions (a manager's `QUESTION:` or `BLOCKED:`, a plan still not approved after the fix rounds, a fix-task question at phase end) go to a read-only chief session with the decider's rule plus "never decide anything on the list `Never decide alone`". A `DECIDED` is recorded as `D-NNN (auto, pending owner)` and the manager is resumed with its id. With `run.autonomy: "ask"`, a `NEEDS OWNER`, or a fourth question of the same phase since its last owner question, the phase gets a `Q-NN`. **[decided]**
 
 ### 5.3 A phase, step by step
 
@@ -160,15 +166,15 @@ chief: phase end              -> CONTINUE | FIX | NEEDS OWNER
 Node: handoff, archive, finish P<N>R, notify
 ```
 
-Manager. Non-interactive variant of `plan-phase` steps 3 to 5: writes `docs/plans/phase-N-<slug>.md` and the packages, runs the `grill` plan-mode checklist on its own plan. Follows the chief's brief and the routing notes in `chief.md` when it fills the model columns (the policy check of `task begin` still applies). Unknowns: with `run.spikes: "auto"` the engine runs one spike session per unknown (role `prototyper`, in a worktree made and removed by Node) and resumes the manager with the findings; the limits ("network and package installs only; never credentials, real user data or paid services") are instructions on top of the existing run permissions, not a new permission profile, and `run.allowWeb` is not overridden. **[call]** With `"ask"`, or an inconclusive spike, the question goes to the chief and, failing that, becomes a `Q-NN`.
+Manager. Non-interactive variant of `plan-phase` steps 3 to 5: writes `docs/plans/phase-N-<slug>.md` and the packages, runs the `grill` plan-mode checklist on its own plan. Follows the chief's brief and the routing notes in `chief.md` when it fills the model columns (the policy check of `task begin` still applies). Unknowns: with `run.spikes: "auto"` the engine runs one spike session per unknown (role `prototyper`, in a worktree made and removed by Node) and resumes the manager with the findings; the limits ("network and package installs only; never credentials, real user data or paid services") are instructions on top of the existing run permissions, not a new permission profile, and `run.allowWeb` is not overridden. **[call]** With `"ask"`, or an inconclusive spike, the question goes to the chief and, failing that, becomes a `Q-NN`. **[decided]** Spike sessions are not in delivery step 3: with `run.spikes: "auto"` too, an unknown is reported by the manager as a question and handled as with `"ask"`. The manager may write only this phase's plan and packages under `docs/plans/` and `docs/tasks/`; Node checks it. **[decided, R14]** A phase whose plan branch exists and already had its `GO` continues with the manager; the chief is not asked again. **[decided, R13]**
 
-Plan checker. Every `R#` in the phase's Scope has a task and a named test; nothing outside the Scope; acceptance matches the roadmap; no package names an interface that neither exists in the code nor is produced by an earlier task. At most `escalation.askOwnerAfterFixRounds` rounds, then the chief.
+Plan checker. Every `R#` in the phase's Scope has a task and a named test; nothing outside the Scope; acceptance matches the roadmap; no package names an interface that neither exists in the code nor is produced by an earlier task. At most `escalation.askOwnerAfterFixRounds` rounds, then the chief. **[decided]** Before the checker runs, Node checks the plan itself (one plan file for the phase, at least one task, every package found, its header valid and allowed by the model policy, no task id used before, `memory lint`), and the checker gets the manager's `Assumptions:` to compare with the never-decide list. After the rounds the chief decides how to fix, the manager gets one last round, then the owner is asked.
 
-Phase reviewer. Today's `phase-review` prompt, agent `security-reviewer`.
+Phase reviewer. Today's `phase-review` prompt, agent `security-reviewer`. **[decided, R19]** A report that starts with `APPROVED` but uses the word "blocking" is asked about once in the same session; if it still does, those lines count as blocking defects.
 
-Verifier. Runs the Acceptance checks of this phase and of every phase reviewed before it (so a later phase cannot quietly break an earlier one), and records raw output. It runs only `auto` checks. An `auto` check that cannot run on this machine is recorded as "not run" with the reason and counts as failed. `manual` checks never block a phase **[owner]**: Node lists them, with how to try each, in the phase's section of the run summary and in the final report, for the owner to check when they can; a problem the owner finds comes back as a change request (§5.9).
+Verifier. Runs the Acceptance checks of this phase and of every phase reviewed before it (so a later phase cannot quietly break an earlier one), and records raw output. **[decided]** The list comes from the spec's `auto` checks of the `R#` in each phase's Scope (locked by the approval), with keys `R<id>.<k>`, not from the roadmap's Acceptance lines. A check left out of the report, or reported twice with different results, counts as failed. Evidence goes to `docs/testing/phase-N-acceptance.md`, removed before each run of the verifier. A verifier session whose changes outside `docs/testing/` Node undid is asked once to run the checks again; the second time its checks count as failed, with the changed paths as the defect. **[decided, R18]** A phase with no `auto` check in its Scope is not reviewed; it gets a `Q-NN`. It runs only `auto` checks. An `auto` check that cannot run on this machine is recorded as "not run" with the reason and counts as failed. `manual` checks never block a phase **[owner]**: Node lists them, with how to try each, in the phase's section of the run summary and in the final report, for the owner to check when they can; a problem the owner finds comes back as a change request (§5.9).
 
-Phase end. `CONTINUE` only when the reviewer approved and every `auto` acceptance check passed; Node checks both in the reports and refuses a `CONTINUE` that contradicts them. `FIX`: the manager (same session) writes one fix task per defect into the phase plan; the review row is recorded with status `changes required`; the loop runs the fix tasks and reviews again under the next review id (`P<N>R2`, ...). After `run.maxPhaseReviews` (default 3) the phase is blocked with a `Q-NN`.
+Phase end. `CONTINUE` only when the reviewer approved and every `auto` acceptance check passed; Node checks both in the reports and refuses a `CONTINUE` that contradicts them. `FIX`: the manager (same session) writes one fix task per defect into the phase plan; the review row is recorded with status `changes required`; the loop runs the fix tasks and reviews again under the next review id (`P<N>R2`, ...). After `run.maxPhaseReviews` (default 3) the phase is blocked with a `Q-NN`. **[decided]** Defects are the chief's `## Defects`, the reviewer's blocking lines and the failed checks; `CONTINUE` with any of them counts as `FIX`. The reviews are counted since the owner was last asked about the phase. A `FIX` or `NEEDS OWNER` review is merged with its `changes required` row before the question is asked. Should-fix lines go to the backlog.
 
 ### 5.4 Fix to the existing flow (delivered first)
 
@@ -176,7 +182,7 @@ Today the `phase-review` skill records the review row as `done` even when the ph
 
 ### 5.5 Security
 
-- A reviewer's `ESCALATE: security` now does, in every run mode, what `model-routing` § Security escalation says: after the general review is approved, a `security-reviewer` session reviews the branch and its blocking defects go through fix rounds. Once per task.
+- A reviewer's `ESCALATE: security` now does, in every run mode, what `model-routing` § Security escalation says: after the general review is approved, a `security-reviewer` session reviews the branch and its blocking defects go through fix rounds. Once per task. **[decided, R20]** Not when the task's own reviewer is already `security-reviewer`. The security session re-checks its own fix rounds, and also an owner's rejection that arrived during the pass. Anything later keeps "once per task": a new escalation after code changed following the pass becomes a backlog line, and the phase-end chief is told whether the security review ran, was approved, or saw code change after it.
 - At phase end the chief's input includes the escalations of the phase and the dependencies added (diff of the manifest and lock files Node finds); the chief names any it wants reviewed as `FIX` items.
 
 ### 5.6 Cost
@@ -184,6 +190,7 @@ Today the `phase-review` skill records the review row as `done` even when the ph
 - Each roadmap phase has an Estimate. At phase end the chief compares it with the ledger, corrects the Estimates of later phases, and writes routing notes (for example "low-risk tasks passed without fix rounds: keep the lowest allowed model"; "storage tasks needed three rounds: start one tier higher"), always inside `models.banned`, `models.floors` and `routing`.
 - `--budget` and `run.budgetTokens` keep their meaning in `--all`: a cap for one invocation. `run.projectBudgetTokens` is the cap for the project.
 - `run.projectBudgetTokens` counts from the first `--all` start after the approval and carries across stops, restarts and waits (stored in `.darkforge/project.json`, local). A change-request approval does not reset it. When spent plus the remaining Estimates exceed it, or it is reached, the run stops and asks; the owner raises the limit to go on. **[call]**
+  - **[decided]** A plain stop when the limit is reached comes now, in delivery step 3, so an approved limit is never ignored; the projection from the remaining Estimates stays in delivery step 5. The run stops with `project budget reached` at the next checkpoint. The start is kept as `projectSpentStart` (the ledger total at the first `--all` start) in `.darkforge/run.json`, which every run keeps, not in `.darkforge/project.json`. **[R4]** The count is the ledger's total since then, so plain runs (and the owner's own sessions) between `--all` runs count too: it is the project's cap. **[R22]** It is not reset by a new approval.
 - Lessons: a defect class reviewers raised in two or more tasks of the phase becomes one line under `## Lessons` in `systemPatterns.md` (at most 20 lines; the chief replaces the weakest). Managers cite that section in packages' "Read first".
 
 ### 5.7 When work is blocked
@@ -192,11 +199,15 @@ Today the `phase-review` skill records the review row as `done` even when the ph
 - The same holds for a phase blocked at planning, at review, or by `Blocked by`, and for any `NEEDS OWNER` from the chief: the phase gets a `Q-NN`, independent phases go on, and the run stops only when nothing is runnable. **[call]**
 - Approval no longer valid (checked before each chief session): stop "approval changed".
 - Existing stop reasons stay. Answering the `Q-NN` and starting the run again continues from the open step.
+- **[decided, R8]** Open tasks of a phase that was already reviewed (for example a follow-up from a rejected decision) are run; the phase is not reviewed again. Later phases' verifiers re-run its checks.
+- **[decided, R15, R17]** A decision row marked `(auto` never counts as the answer to a question; any other row that names it does. When the engine records a builder's decision, it writes a `Q-NN` in its text as `question NN`, so the row cannot close that question.
+- **[decided]** New stop reasons: `project done`, `waiting on owner: <Q ids>`, `project not approved`, `approval changed`, `project budget reached`, `the roadmap cannot be used: <first lint problem>`, `memory lint fails on <branch>: ...`, and for a plain `df run` that finds a whole-project step open, `a whole-project step is open; continue with darkforge run --all`.
 
 ### 5.8 Waiting instead of stopping (`--all` only)
 
 - Usage limit, with `run.waitOnLimit` (default true): status `waiting` until the reset time the session reported, otherwise retry after 30 minutes, doubling up to 5 hours; then the open step continues. Stop works while waiting; the supervisor treats `waiting` as alive.
-- PR not merged yet: poll every 60 s up to `run.mergeWaitMinutes` (default 60), then stop with today's reason.
+  - **[decided, R21]** The wait ends one minute after the reset time: the refused session's own, else the latest reset of a used-up window (5-hour or 7-day) from the last quota event seen. A reset more than 8 days ahead is ignored. After a wait that did not help, the next is at least as long as the doubling gives. The waits of one session call add up to at most 8 days; then the run stops with `usage limit`. A session that finished (exit code 0, no error) is used even when a limit event came with it. The owner is notified when the first wait of a session starts, and again, with the session's error, at its second wait without a reset time. Owner requests are handled every 5 s. If the checked-out branch or commit changed during the wait, the run stops (`usage limit: the checkout changed while the run waited; ...`). The same session is then started again: resumed when possible, else new, and a session that may write is told "An earlier session stopped at a usage limit; continue from what is on the branch." Without `--all`, or with `waitOnLimit: false`, a limit stops the run as before.
+- PR not merged yet: poll every 60 s up to `run.mergeWaitMinutes` (default 60), then stop with today's reason. **[decided]** With auto-merge or a merge queue, a whole-project run waits for each PR (task, plan, roadmap change or review) before it goes on; the wait is kept in `run.current` (`kind: "merge"`), so the next `--all` continues it.
 
 ### 5.9 Change requests **[owner]**
 
@@ -216,12 +227,13 @@ Desktop notification and dashboard as today, plus an optional webhook **[owner]*
 ### 5.11 Commands, state, dashboard
 
 - `df run --all [--budget <tokens>] [--allow-push]`; `df project approve [--change CR<nn>]`; `df project status`. `df run` and `df run --once` unchanged.
-- `run.json`: `mode: "project"`, `current.kind` (`chief` | `plan` | `task` | `phase-review` | `verify`), `current.phase`, the manager's session id per phase. All per-phase state is keyed by phase number, with no "the current phase" global, so two phases could later be open at once. A stopped or crashed run continues the open step as it does for tasks.
+- `run.json`: `mode: "project"`, `current.kind` (`chief` | `plan` | `task` | `phase-review` | `verify`), `current.phase`, the manager's session id per phase. **[decided]** As built: `current.kind` is `roadmap` (step `chief`), `plan` (steps `manager`, `check`, `finish`), `review` (steps `review`, `verify`, `end`, `fix`, `finish`) or `merge`; a task step has no `kind`, as before. Finished results (the reviewer's report, the check results, the verdict) are kept in `run.current`, so a restart does not pay for them again. The manager's session id is `run.phases[n].manager`.
+- **[decided]** Until the dashboard step (§9 step 6) `--all` starts from the terminal only; the dashboard shows the run, its `waiting until <time>`, and answers questions. All per-phase state is keyed by phase number, with no "the current phase" global, so two phases could later be open at once. A stopped or crashed run continues the open step as it does for tasks.
 - Dashboard, minimum for this spec: a "Whole project" start; a row of phase chips from the roadmap (planned, running, reviewed, blocked, waiting); the waiting state; change request entry and approve/reject; all through the existing allow-list. The visual redesign is spec 2.
 
 ### 5.12 Reports
 
-At each reviewed phase the run summary gains a section: how to try it, acceptance evidence, automatic decisions still pending, tokens against Estimate. The run does not wait for the owner to read it. At project end the chief writes `docs/project-report.md`: each `R#` with its evidence, how to try the result, pending automatic decisions, roadmap changes made, actual cost.
+At each reviewed phase the run summary gains a section: how to try it, acceptance evidence, automatic decisions still pending, tokens against Estimate. **[decided]** As built in step 3 the section gives the verdict, the evidence file, the `manual` checks of the phase's requirements ("for you to check"), the automatic decisions still pending and the tokens against Estimate; "how to try it" and `docs/project-report.md` come with step 5. The run does not wait for the owner to read it. At project end the chief writes `docs/project-report.md`: each `R#` with its evidence, how to try the result, pending automatic decisions, roadmap changes made, actual cost.
 
 ### 5.13 Configuration (new fields under `run`)
 
@@ -237,8 +249,8 @@ At each reviewed phase the run summary gains a section: how to try it, acceptanc
 ## 6. Keeping context small
 
 1. Every row of §5.1 is a separate `claude -p` process. None sees another's conversation; files link them.
-2. Sessions are pointed at sections: a manager gets its roadmap section and reads the spec by `R#`; packages keep the 4 KB aim.
-3. Upward reports are bounded. At phase end the chief writes a handoff of at most 40 lines to `systemPatterns.md` under `## After phase N`: what exists, the interfaces later phases may use (exact names), conventions. The next chief call and the next manager read handoffs, not earlier plans and packages.
+2. Sessions are pointed at sections: a manager gets its roadmap section and reads the spec by `R#`; packages keep the 4 KB aim. **[decided]** A long part of a prompt (a check list, defects, a report, decisions) longer than 3,000 characters is cut to its first 1,500 in the prompt and written whole to `.darkforge/runs/<run id>/`, which the session reads: a prompt is a command-line argument, and Windows takes about 32,000 characters. `run.denyRead` must therefore not cover `.darkforge/runs/`.
+3. Upward reports are bounded. At phase end the chief reports, and Node writes, a handoff of at most 40 lines to `systemPatterns.md` under `## After phase N`: what exists, the interfaces later phases may use (exact names), conventions. The next chief call and the next manager read handoffs, not earlier plans and packages.
 4. Node archives at each reviewed phase: that phase's `progress.md` and `decisions.md` rows move to `memory-bank/archive/phase-N.md`, leaving the `P<N>` and `P<N>R*` rows `nextTask` reads; `chief.md` entries older than the last two phases move there too; `activeContext.md` keeps its 60 lines.
 
 A manager is the one session that lives for a whole phase, but it is resumed only to answer about its own plan and to write fix tasks; it does not see task transcripts. Its size is bounded by the phase, and the chief's phase-start brief should keep phases to a size one manager can hold (a guide of about 8 tasks; larger phases are split by the chief). **[call]**
@@ -258,6 +270,8 @@ Findings so far (2026-12-08):
   - The manager needs its own short system text, not new skills: "do steps 3 to 5 of `plan-phase`; where a skill says to ask the owner, settle it from the repo or report it; never change the spec or the roadmap; never decide anything on the never-decide list; write only under `docs/plans` and `docs/tasks`; run no git command that changes anything and no `darkforge task` command; first line `PLANNED:`, `QUESTION:` or `BLOCKED:`".
   - Consequence for § 5.3 and § 5.7: the session suggested writing the answer into `docs/spec.md`, which would end the approval. An answer goes to `memory-bank/decisions.md` and the manager is resumed with its id; only a change of a requirement is a change request.
   - Consequence for the plan checker: the manager lists its assumptions (here: two error messages the spec does not word). The checker compares them with the never-decide list.
+
+### Live run findings
 
 ## 8. Testing
 

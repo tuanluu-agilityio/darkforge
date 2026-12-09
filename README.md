@@ -41,6 +41,8 @@ No npm dependencies, no network access except `git` and `gh` (`dashboard --watch
 4. `/darkforge:phase-review`: close the phase.
 5. `/darkforge:status` at any time: where you are, what is next, and the token ledger.
 
+After `/darkforge:plan-project` and your approval, `darkforge run --all` in a terminal does steps 2 to 4 for every phase of the roadmap: a chief session decides at each phase start and end, a manager session plans the phase from the real code, the tasks run as above, and a phase reviewer and a verifier check the phase before the run goes on. It stops when the roadmap is done or a question needs you, and by default waits when the usage limit is reached. See [Running a whole project](docs/user-guide.md#running-a-whole-project).
+
 The skills end with the command for the live dashboard, already written out. To open it yourself, run this in a separate terminal in the project folder (Ctrl+C stops it):
 
 ```

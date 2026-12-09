@@ -24,6 +24,9 @@
 - `df run` with auto-merge: after a pull request is set to merge later, the run goes back to the base branch and syncs it, so an answer or a record is no longer committed on the task branch.
 - `df run` in PR flow no longer stops with `Not possible to fast-forward` after a question or an owner's answer was committed on the local base. Such records go to the remote with the next task's pull request, with merge and with squash merges. Your own unpushed code commits on the base are neither published nor merged; the pull's error still names them.
 - A phase review that found blocking defects was recorded as `done`, so the phase counted as reviewed and its fix tasks were never picked. `phase-review` now records such a review as `changes required`; the fix tasks run next and the phase is reviewed again (`P<N>R2`, ...). `darkforge memory lint` refuses to record the review being finished as `done` while a task of its phase is open (rule 6), and the dashboard marks the review node "Changes required".
+- Run sessions (every `darkforge run` mode) now get `CLAUDE_PLUGIN_ROOT`, the darkforge the engine runs from, in their environment and in the agent text. Before, the agents' `darkforge gate` command failed there, and a reviewer could improvise another gate or run the gate of a different installed darkforge version.
+- The owner question of a chief's `NEEDS OWNER` in `darkforge run --all` keeps the options and the reason written on the lines below its first line; before, the question ended at `Options:`. The same holds for a decider's `NEEDS OWNER`.
+- `darkforge doctor` warns when a `run.denyRead` glob covers `.darkforge/runs/`, where run sessions read the long parts of their prompts; with such a glob they report `BLOCKED`.
 
 ## [0.10.0] - 2026-12-05
 

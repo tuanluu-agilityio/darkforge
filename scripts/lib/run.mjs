@@ -15,7 +15,7 @@ import { parkTask, startTask } from "./task.mjs";
 import { prLanding } from "./prland.mjs";
 import { oneLine, sessionLimits } from "./sessionlimits.mjs";
 import { readRecords } from "./ledger.mjs";
-import { limitWaits } from "./limitwait.mjs";
+import { limitWaits, refused } from "./limitwait.mjs";
 import { nextTask, progressRows, prOpen, unknownDepsText } from "./next.mjs";
 import { approvalStatus } from "./project.mjs";
 import { phaseSections } from "./phasereview.mjs";
@@ -528,7 +528,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
   };
 
   const repeatAfterLimit = limitWaits({
-    getRun: () => run, save, now, sleep, warn, start: startSession, checkpoint, ownerRequests, needApproval: () => needApproval(),
+    getRun: () => run, save, now, sleep, warn, note, start: startSession, checkpoint, ownerRequests, needApproval: () => needApproval(),
     // With a step open nothing but a session commits here; between tasks the owner's requests do.
     checkout: () => `${currentBranch() || "a detached HEAD"}${onBase() ? "" : ` at ${git1(["rev-parse", "HEAD"]).stdout.trim()}`}`,
     changed: (was) => new Halt(`${STOP.limit}: the checkout changed while the run waited; it was on ${was}. Check it, then start darkforge run --all again`),
@@ -539,9 +539,10 @@ export async function runEngine(root, opts = {}, deps = {}) {
    * A whole-project run waits for a usage limit to reset and starts the session again; fresh and lead: see limitwait.mjs.
    */
   const session = async ({ fresh, lead, ...o }) => {
+    const waits = opts.all && config.run.waitOnLimit;
     let r = await startSession(o);
-    if (opts.all && config.run.waitOnLimit) r = await repeatAfterLimit(r, o, { fresh, lead });
-    if (r.limitHit) throw new Halt(STOP.limit);
+    if (waits) r = await repeatAfterLimit(r, o, { fresh, lead });
+    if (waits ? refused(r) : r.limitHit) throw new Halt(STOP.limit);
     if (r.authError) throw new Halt(STOP.auth);
     return r;
   };

@@ -181,6 +181,7 @@ function agentBody(agent) {
 
 /**
  * Run one session. opts: { runId, task, step, phase, role, agent?, systemText?, model, prompt, resume?, readOnly?, timeoutMs? }.
+ * In the result, finished: the session ended with a result that is no error.
  * agent names an agents/<agent>.md body; roles without an agent file pass systemText. The run policy is always appended.
  */
 export async function runSession(root, opts, deps = {}) {
@@ -216,7 +217,7 @@ export async function runSession(root, opts, deps = {}) {
   const env = { ...process.env, DARKFORGE_RUN_ID: opts.runId, DARKFORGE_RUN_PHASE: opts.phase, DARKFORGE_RUN_AGENT: opts.agent ?? opts.role };
   const log = path.join(runsDir, `${opts.runId}.jsonl`);
   const ctx = { task: opts.task, step: opts.step, role: opts.role };
-  const out = { sessionId: opts.resume ?? null, reportText: "", usage: null, limitHit: false, authError: false, quota: null, quotaWarning: false };
+  const out = { sessionId: opts.resume ?? null, reportText: "", usage: null, limitHit: false, authError: false, finished: false, quota: null, quotaWarning: false };
 
   const onLine = (line) => {
     for (const e of toEvents(line, ctx, now())) {
@@ -230,6 +231,7 @@ export async function runSession(root, opts, deps = {}) {
       if (e.kind === "status") {
         if (e.sessionId) out.sessionId = e.sessionId;
         out.usage = e.usage;
+        out.finished = !e.isError;
         if (e.limitHit) out.limitHit = true;
         if (e.authError) out.authError = true;
       }

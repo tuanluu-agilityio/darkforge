@@ -2202,3 +2202,40 @@ test("limit: run.waitOnLimit false, and a plain run, stop", async (t) => {
     assert.deepEqual([r.status, r.reason, c.sleeps], ["stopped", "usage limit", []]);
   }
 });
+
+test("limit: a session that finished under a rejected quota is used, not repeated; a plain run stops as before", async (t) => {
+  const used = { code: 0, limitHit: true, finished: true, quota: { status: "rejected", resetsAt: null } };
+  const root = projectRepo(t, ONE_TASK);
+  const c = clock();
+  const s = planners(first((o) => o.step === "implement", () => used));
+  assert.equal((await all(root, deps(s, fakeSteps(), timed(c)))).reason, "project done");
+  assert.deepEqual([s.lines, c.sleeps], [["implement 001", "review 001"], []]);
+  for (const [run, opts] of [[STOPS, { all: true }], [{}, {}]]) {
+    assert.equal((await runEngine(projectRepo(t, { ...ONE_TASK, run }), opts, deps(sessions(() => used)))).reason, "usage limit");
+  }
+});
+
+test("limit: a session that is refused for ever stops the run after at most 8 days of waits, with two notifications at most", async (t) => {
+  for (const known of [false, true]) {
+    const root = projectRepo(t, ONE_TASK);
+    const notes = [];
+    const c = clock(() => (c.at += 30 * MINUTE));
+    const error = "EDQUOT: disk quota exceeded, token=supersecretvalue\n  at write";
+    const s = sessions(() => ({ ...LIMIT, reportText: error, quota: known ? { status: "rejected", resetsAt: Math.floor(c.at / 1000) + 2 } : null }));
+    const r = await all(root, deps(s, fakeSteps(), { ...timed(c), notify: (...a) => notes.push(a.join(": ")) }));
+    assert.deepEqual([r.status, r.reason], ["stopped", "usage limit"]);
+    const waits = readRun(root).waits.map((w) => (Date.parse(w.until) - Date.parse(w.at)) / MINUTE);
+    const total = waits.reduce((a, b) => a + b, 0);
+    assert.ok(total <= 8 * 24 * 60 && total > 7 * 24 * 60, String(total));
+    assert.equal(s.lines.length, waits.length + 1);
+    // No tight loop when every known reset passes without help.
+    assert.ok(waits.slice(1).every((m) => m >= 30) && waits.length < 50, waits.join(" "));
+    assert.match(notes[0], /^darkforge run waiting: usage limit; waiting until \d{4}-\d\d-\d\d \d\d:\d\d$/);
+    if (!known) {
+      assert.match(notes[1], /waiting until \d{4}-\d\d-\d\d \d\d:\d\d; no reset time is known; the session's error: EDQUOT: disk quota exceeded/);
+      assert.doesNotMatch(notes[1], /supersecretvalue/);
+    }
+    // The last one is the end of the run.
+    assert.equal(notes.length, known ? 2 : 3, notes.join("\n"));
+  }
+});

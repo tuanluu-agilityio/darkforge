@@ -179,6 +179,31 @@ test("limitWait: the rejected quota's reset, else the latest reset of a used-up 
   assert.equal(wait({ status: "rejected" }), 30);
 });
 
+test("limitWait: a reset more than 8 days ahead, or one that is no finite number, is ignored", () => {
+  const now = 1_796_000_000_000;
+  const DAY = 86_400;
+  const s = now / 1000;
+  for (const resetsAt of [now + 600_000, s + 400 * DAY, 8.64e13, s + 8 * DAY + 1, Infinity, NaN, String(s + 600), null]) {
+    assert.equal(limitWait({ status: "rejected", resetsAt }, now, 0), 30 * 60_000, String(resetsAt));
+    const windows = { fiveHour: { used: 1, resetsAt: s + 600 }, sevenDay: { used: 1, resetsAt } };
+    assert.equal(limitWait({ status: "rejected", resetsAt, windows }, now, 0), 11 * 60_000, String(resetsAt));
+  }
+  assert.equal(limitWait({ status: "rejected", resetsAt: s + 7 * DAY }, now, 0), 7 * DAY * 1000 + 60_000);
+});
+
+test("runSession: finished only after a result that is no error, also when the quota event says rejected", async (t) => {
+  const root = project(t);
+  const rejected = { type: "rate_limit_event", rate_limit_info: { status: "rejected" } };
+  for (const [result, finished] of [[{ type: "result", is_error: false, result: "DONE" }, true], [{ type: "result", is_error: true, result: "usage limit" }, false], [null, false]]) {
+    const spawnStream = async (_c, _a, { onLine }) => {
+      for (const l of [rejected, result].filter(Boolean)) onLine(JSON.stringify(l));
+      return { code: 0, timedOut: false };
+    };
+    const r = await runSession(root, { runId: "r1", task: "001", step: "implement", phase: "implement", role: "builder", agent: "builder", model: "m", prompt: "p" }, { spawnStream, userPlugins: {} });
+    assert.deepEqual([r.limitHit, r.finished], [true, finished]);
+  }
+});
+
 test("malformed lines give no events", () => {
   assert.deepEqual(toEvents("{oops", ctx), []);
   assert.deepEqual(toEvents("42", ctx), []);

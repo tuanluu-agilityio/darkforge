@@ -65,6 +65,7 @@ html,body{background:#020406;overflow-x:clip}
 .kv{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
 .big{font:500 30px var(--mono);font-variant-numeric:tabular-nums;letter-spacing:-.5px}
 .r{display:grid;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid color-mix(in srgb,var(--edge) 60%,transparent)}
+.r.sel{background:color-mix(in srgb,var(--ac) 11%,transparent)}.r[data-sk]:hover{background:color-mix(in srgb,var(--ac) 6%,transparent)}.r[data-sk]:focus-visible{outline:1px solid var(--hi);outline-offset:-1px}
 .led{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--ac);box-shadow:0 0 6px var(--ac);margin-right:6px;vertical-align:middle}
 .led.amb{background:var(--amb);box-shadow:0 0 6px var(--amb)}.led.off{background:var(--hair);box-shadow:none}.led.red{background:var(--red);box-shadow:0 0 6px var(--red)}
 .feed .e{display:grid;grid-template-columns:54px 1fr;gap:6px;padding:4px 0;border-bottom:1px solid color-mix(in srgb,var(--edge) 50%,transparent);font:400 11.5px var(--body)}
@@ -190,9 +191,10 @@ const each=(a,f)=>(Array.isArray(a)?a:[]).map(f).join("");
 const when=(c,h)=>c?h:"";
 const k=n=>{n=Number(n)||0;const a=Math.abs(n);return a>=1e6?(n/1e6).toFixed(2)+"M":a>=1e3?(n/1e3).toFixed(1)+"k":String(Math.round(n));};
 const fmtUsd=n=>!(n>0)?"$0.00":n<0.005?"<$0.01":Math.round(n*100)>=100000?"$"+(n/1e3).toFixed(1)+"k":"$"+n.toFixed(2);
-/* the cost data may be missing (older data): every cost figure is empty then; "+?" marks unpriced tokens */
+/* the cost data may be missing (older data): every cost figure is empty then; "+?" marks unpriced tokens and
+   a figure with no priced tokens at all is "?", never $0 */
 let cost=null;
-const usd=v=>!cost||!v?"":fmtUsd(v.usd)+(v.unpricedTokens>0?"+?":"");
+const usd=v=>!cost||!v?"":!(v.usd>0)&&v.unpricedTokens>0?"?":fmtUsd(v.usd)+(v.unpricedTokens>0?"+?":"");
 const pct=f=>Math.round((Number(f)||0)*100)+"%";
 /* model/effort, escaped */
 const me=(m,e)=>m?esc(m)+(e?"/"+esc(e):""):"—";
@@ -235,6 +237,24 @@ const TT={
  events:["Recent events","Sự kiện gần đây"],failed:["failed","lỗi"],tokSteps:["Tokens by step","Token theo bước"],noTokT:["No tokens yet.","Chưa có token."],ledgerRec:["Ledger records","Bản ghi ledger"],runIt:["Run it yourself","Tự chạy"],
  answeredToday:["Answered today","Đã trả lời hôm nay"],runDecs:["Run decisions to check","Quyết định của run để xem lại"],noRunDecs:["No run decisions to check.","Không có quyết định nào để xem lại."],kept:["KEPT","ĐÃ GIỮ"],rejectedT:["REJECTED","ĐÃ BÁC"],
  decLog:["Decision log","Nhật ký quyết định"],noDecs:["No decisions recorded.","Chưa có quyết định nào."],backlog:["Backlog","Backlog"],noBacklog:["Backlog is empty.","Backlog trống."],
+ sessionsH:["Sessions","Phiên"],transcript:["Transcript","Nhật ký phiên"],timeline:["Timeline · last 60 min","Dòng thời gian · 60 phút qua"],tlKey:["bars = sessions · ◆ = Node gate · arrows = handoffs","thanh = phiên · ◆ = gate của Node · mũi tên = trao tay"],
+ ended:["ENDED","ĐÃ XONG"],tlEmpty:["No session in the last 60 minutes.","Không có phiên nào trong 60 phút qua."],started:["started","bắt đầu"],toolsN:["tool calls","lần gọi tool"],noTools:["No tool calls yet.","Chưa gọi tool nào."],now:["NOW","BÂY GIỜ"],
+ cRole:["Role","Vai trò"],cWork:["Work","Việc"],cModel:["Model / effort","Model / effort"],cStart:["Started","Bắt đầu"],cDeadline:["Deadline","Hạn chót"],cCap:["Dollar cap","Trần chi phí"],
+ cInput:["Input","Input"],cOutput:["Output","Output"],cCacheR:["Cache read","Cache read"],cCacheW:["Cache write","Cache write"],cCost:["Cost","Chi phí"],cExit:["Exit","Kết thúc"],cDur:["Duration","Thời lượng"],
+ ledgerSess:["Sessions · ledger","Phiên · ledger"],sessP:["Main-session tokens grow when one session runs several tasks: every later call re-reads the earlier ones.","Token của phiên chính tăng khi một session chạy nhiều task: mỗi lần gọi sau phải đọc lại các task trước."],
+ noLedgerSess:["No session ids in the ledger yet (recorded from darkforge 0.3.0).","Ledger chưa có session id (được ghi từ darkforge 0.3.0)."],multiSess:["{n} session(s) ran more than one task. Start a fresh session (/clear) before each task.","{n} session chạy nhiều hơn một task. Hãy mở session mới (/clear) trước mỗi task."],oneEach:["Every session ran one task.","Mỗi session chỉ chạy một task."],
+ totals:["Totals","Tổng"],allTokens:["ALL TOKENS","TẤT CẢ TOKEN"],costK:["COST","CHI PHÍ"],thisPhase:["THIS PHASE","PHASE NÀY"],runK:["RUN","RUN"],projBudgetK:["PROJECT BUDGET","NGÂN SÁCH DỰ ÁN"],cacheHit:["CACHE HIT","CACHE HIT"],
+ records:["records","bản ghi"],ofBudget:["of {b} budget","trên ngân sách {b}"],readW:["read","đọc"],writeW:["write","ghi"],pricesAsOf:["prices as of","giá ngày"],
+ byTaskK:["By task · input / output / cache","Theo task · input / output / cache"],byModelK:["By model","Theo model"],byKindK:["By kind","Theo loại"],whoSpent:["Who spent them","Ai sử dụng"],costKind:["Cost by token kind","Chi phí theo loại token"],
+ kInput:["input","input"],kOutput:["output","output"],kCacheW:["cache write","cache write"],kCacheR:["cache read","cache read"],orchestrator:["orchestrator","orchestrator"],subagents:["subagents","subagent"],
+ overTime:["Over time · tokens","Theo thời gian · token"],lastRecs:["last 20 records per task","20 bản ghi cuối mỗi task"],usageWin:["Usage windows","Cửa sổ usage"],notes:["Notes","Ghi chú"],
+ ledgerNote:["Best effort, not a bill. Totals include cache reads, which are billed far cheaper.","Số liệu ước tính, không phải hóa đơn. Tổng có gồm cache read, vốn tính phí rẻ hơn nhiều."],
+ ledgerLive:["Tokens are added when each agent finishes, not while it runs.","Token được cộng khi mỗi agent xong, không phải trong lúc nó đang chạy."],
+ estAt:["Estimated at API list prices as of {d}; subscription plans and discounts are not reflected.","Ước tính theo giá API niêm yết ngày {d}; không phản ánh gói thuê bao hay chiết khấu."],
+ unpRec:["{n} record(s) unpriced (unknown model or no usage breakdown: {m}). +? marks tokens without a price.","{n} bản ghi chưa có giá (model chưa có giá hoặc không có chi tiết usage: {m}). +? đánh dấu token chưa có giá."],
+ unpRec1:["1 record unpriced (unknown model or no usage breakdown: {m}). +? marks tokens without a price.","1 bản ghi chưa có giá (model chưa có giá hoặc không có chi tiết usage: {m}). +? đánh dấu token chưa có giá."],
+ assumed1h:["Cache writes without a 5m/1h split counted as 1-hour.","Cache write không tách 5m/1h được tính theo loại 1 giờ."],haiku55:["Haiku 5.5 prompts over 100k tokens are priced at the lower rate.","Prompt Haiku 5.5 trên 100k token được tính theo giá thấp."],
+ overridden:["Prices overridden in the config: {m}.","Giá được ghi đè trong config: {m}."],quotaSt:["status","trạng thái"],
  plugin:["PLUGIN","PLUGIN"],generated:["GENERATED","TẠO LÚC"],updated:["UPDATED","CẬP NHẬT"],snapshotFoot:["READ-ONLY SNAPSHOT · RUN darkforge dashboard AGAIN TO REFRESH","ẢNH CHỤP CHỈ ĐỌC · CHẠY LẠI darkforge dashboard ĐỂ CẬP NHẬT"],
 };
 let lang=DATA.ownerLanguage==="vi"?"vi":"en";
@@ -544,11 +564,16 @@ function pulsePanel(ph,w){
     row(`<span class="sec">${esc(T("hgCount"))}</span>`,esc(hs.length+" · "+hs.filter(h=>h.kind==="gate").length),1);
   return {id:"pulse",t:T("pulse")+" · "+w.task,h:272,tag:fixN?tag(T("fix")+" "+fixN,"amb"):tag(w.label||T("idle")),b};
 }
-function spendPanel(ph){
-  const L=DATA.ledger;if(!L)return null;
-  const ids=ph?(ph.tasks||[]).map(t=>t.id):[],bt=L.byTask||{},cb=(cost&&cost.byTask)||{};
+/* tokens and cost of a phase's tasks */
+function phaseSpend(ph){
+  const L=DATA.ledger||{},ids=ph?(ph.tasks||[]).map(t=>t.id):[],bt=L.byTask||{},cb=(cost&&cost.byTask)||{};
   const tok=ids.reduce((n,id)=>n+(Object.hasOwn(bt,id)?Number(bt[id].total)||0:0),0);
   const c={usd:0,unpricedTokens:0};ids.forEach(id=>{if(Object.hasOwn(cb,id)){c.usd+=Number(cb[id].usd)||0;c.unpricedTokens+=Number(cb[id].unpricedTokens)||0;}});
+  return {ids,tok,c};
+}
+function spendPanel(ph){
+  const L=DATA.ledger;if(!L)return null;
+  const {ids,tok,c}=phaseSpend(ph);
   const pts=[];ids.forEach(id=>{const tl=Object.hasOwn(L.timeline||{},id)?L.timeline[id]:[];tl.forEach(x=>pts.push(x));});
   pts.sort((a,b)=>String(a.at).localeCompare(String(b.at)));let run=0;const cum=pts.map(x=>run+=Number(x.total)||0);
   const models=cost?Object.entries(cost.byModel||{}).sort((a,b)=>b[1].usd-a[1].usd).slice(0,3).map(([m,v])=>[m,usd(v)]):Object.entries(L.byModel||{}).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([m,v])=>[m,k(v)+" "+T("tokens")]);
@@ -745,8 +770,186 @@ function renderApprovals(){
   patch(vb("approvals"),pn({key:"apwait",id:"apwait",x:32,y:84,w:560,h:788,t:T("waiting"),tag:tag(w.n+" "+T("pending"),w.n?"amb":"dim"),cls:w.n?"need":"",b:wb,d:.1})+
     each(right,(p,i)=>pn(Object.assign({d:+(.2+i*.05).toFixed(2)},p))));
 }
-function renderSessions(){patch(vb("sessions"),TODO);}
-function renderTokens(){patch(vb("tokens"),TODO);}
+/* ---------- Sessions: the run's sessions, the selected one's transcript and card, a 60-minute timeline; the ledger's in manual mode ---------- */
+/* the session the owner picked, kept across updates by its key; null is the default (the live one, else the newest) */
+let selS=null,txSel=null;
+const EXIT_C={report:"dim",timeout:"amb",limit:"amb",cap:"amb",stopped:"amb",auth:"red",crashed:"red"};
+const r1=v=>Math.round((Number(v)||0)*10)/10;
+const sTok=s=>{const u=s.usage||{};return (Number(u.input)||0)+(Number(u.output)||0)+(Number(u.cacheRead)||0)+(Number(u.cacheWrite)||0);};
+const sWork=s=>[s.task,stepLabel(s.step,s.round)].filter(Boolean).join(" · ");
+const dur=ms=>{const m=Math.round(ms/6e4);return ms<6e4?Math.max(0,Math.round(ms/1e3))+"s":m<60?m+"m":Math.floor(m/60)+"h "+(m%60)+"m";};
+/* how long a session ran (a live one: until now); "" when its start is unknown */
+const sDur=s=>{const a=atMs(s.startedAt),b=s.live?nowMs():atMs(s.endedAt);return a!=null&&b!=null&&b>=a?dur(b-a):"";};
+/* a priced session's cost; an unpriced one with tokens is "?", never $0 */
+const sCost=s=>s.usd!=null?fmtUsd(s.usd):sTok(s)>0?"?":"—";
+const liveTag=()=>`<span class="tag"><span class="led pulse" style="width:5px;height:5px"></span>${esc(T("liveN"))}</span>`;
+const exitTag=s=>s.live?liveTag():s.exit?tag(String(s.exit).toUpperCase(),EXIT_C[s.exit]||"dim"):tag(T("ended"),"dim");
+function sessRow(s,pick,i,n){
+  const sub=[s.model?me(s.model,s.effort):"",esc(sDur(s)),esc(k(sTok(s)))].filter(Boolean).join(" · ");
+  return `<div class="r${when(s.key===pick," sel")}" data-key="s:${esc(s.key)}" data-sk="${esc(s.key)}" tabindex="0" style="grid-template-columns:1fr auto;cursor:pointer${when(i===n-1,";border:0")}"><span><span class="led ${esc(s.live?"pulse":"off")}"></span><span class="body" style="font-size:13px">${esc(who(s.role)||"?")}</span> <span class="sec">${esc(sWork(s))}</span><br><span class="sec" style="margin-left:12px">${raw(sub)}</span></span>${raw(exitTag(s))}</div>`;
+}
+/* one line per tool call; keyed by the call so new ones are appended and old ones stay */
+function txLines(s){
+  const seen={};
+  return each(s.tools,x=>{
+    let key=s.key+"|"+x.at+"|"+x.tool+"|"+x.target;const n=seen[key]=(seen[key]||0)+1;if(n>1)key+="#"+n;
+    return `<div data-key="${esc(key)}"><span class="sec">${esc(clock(atMs(x.at)))}</span> <span class="${esc(x.tool==="Bash"?"amb":"ac")}">${esc(x.tool)}</span> ${esc(x.target)}${when(x.ok===true,' <span class="mid">✓</span>')}${when(x.ok===false,` <span class="red">✗ ${esc(T("failed"))}</span>`)}</div>`;
+  });
+}
+function sessCard(s){
+  const u=s.usage||{},rows=[["cRole",esc(who(s.role)||"—")],["cWork",esc(sWork(s)||"—")]];
+  if(s.model)rows.push(["cModel",me(s.model,s.effort)]);
+  if(atMs(s.startedAt)!=null)rows.push(["cStart",esc(clock(atMs(s.startedAt)))]);
+  if(atMs(s.deadline)!=null)rows.push(["cDeadline",esc(clock(atMs(s.deadline)))]);
+  if(s.maxUsd>0)rows.push(["cCap",esc(fmtUsd(s.maxUsd))]);
+  if(sDur(s))rows.push(["cDur",esc(sDur(s))]);
+  rows.push(["cInput",esc(k(u.input))],["cOutput",esc(k(u.output))],["cCacheR",esc(k(u.cacheRead))],["cCacheW",esc(k(u.cacheWrite))],["cCost",`<span class="hi">${esc(sCost(s))}</span>`],["cExit",exitTag(s)]);
+  return each(rows,(x,i)=>row(`<span class="sec">${esc(T(x[0]))}</span>`,x[1],i===rows.length-1));
+}
+const LANES=["chief","manager","plan-checker","implementer","reviewer","security-reviewer","decider","phase-reviewer","verifier"];
+/* the last 60 minutes: a lane per role, a bar per session, ◆ for Node's gate runs, an arrow per handoff between two lanes */
+function timeline(ss){
+  const now=nowMs(),t0=now-36e5,W=1344,H=196,x0=120,X=t=>r1(x0+(Math.max(t0,Math.min(now,t))-t0)/36e5*(W-x0-40));
+  const span=s=>{const a=atMs(s.startedAt);if(a==null)return null;const b=s.live?now:atMs(s.endedAt)??a;return b<t0||a>now?null:[a,b];};
+  const inWin=ss.filter(s=>s&&s.role&&span(s)),ord=r=>{const i=LANES.indexOf(r);return i<0?99:i;};
+  const lanes=[...new Set(inWin.map(s=>s.role))].sort((a,b)=>ord(a)-ord(b)||String(a).localeCompare(String(b)));
+  if(!lanes.length)return `<div class="sec body">${esc(T("tlEmpty"))}</div>`;
+  const lh=(H-26)/lanes.length,ly=r=>8+lanes.indexOf(r)*lh;
+  let g="";
+  lanes.forEach(l=>{g+=`<text data-lane="${esc(l)}" x="0" y="${+r1(ly(l)+lh/2+3)}" font-size="10" fill="var(--mid)" letter-spacing="1">${esc(who(l).toUpperCase())}</text><line x1="${+x0}" x2="${+W}" y1="${+r1(ly(l)+lh)}" y2="${+r1(ly(l)+lh)}" stroke="var(--edge)"/>`;});
+  for(let i=0;i<=6;i++){const t=t0+i*6e5;g+=`<line x1="${+X(t)}" x2="${+X(t)}" y1="6" y2="${+(H-16)}" stroke="var(--fill)"/><text x="${+X(t)}" y="${+(H-4)}" font-size="9" fill="var(--sec)" text-anchor="middle">${esc(clock(t).slice(0,5))}</text>`;}
+  inWin.forEach(s=>{
+    const [a,b]=span(s),y=r1(ly(s.role)+6),h=r1(Math.max(4,lh-12)),bad=s.exit==="crashed"||s.exit==="auth";
+    g+=`<rect data-m="bar" x="${+X(a)}" y="${+y}" width="${+Math.max(4,r1(X(b)-X(a)))}" height="${+h}" fill="${esc(s.live?"var(--ac)":bad?"color-mix(in srgb,var(--red) 35%,transparent)":"color-mix(in srgb,var(--ac) 30%,transparent)")}" stroke="${esc(bad?"var(--red)":"var(--ac)")}"${when(s.live,' class="pulse"')}><title>${esc([who(s.role),sWork(s),s.exit||""].filter(Boolean).join(" · "))}</title></rect>`;
+  });
+  (Array.isArray(DATA.handoffs)?DATA.handoffs:[]).forEach(h=>{
+    const t=h&&atMs(h.at);if(t==null||t<t0||t>now)return;
+    const x=X(t);
+    if(h.kind==="gate"||h.from==="gate"){
+      const l=h.from==="gate"?(lanes.includes("implementer")?"implementer":lanes.includes(h.to)?h.to:null):lanes.includes(h.from)?h.from:lanes.includes(h.to)?h.to:null;
+      if(!l)return;
+      const y=r1(ly(l)+lh/2),c=h.kind==="fix"?"var(--red)":"var(--hi)";
+      g+=`<rect data-m="gate" x="${+r1(x-5)}" y="${+r1(y-5)}" width="10" height="10" transform="rotate(45 ${+x} ${+y})" fill="var(--bg)" stroke="${esc(c)}"><title>${esc(h.label)}</title></rect>`;
+      return;
+    }
+    if(h.from===h.to||!lanes.includes(h.from)||!lanes.includes(h.to))return;
+    const y1=r1(ly(h.from)+lh/2),y2=r1(ly(h.to)+lh/2),c=BEAM[h.kind]||BEAM.code,dy=y2>y1?-5:5;
+    g+=`<g data-m="arrow"><line x1="${+x}" x2="${+x}" y1="${+y1}" y2="${+y2}" stroke="${esc(c)}" stroke-dasharray="2 2"/><path d="${esc("M"+r1(x-3)+" "+r1(y2+dy)+" L"+x+" "+y2+" L"+r1(x+3)+" "+r1(y2+dy))}" fill="none" stroke="${esc(c)}"/><title>${esc(h.label)}</title></g>`;
+  });
+  g+=`<line x1="${+X(now)}" x2="${+X(now)}" y1="4" y2="${+(H-16)}" stroke="var(--amb)"/><text x="${+r1(X(now)-4)}" y="10" font-size="9" fill="var(--amb)" text-anchor="end">${esc(T("now"))}</text>`;
+  return `<svg class="tl" viewBox="0 0 ${+W} ${+H}" style="width:100%;height:${+H}px;display:block" aria-hidden="true">${raw(g)}</svg>`;
+}
+/* manual next-task work: the ledger's sessions and the tasks each ran, as before */
+function ledgerSessions(){
+  const ls=((DATA.ledger&&DATA.ledger.sessions)||[]).filter(s=>s&&s.id),multi=ls.filter(s=>(s.tasks||[]).length>1);
+  const b=`<div class="body sec" style="font-size:12.5px;margin-bottom:10px">${esc(T("sessP"))}</div>`+(ls.length?
+    each(ls.slice(-30).reverse(),(s,i,a)=>`<div class="r" data-key="ls:${esc(s.id)}" style="grid-template-columns:96px 1fr${when(i===a.length-1,";border:0")}"><span class="ac">${esc(s.id)}</span><span style="display:flex;gap:4px;flex-wrap:wrap">${each(s.tasks,x=>tag(x,"dim"))}</span></div>`)+
+    (multi.length?`<div class="amb body" style="font-size:12.5px;margin-top:10px">${esc(T("multiSess").replace("{n}",multi.length))}</div>`:`<div class="mid body" style="font-size:12.5px;margin-top:10px">${esc(T("oneEach"))}</div>`)
+    :`<div class="sec body">${esc(T("noLedgerSess"))}</div>`);
+  return pn({key:"sledger",id:"sledger",x:32,y:84,w:880,h:788,t:T("ledgerSess"),tag:tag(ls.length+"",ls.length?"":"dim"),b,d:.1});
+}
+function renderSessions(){
+  const ss=(Array.isArray(DATA.runSessions)?DATA.runSessions:[]).filter(s=>s&&s.key);
+  if(!ss.length){patch(vb("sessions"),ledgerSessions());return;}
+  if(selS&&!ss.some(s=>s.key===selS))selS=null;
+  const pick=selS||(ss.find(s=>s.live)||ss[0]).key,s=ss.find(x=>x.key===pick),nLive=ss.filter(x=>x.live).length;
+  /* the transcript follows new lines only when the owner is at its bottom (or picked another session) */
+  const bx=$("stx"),follow=!bx||txSel!==pick||(Number(bx.scrollHeight)||0)-(Number(bx.scrollTop)||0)-(Number(bx.clientHeight)||0)<24;
+  const head=[who(s.role),sWork(s),atMs(s.startedAt)!=null?T("started")+" "+clock(atMs(s.startedAt)):"",(s.tools||[]).length+" "+T("toolsN")].filter(Boolean).join(" · ");
+  const tx=`<div class="sec" style="margin-bottom:8px">${esc(head)}</div><div class="tx">${raw((s.tools||[]).length?txLines(s):`<div class="sec">${esc(T("noTools"))}</div>`)}</div>`+
+    (s.live?`<div class="ac" style="margin-top:4px">▸ <span class="blink">_</span></div>`:`<div class="mid" style="margin-top:8px">■ ${esc(s.exit?String(s.exit).toUpperCase():T("ended"))}</div>`);
+  const rid=DATA.run&&DATA.run.id?" · "+T("run").toLowerCase()+" "+DATA.run.id:"";
+  patch(vb("sessions"),
+    pn({key:"slist",id:"slist",x:32,y:84,w:340,h:520,t:T("sessionsH")+rid,tag:nLive?tag(nLive+" "+T("liveN")):tag(ss.length+"","dim"),b:each(ss,(x,i)=>sessRow(x,pick,i,ss.length)),d:.1})+
+    pn({key:"stxp",x:388,y:84,w:680,h:520,t:T("transcript"),tag:s.live?liveTag():tag(T("ended"),"dim"),bid:"stx",b:tx,d:.2})+
+    pn({key:"scard",id:"scard",x:1084,y:84,w:324,h:520,t:T("session"),tag:tag(s.model?(s.model+(s.effort?"/"+s.effort:"")):"—","dim"),b:sessCard(s),d:.3})+
+    pn({key:"stl",id:"stl",x:32,y:620,w:1376,h:252,t:T("timeline"),tag:`<span class="sec">${esc(T("tlKey"))}</span>`,b:timeline(ss),d:.4}));
+  txSel=pick;
+  if(follow){const b=$("stx");if(b)b.scrollTop=Number(b.scrollHeight)||0;}
+}
+/* a click on a session row (Enter on a focused row) */
+function pickSession(el){const r=el.closest("[data-sk]");if(!r)return false;selS=r.dataset.sk;renderSessions();return true;}
+
+/* ---------- Tokens: totals, by task with the four kinds, by model, by kind, over time, usage windows, notes ---------- */
+const kpi=(l,v,s,c)=>`<div><div class="sec" style="font:600 9px var(--lab);letter-spacing:1.3px">${esc(l)}</div><div class="big ${esc(c||"")}" style="font-size:26px">${esc(v)}</div><div class="sec">${esc(s)}</div></div>`;
+const KINDS=[["kInput","input"],["kOutput","output"],["kCacheW","cacheWrite"],["kCacheR","cacheRead"]];
+/* the four token kinds summed over every task */
+function kindSums(){
+  const bk=(DATA.ledger&&DATA.ledger.byTaskKind)||{},o={input:0,output:0,cacheRead:0,cacheWrite:0};
+  Object.keys(bk).forEach(t=>{const v=bk[t]||{};for(const f in o)o[f]+=Number(v[f])||0;});
+  return o;
+}
+function usagePanel(){
+  const q=DATA.run&&DATA.run.quota;if(!q)return null;
+  let hot=q.status&&q.status!=="allowed";const rows=[];
+  const meter=(label,sub,f)=>{f=Math.max(0,Number(f)||0);if(f>=.8)hot=true;return `<div class="kv" style="margin-top:8px"><span class="body">${esc(label)} <span class="sec">${esc(sub)}</span></span><span class="${esc(f>=.8?"amb":"")}">${esc(pct(f))}</span></div>${segBar(f,100,true)}`;};
+  const rs=Number(q.resetsAt)>0?T("resets")+" "+clock(q.resetsAt*1000):"";
+  if(typeof q.fiveHour==="number")rows.push(meter(T("win5h"),rs,q.fiveHour));
+  if(typeof q.sevenDay==="number")rows.push(meter(T("win7d"),"",q.sevenDay));
+  if(q.status)rows.push(`<div class="sec" style="margin-top:10px">${esc(T("quotaSt"))}: <span class="${esc(q.status==="allowed"?"mid":"amb")}">${esc(q.status)}</span></div>`);
+  return {key:"kwin",id:"kwin",t:T("usageWin"),tag:tag(hot?T("nearLimit"):T("ok"),hot?"amb":""),b:rows.join("")};
+}
+/* the ledger note and the price notes: date, unpriced records, assumed 1-hour cache writes, Haiku 5.5, overrides, warnings */
+function costNotes(){
+  const u=cost&&cost.unpriced,ms=u&&Array.isArray(u.models)?u.models.join(", "):"";
+  return [T("ledgerNote"),LIVE?T("ledgerLive"):"",...(cost?[
+    T("estAt").replace("{d}",String(cost.asOf??"")),
+    u&&u.records?(u.records===1?T("unpRec1"):T("unpRec").replace("{n}",u.records)).replace("{m}",ms):"",
+    cost.assumed1h?T("assumed1h"):"",cost.haiku55?T("haiku55"):"",
+    Array.isArray(cost.overridden)&&cost.overridden.length?T("overridden").replace("{m}",cost.overridden.join(", ")):"",
+    ...(Array.isArray(cost.warnings)?cost.warnings:[])]:[])].filter(Boolean);
+}
+function renderTokens(){
+  const L=DATA.ledger,r=DATA.run,pb=DATA.projectBudget,win=usagePanel(),src=".darkforge/ledger.jsonl";
+  const ttag=`<span class="sec">${esc((cost?T("pricesAsOf")+" "+cost.asOf+" · ":"")+src)}</span>`;
+  if(!L||!L.records){
+    patch(vb("tokens"),pn({key:"ktot",id:"ktot",x:32,y:84,w:1376,h:118,t:T("totals"),tag:ttag,b:`<div class="sec body">${esc(T("noTokens"))}</div>`,d:.1})+when(win,pn(Object.assign({x:32,y:218,w:480,h:218,d:.2},win))));
+    return;
+  }
+  const ph=curPhase(),ks=kindSums(),den=ks.input+ks.cacheRead+ks.cacheWrite,kp=[kpi(T("allTokens"),k(L.total),L.records+" "+T("records"))];
+  if(cost)kp.push(kpi(T("costK"),usd({usd:cost.total,unpricedTokens:cost.unpriced?cost.unpriced.tokens:0})||"—",T("pricesAsOf")+" "+cost.asOf));
+  if(ph){const p=phaseSpend(ph);kp.push(kpi(T("thisPhase"),k(p.tok),[cost?usd(p.c):"",T("phase")+" "+ph.n].filter(Boolean).join(" · ")));}
+  if(r)kp.push(kpi(T("runK")+" "+(r.id||""),k(r.spent),r.budget>0?T("ofBudget").replace("{b}",k(r.budget)):T("noBudget"),r.budget>0&&r.spent/r.budget>=.8?"amb":""));
+  if(pb&&pb.budget>0)kp.push(kpi(T("projBudgetK"),pct(pb.spent/pb.budget),k(pb.spent)+" / "+k(pb.budget),pb.spent/pb.budget>=.8?"amb":""));
+  if(den>0)kp.push(kpi(T("cacheHit"),pct(ks.cacheRead/den),T("readW")+" "+k(ks.cacheRead)+" · "+T("writeW")+" "+k(ks.cacheWrite),"hi"));
+  const tot={key:"ktot",id:"ktot",x:32,y:84,w:1376,h:118,t:T("totals"),tag:ttag,b:`<div style="display:grid;grid-template-columns:repeat(${+kp.length},1fr);gap:16px">${each(kp,x=>x)}</div>`};
+  /* by task: input and output on the top bar, cache read and write below; the phase split under them */
+  const bt=L.byTask||{},bk=L.byTaskKind||{},ids=Object.keys(bt);
+  const kv=id=>own(bk,id)||{input:0,output:0,cacheRead:0,cacheWrite:0};
+  const mxIO=Math.max(1,...ids.map(id=>(Number(kv(id).input)||0)+(Number(kv(id).output)||0))),mxC=Math.max(1,...ids.map(id=>(Number(kv(id).cacheRead)||0)+(Number(kv(id).cacheWrite)||0)));
+  const w=(v,m)=>r1((Number(v)||0)/m*100);
+  const btb=ids.length?each(ids,(id,i)=>{const v=kv(id),b=bt[id]||{},c=own(cost&&cost.byTask,id);
+    return `<div class="r" data-key="kt:${esc(id)}" style="grid-template-columns:64px 1fr 84px${when(i===ids.length-1,";border:0")}"><span class="mid">${esc(id)}</span><div><div class="bar" style="height:9px"><i style="left:0;width:${+w(v.input,mxIO)}%"></i><i style="left:${+w(v.input,mxIO)}%;width:${+w(v.output,mxIO)}%;background:var(--hi)"></i></div><div class="bar" style="height:5px;margin-top:2px;background:transparent"><i style="left:0;width:${+w(v.cacheRead,mxC)}%;background:var(--mid);opacity:.6"></i><i style="left:${+w(v.cacheRead,mxC)}%;width:${+w(v.cacheWrite,mxC)}%;background:var(--amb);opacity:.7"></i></div>`+
+      `<div class="sec" style="font-size:9px;margin-top:3px">${esc(KINDS.map(([l,f])=>T(l)+" "+k(v[f])).join(" · "))} <span style="color:var(--hair)">| ${esc(["implement","review","fix","orchestrator"].map(p=>p+" "+k(b[p])).join(" · "))}</span></div></div>`+
+      `<span style="text-align:right">${esc(k(b.total))}${when(c,`<br><span class="hi">${esc(usd(c))}</span>`)}</span></div>`;})
+    :`<div class="sec body">${esc(T("noTokens"))}</div>`;
+  const legend=`<span class="sec"><span class="ac">■</span> ${esc(T("kInput"))} <span class="hi">■</span> ${esc(T("kOutput"))} <span class="mid">■</span> ${esc(T("kCacheR"))} <span class="amb">■</span> ${esc(T("kCacheW"))}</span>`;
+  const models=Object.entries(L.byModel||{}).sort((a,b)=>b[1]-a[1]),mm=Math.max(1,...models.map(x=>Number(x[1])||0));
+  const bmb=each(models,([m,v],i)=>`<div class="r" data-key="m:${esc(m)}" style="grid-template-columns:1fr 70px 64px${when(i===models.length-1,";border:0")}"><span><span class="body" style="font-size:13px">${esc(m)}</span><div class="bar" style="margin-top:4px"><i style="left:0;width:${+w(v,mm)}%"></i></div></span><span style="text-align:right">${esc(k(v))}</span><span style="text-align:right" class="hi">${esc(cost?usd(own(cost.byModel,m))||"—":"")}</span></div>`);
+  const kr=(l,a,b,last)=>`<div class="r" style="grid-template-columns:1fr 70px 90px${when(last,";border:0")}"><span class="body" style="font-size:13px">${esc(l)}</span><span style="text-align:right">${esc(a)}</span><span style="text-align:right" class="hi">${esc(b)}</span></div>`;
+  const bkb=`<div class="h3" style="margin-top:0">${esc(T("whoSpent"))}</div>`+kr(T("orchestrator"),k(L.kinds&&L.kinds.orchestrator),cost?usd(cost.byKind&&cost.byKind.orchestrator):"")+kr(T("subagents"),k(L.kinds&&L.kinds.subagent),cost?usd(cost.byKind&&cost.byKind.subagent):"")+
+    kr(T("kCacheR"),k(L.cacheRead),"")+kr(T("total"),k(L.total),cost?usd({usd:cost.total,unpricedTokens:cost.unpriced?cost.unpriced.tokens:0}):"",1)+
+    when(cost,`<div class="h3">${esc(T("costKind"))}</div>`+each(KINDS,([l,f],i)=>{const tk=cost.byTokenKind||{},v=Number(tk[f])||0;return kr(T(l),den+ks.output>0?k(ks[f]):"",fmtUsd(v)+" · "+(cost.total>0?Math.round(v/cost.total*100):0)+"%",i===KINDS.length-1);}));
+  /* over time: the ledger's timeline (its last 20 records per task) in 48 buckets */
+  const pts=[];Object.keys(L.timeline||{}).forEach(id=>(own(L.timeline,id)||[]).forEach(x=>{const t=x&&atMs(x.at);if(t!=null)pts.push([t,Number(x.total)||0]);}));
+  pts.sort((a,b)=>a[0]-b[0]);
+  let ot=`<div class="sec body">${esc(T("noTokens"))}</div>`;
+  if(pts.length){
+    const a=pts[0][0],z=pts.at(-1)[0],N=48,v=new Array(N).fill(0);
+    pts.forEach(([t,n])=>{v[z>a?Math.min(N-1,Math.floor((t-a)/(z-a)*N)):0]+=n;});
+    ot=spark(z>a?v:[v[0],v[0]],520,140,1)+`<div class="kv sec"><span>${esc(clock(a))}</span><span>${esc(clock(z))}</span></div>`;
+  }
+  const otp={key:"kts",id:"kts",t:T("overTime"),tag:`<span class="sec">${esc(T("lastRecs"))}</span>`,b:ot};
+  const notes={key:"knote",id:"knote",t:T("notes"),tag:tag(cost&&cost.unpriced&&cost.unpriced.tokens>0?"+? "+k(cost.unpriced.tokens):"ledger",cost&&cost.unpriced&&cost.unpriced.tokens>0?"amb":"dim"),b:each(costNotes(),x=>`<div class="body" style="font-size:12px;margin-bottom:6px">${esc(x)}</div>`)};
+  const panels=[tot,
+    {key:"kbt",id:"kbt",x:32,y:218,w:880,h:420,t:T("byTaskK"),tag:legend,b:btb},
+    {key:"kbm",id:"kbm",x:928,y:218,w:480,h:200,t:T("byModelK"),b:models.length?bmb:`<div class="sec">—</div>`},
+    {key:"kbk",id:"kbk",x:928,y:434,w:480,h:204,t:T("byKindK"),b:bkb},
+    Object.assign(otp,{x:32,y:654,w:560,h:218}),
+    Object.assign(notes,{x:608,y:654,w:win?304:800,h:218}),
+    ...(win?[Object.assign(win,{x:928,y:654,w:480,h:218})]:[])];
+  patch(vb("tokens"),each(panels,(p,i)=>pn(Object.assign({d:+(.1+i*.05).toFixed(2)},p))));
+}
 function renderProject(){patch(vb("project"),TODO);}
 const RENDER={overview:renderOverview,tasks:renderTasks,approvals:renderApprovals,sessions:renderSessions,tokens:renderTokens,project:renderProject};
 
@@ -786,6 +989,8 @@ function show(){
   const v=view();
   VIEWS.forEach(x=>$("v-"+x).classList.toggle("on",x===v));
   document.querySelectorAll(".tab").forEach(t=>{const on=t.dataset.v===v;t.classList.toggle("on",on);if(on)t.setAttribute("aria-current","page");else t.removeAttribute("aria-current");});
+  /* a hidden transcript loses its scroll: shown again, it starts at its newest line */
+  if(v==="sessions"){const b=$("stx");if(b)b.scrollTop=Number(b.scrollHeight)||0;}
 }
 addEventListener("hashchange",show);
 addEventListener("keydown",e=>{
@@ -793,6 +998,7 @@ addEventListener("keydown",e=>{
   if(e.ctrlKey||e.metaKey||e.altKey)return;
   const t=e.target;if(t&&t.closest&&t.closest("input,textarea,select,[contenteditable]"))return;
   if(e.key==="Enter"&&t&&t.closest&&t.closest("#v-tasks tr[data-tk]")){pickTasks(t);return;}
+  if(e.key==="Enter"&&t&&t.closest&&t.closest("#v-sessions [data-sk]")){pickSession(t);return;}
   if(/^[1-6]$/.test(e.key))location.hash=VIEWS[+e.key-1];
 });
 
@@ -812,6 +1018,7 @@ document.addEventListener("click",e=>{
   if(!t.closest("#set"))setGear(false);
   const p=t.closest("#pal [data-p]");if(p){setAccent(p.dataset.p,true);return;}
   if(t.closest("#v-tasks"))pickTasks(t);
+  if(t.closest("#v-sessions"))pickSession(t);
 });
 $("lang").addEventListener("click",()=>{lang=lang==="vi"?"en":"vi";update(DATA);});
 

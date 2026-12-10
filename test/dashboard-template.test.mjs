@@ -94,7 +94,7 @@ test("six views and six tabs with hashes overview..project", (t) => {
   assert.equal(d.querySelector(".tab.on").getAttribute("href"), "#approvals");
   p.key("9");
   assert.deepEqual(on(), ["v-approvals"]);
-  for (const v of ["sessions", "tokens", "project"]) {
+  for (const v of ["project"]) {
     assert.ok(d.querySelector("#v-" + v).textContent.includes("—"), `${v} shows a dash until its task fills it`);
   }
   assert.deepEqual(loadPage(render(collect(root)), { hash: "tokens" }).document.querySelectorAll("section.view.on").map((s) => s.id), ["v-tokens"]);
@@ -460,4 +460,152 @@ test("overview: a task in run.skipped ({task, reason, q}) shows as skipped on th
   assert.ok(!d.querySelector('#chain [data-key="t:001"]').textContent.includes("SKIPPED"));
   const arc = d.querySelectorAll("#v-overview svg.ring text").find((x) => x.textContent === "002").previousElementSibling;
   assert.equal(arc.getAttribute("stroke"), "var(--amb)", "the outer arc of a skipped task is amber");
+});
+
+// ---------------- Sessions and Tokens (Task 10) ----------------
+/** An ISO time `min` minutes before the data's generatedAt (the static page's now). */
+const ago = (data, min) => new Date(Date.parse(data.generatedAt) - min * 60000).toISOString();
+const sess = (key, o = {}) => ({
+  key, task: "001", step: "implement", round: 0, role: "implementer", agent: "builder", model: "sonnet", effort: "medium",
+  startedAt: null, deadline: null, maxUsd: 2, endedAt: null, exit: "report", live: false, tools: [],
+  usage: { input: 1000, output: 200, cacheRead: 5000, cacheWrite: 300 }, usd: 0.12, ...o,
+});
+const tool = (at, n, ok = true) => ({ at, tool: "Read", target: `src/f${n}.js`, ok });
+
+test("sessions: list, card, transcript and the 60-minute timeline with gate marks and arrows", (t) => {
+  const data = collect(project(t));
+  data.run = runFixture();
+  const s3 = sess("k3", { role: "reviewer", step: "review", round: 1, model: "opus", effort: "high", live: true, exit: null, startedAt: ago(data, 5), deadline: ago(data, -25), usd: 0.31, tools: [tool(ago(data, 4), 1), tool(ago(data, 3), 2, false)] });
+  const s2 = sess("k2", { exit: "timeout", startedAt: ago(data, 20), endedAt: ago(data, 10), tools: [tool(ago(data, 19), 10)] });
+  const s1 = sess("k1", { exit: "crashed", startedAt: ago(data, 50), endedAt: ago(data, 40) });
+  data.runSessions = [s3, s2, s1];
+  data.handoffs = [hand(1, { at: ago(data, 9), from: "gate", to: "reviewer", kind: "gate", label: "PASS" }), hand(2, { at: ago(data, 8), from: "reviewer", to: "implementer", kind: "fix", label: "2 findings" })];
+  const p = loadPage(render(data, { live: true }), { hash: "sessions" });
+  const d = p.document;
+  const V = () => d.querySelector("#v-sessions");
+  assert.ok(!V().querySelector(".todo"), "no placeholder");
+  assert.deepEqual(V().querySelectorAll("[data-sk]").map((r) => r.dataset.sk), ["k3", "k2", "k1"], "newest first");
+  assert.equal(V().querySelector("[data-sk].sel").dataset.sk, "k3", "the live session is selected first");
+  const list = d.querySelector("#slist").textContent;
+  for (const s of ["LIVE", "TIMEOUT", "CRASHED", "REVIEW r1", "opus/high", "10m"]) assert.ok(list.includes(s), s + " in " + list);
+  const card = d.querySelector("#scard").textContent;
+  for (const s of ["opus/high", "$2.00", "$0.31", "1.0k", "200", "5.0k", "300", "LIVE"]) assert.ok(card.includes(s), s + " in " + card);
+  const tx = d.querySelector("#stx");
+  assert.ok(tx.textContent.includes("src/f1.js") && tx.textContent.includes("src/f2.js"));
+  assert.ok(tx.querySelector(".red"), "a failed call is marked");
+
+  // the timeline: a lane per role, a bar per session, a gate mark, an arrow for the reviewer → implementer handoff
+  const tl = d.querySelector("#v-sessions svg.tl");
+  assert.ok(tl);
+  const lanes = tl.querySelectorAll("text[data-lane]").map((x) => x.textContent);
+  assert.deepEqual(lanes.sort(), ["IMPLEMENTER", "REVIEWER"]);
+  assert.equal(tl.querySelectorAll("[data-m=bar]").length, 3);
+  assert.equal(tl.querySelectorAll("[data-m=gate]").length, 1);
+  assert.equal(tl.querySelectorAll("[data-m=arrow]").length, 1);
+
+  // pick k2; a new session arrives and k2 gets a line: the selection stays, old lines stay, the new one is appended
+  d.querySelector('[data-sk="k2"]').click();
+  assert.equal(V().querySelector("[data-sk].sel").dataset.sk, "k2");
+  assert.ok(d.querySelector("#scard").textContent.includes("TIMEOUT"));
+  const line0 = d.querySelector("#stx [data-key]");
+  assert.ok(line0.textContent.includes("src/f10.js"));
+  const box = d.querySelector("#stx");
+  box.scrollHeight = 1000; box.clientHeight = 200; box.scrollTop = 100;
+  s2.tools = [...s2.tools, tool(ago(data, 12), 11)];
+  data.runSessions = [sess("k4", { live: false, startedAt: ago(data, 2) }), s3, s2, s1];
+  p.update(data);
+  assert.equal(V().querySelector("[data-sk].sel").dataset.sk, "k2", "selection kept by key");
+  assert.ok(d.querySelector("#stx [data-key]") === line0, "the first line is the same node");
+  assert.ok(d.querySelector("#stx").textContent.includes("src/f11.js"), "the new line is appended");
+  assert.equal(box.scrollTop, 100, "not at the bottom: scroll kept");
+  box.scrollTop = 800;
+  s2.tools = [...s2.tools, tool(ago(data, 11), 12)];
+  p.update(data);
+  assert.equal(box.scrollTop, 1000, "at the bottom: the transcript follows");
+});
+
+test("sessions: a legacy list (keys legacy-n) renders without the unknown card fields", (t) => {
+  const data = collect(project(t));
+  data.run = { ...runFixture(), active: false, status: "done", current: null };
+  const legacy = (n, min) => ({ key: "legacy-" + n, task: "00" + n, step: "review", round: null, role: "reviewer", agent: null, model: null, effort: null, startedAt: ago(data, min), deadline: null, maxUsd: null, endedAt: ago(data, min - 3), exit: null, live: false, tools: [tool(ago(data, min - 1), n)], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, usd: null });
+  data.runSessions = [legacy(2, 10), legacy(1, 30)];
+  const d = loadPage(render(data), { hash: "sessions" }).document;
+  const V = d.querySelector("#v-sessions");
+  assert.deepEqual(V.querySelectorAll("[data-sk]").map((r) => r.dataset.sk), ["legacy-2", "legacy-1"]);
+  const card = d.querySelector("#scard").textContent;
+  for (const s of ["Deadline", "Dollar cap", "Model / effort"]) assert.ok(!card.includes(s), s + " is not shown for a legacy session");
+  assert.ok(card.includes("Started"), "known fields are shown");
+  assert.ok(d.querySelector("#stx").textContent.includes("src/f2.js"));
+  assert.doesNotMatch(V.textContent, /null|undefined|NaN|\$0\.00/);
+});
+
+test("sessions: manual mode (no run) shows the ledger's sessions", (t) => {
+  const data = collect(project(t));
+  data.run = null;
+  data.runSessions = [];
+  data.ledger.sessions = [{ id: "abcd1234", tasks: ["001", "002"] }, { id: "ef567890", tasks: ["003"] }];
+  let V = loadPage(render(data), { hash: "sessions" }).document.querySelector("#v-sessions");
+  for (const s of ["abcd1234", "ef567890", "002", "ran more than one task"]) assert.ok(V.textContent.includes(s), s);
+  assert.ok(!V.querySelector("svg.tl"), "no timeline without a run");
+  data.ledger.sessions = [];
+  V = loadPage(render(data), { hash: "sessions" }).document.querySelector("#v-sessions");
+  assert.ok(V.textContent.includes("No session ids in the ledger yet"));
+});
+
+function tokenData(t) {
+  const data = collect(project(t));
+  const at = (m) => ago(data, m);
+  data.ledger = {
+    ...data.ledger, records: 3, total: 9000, cacheRead: 6000, kinds: { orchestrator: 1000, subagent: 8000 },
+    byTask: { "001": { implement: 6000, review: 2000, fix: 0, orchestrator: 1000, total: 9000, session: null } },
+    byModel: { "mystery-1": 5000, sonnet: 4000 },
+    byTaskKind: { "001": { input: 2000, output: 500, cacheRead: 6000, cacheWrite: 500 } },
+    timeline: { "001": [{ at: at(30), phase: "implement", model: "sonnet", total: 4000 }, { at: at(10), phase: "review", model: "mystery-1", total: 5000 }] },
+  };
+  data.cost = {
+    asOf: "2026-12-01", total: 0.05,
+    byTask: { "001": { usd: 0.05, unpricedTokens: 5000 } },
+    byModel: { "mystery-1": { usd: 0, unpricedTokens: 5000 }, sonnet: { usd: 0.05, unpricedTokens: 0 } },
+    byKind: { orchestrator: { usd: 0.01, unpricedTokens: 0 }, subagent: { usd: 0.04, unpricedTokens: 5000 } },
+    byTokenKind: { input: 0.01, output: 0.02, cacheWrite: 0.01, cacheRead: 0.01 },
+    unpriced: { records: 1, tokens: 5000, models: ["mystery-1"] }, assumed1h: 1, haiku55: true, overridden: ["opus-5-5"], warnings: ['price override "zz" ignored: not a model id'],
+  };
+  return data;
+}
+
+test("tokens: totals, by task with four kinds, by model, by kind; unpriced tokens show the marker and the note, never $0", (t) => {
+  const data = tokenData(t);
+  data.run = null;
+  const d = loadPage(render(data), { hash: "tokens" }).document;
+  const V = d.querySelector("#v-tokens");
+  assert.ok(!V.querySelector(".todo"), "no placeholder");
+  const tot = d.querySelector("#ktot").textContent;
+  for (const s of ["9.0k", "$0.05+?", "71%"]) assert.ok(tot.includes(s), s + " in " + tot);
+  const bt = d.querySelector("#kbt").textContent;
+  for (const s of ["001", "9.0k", "$0.05+?", "2.0k", "500", "6.0k"]) assert.ok(bt.includes(s), s + " in " + bt);
+  const bm = d.querySelector('#kbm [data-key="m:mystery-1"]').textContent;
+  assert.ok(bm.includes("?") && !bm.includes("$0"), "an unpriced model shows the marker, not $0: " + bm);
+  const bk = d.querySelector("#kbk").textContent;
+  for (const s of ["orchestrator", "subagents", "cache read", "input", "output", "cache write"]) assert.ok(bk.includes(s), s);
+  const notes = d.querySelector("#knote").textContent;
+  for (const s of ["2026-12-01", "1 record unpriced", "mystery-1", "1-hour", "Haiku 5.5", "opus-5-5", 'price override "zz"']) assert.ok(notes.includes(s), s + " in " + notes);
+  assert.ok(d.querySelector("#kts svg"), "tokens over time");
+  assert.ok(!d.querySelector("#kwin"), "no run: no usage windows");
+});
+
+test("tokens: usage windows hidden when run.quota is null; run and project budget totals", (t) => {
+  const data = tokenData(t);
+  data.run = { ...runFixture(), quota: null };
+  data.projectBudget = { budget: 36000, spent: 9000 };
+  let d = loadPage(render(data), { hash: "tokens" }).document;
+  assert.ok(!d.querySelector("#kwin"));
+  const tot = d.querySelector("#ktot").textContent;
+  assert.ok(tot.includes("441.0k") && tot.includes("2.00M") && tot.includes("25%"), tot);
+  data.run = runFixture();
+  d = loadPage(render(data), { hash: "tokens" }).document;
+  const w = d.querySelector("#kwin").textContent;
+  assert.ok(w.includes("54%") && w.includes("20%"), w);
+  data.ledger = { ...data.ledger, records: 0, total: 0 };
+  d = loadPage(render(data), { hash: "tokens" }).document;
+  assert.ok(d.querySelector("#v-tokens").textContent.includes("No tokens recorded yet."));
 });

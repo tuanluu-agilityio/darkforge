@@ -173,6 +173,8 @@ test("defaults carry effort and ask after 4", () => {
   assert.equal(DEFAULT_CONFIG.routing.low.implementer.effort, "medium");
   assert.equal(DEFAULT_CONFIG.routing.low.reviewer.effort, "medium");
   assert.equal(DEFAULT_CONFIG.routing.medium.reviewer.effort, "high");
+  // Owner decision after the measurement: start medium-risk work at medium; escalation raises it to high.
+  assert.equal(DEFAULT_CONFIG.routing.medium.implementer.effort, "medium");
   assert.equal(DEFAULT_CONFIG.routing.high.implementer.effort, "high");
   assert.equal(DEFAULT_CONFIG.escalation.askOwnerAfterFixRounds, 4);
 });

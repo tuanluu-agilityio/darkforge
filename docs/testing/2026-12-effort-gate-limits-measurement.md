@@ -51,4 +51,6 @@ This bug predates this branch; 0.11.0 has it too. It is fixed in 0f6cd36: the fi
   - The `high` effort on the medium-risk implementer made its fix round much larger (one round cost 185k tokens; two rounds cost 107k under 0.11.0), and the run took about twice as long.
   - 003 needed one fix round instead of two.
   - The escalation ladder was not exercised: no task reached round 3.
-  - **Inconclusive.** The default efforts, especially `high` for the medium-risk implementer, decide the result. This is the owner's call.
+  - **Inconclusive.** The default efforts, especially `high` for the medium-risk implementer, decide the result.
+
+**Owner decision:** the medium-risk implementer now starts at `medium`. The escalation ladder raises it to `high` when a fix round fails.

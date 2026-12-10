@@ -12,7 +12,7 @@ export const DEFAULT_CONFIG = {
   riskAreas: [],
   routing: {
     low: { implementer: { agent: "builder", model: "sonnet", effort: "medium" }, reviewer: { agent: "reviewer", model: "sonnet", effort: "medium" } },
-    medium: { implementer: { agent: "builder", model: "sonnet", effort: "high" }, reviewer: { agent: "reviewer", model: "opus", effort: "high" } },
+    medium: { implementer: { agent: "builder", model: "sonnet", effort: "medium" }, reviewer: { agent: "reviewer", model: "opus", effort: "high" } },
     high: { implementer: { agent: "specialist", model: "sonnet", effort: "high" }, reviewer: { agent: "security-reviewer", model: "opus", effort: "high" } },
   },
   models: {

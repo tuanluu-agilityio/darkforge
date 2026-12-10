@@ -4,7 +4,7 @@
 
 ### Added
 
-- Effort in routing: `routing.<risk>.implementer.effort` and `.reviewer.effort` (`low`, `medium`, `high`, `xhigh`, `max`). Defaults: `low` risk `medium`/`medium`, `medium` risk `high`/`high`, `high` risk `high`/`high`. `darkforge run` passes it as `--effort`, `next-task` as the Agent call's `effort`; `task begin` prints it; the ledger (run sessions), the run summary and the dashboard show `model/effort`. The escalated security review uses `routing.high.reviewer.effort`.
+- Effort in routing: `routing.<risk>.implementer.effort` and `.reviewer.effort` (`low`, `medium`, `high`, `xhigh`, `max`). Defaults (implementer/reviewer): `low` risk `medium`/`medium`, `medium` risk `medium`/`high`, `high` risk `high`/`high`; a failed fix round raises the implementer from there. `darkforge run` passes it as `--effort`, `next-task` as the Agent call's `effort`; `task begin` prints it; the ledger (run sessions), the run summary and the dashboard show `model/effort`. The escalated security review uses `routing.high.reviewer.effort`.
 - Each `darkforge run` session is told its limits in its system prompt: start time, deadline in local clock time, and the dollar cap when `run.sessionMaxUsd` is set.
 
 ### Changed

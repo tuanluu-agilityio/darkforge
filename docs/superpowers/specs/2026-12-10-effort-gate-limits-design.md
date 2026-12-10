@@ -36,7 +36,7 @@ Lower the cost of each task without lowering quality or safety, following "Unhob
 
 - Config: `routing.<risk>.implementer.effort` and `routing.<risk>.reviewer.effort`, optional, one of `low`, `medium`, `high`, `xhigh`, `max` (validated like the other enums). Defaults:
   - `low`: implementer `medium`, reviewer `medium`
-  - `medium`: implementer `high`, reviewer `high`
+  - `medium`: implementer `medium` (owner decision after the measurement, 2026-12-10; was `high`), reviewer `high`
   - `high`: implementer `high`, reviewer `high`
 - A config value without `effort` (an older config that names its own routing entry) means no effort flag: the model default, as today.
 - Escalation (`run.mjs` `fixRound`, skill `model-routing`), counted in fix rounds:

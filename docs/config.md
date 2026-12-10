@@ -42,7 +42,7 @@ Default routing:
 | Risk | Implementer | Reviewer |
 |---|---|---|
 | low | builder / sonnet / medium | reviewer / sonnet / medium |
-| medium | builder / sonnet / high | reviewer / opus / high |
+| medium | builder / sonnet / medium | reviewer / opus / high |
 | high | specialist / sonnet / high | security-reviewer / opus / high |
 
 High-risk tasks default to a Sonnet implementer: Sonnet costs half of Opus per token, the Opus reviewer stays, and escalation raises the implementer after `escalation.raiseAfterFixRounds` failed rounds: first its effort, in the same session, then, one round later, its model.

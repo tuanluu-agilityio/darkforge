@@ -106,7 +106,7 @@ test("begin: starts the branch from the package and prints who does what", (t) =
   assert.equal(r.ok, true, r.message);
   assert.equal(
     r.message,
-    "task 001 started on task/001-demo (risk medium)\nimplementer: darkforge:builder model sonnet effort high\nreviewer: darkforge:reviewer model opus effort high\nbase: main",
+    "task 001 started on task/001-demo (risk medium)\nimplementer: darkforge:builder model sonnet effort medium\nreviewer: darkforge:reviewer model opus effort high\nbase: main",
   );
   assert.equal(git(root, "branch", "--show-current"), "task/001-demo");
   const { since, ...state } = readState(root);
@@ -114,7 +114,7 @@ test("begin: starts the branch from the package and prints who does what", (t) =
   assert.deepEqual(state, {
     task: "001",
     phase: "implement",
-    implementer: { agent: "builder", model: "sonnet", effort: "high" },
+    implementer: { agent: "builder", model: "sonnet", effort: "medium" },
     reviewer: { agent: "reviewer", model: "opus", effort: "high" },
     round: 0,
   });

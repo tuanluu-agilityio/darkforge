@@ -65,7 +65,8 @@ test('next-task: task begin/finish, same implementer via SendMessage, fix-round 
     assert.ok(t.includes(s), `next-task lacks "${s}"`);
   }
   // Mechanical steps belong to the CLI now: the skill must not run them one by one.
-  for (const s of ['df task start', 'df task merge', 'df gate', 'df ledger report', 'git add memory-bank']) {
+  // df gate is the one check it runs: before each review, so no reviewer runs it (task finish gates the merge).
+  for (const s of ['df task start', 'df task merge', 'df ledger report', 'git add memory-bank']) {
     assert.ok(!t.includes(s), `next-task still runs "${s}" itself`);
   }
 });
@@ -205,4 +206,16 @@ test('plan-phase: a roadmap section is the input when the project has a roadmap'
 
 test('plan-project: a re-run keeps built phases, a foreign spec is asked about, stashed and constraint files are staged', () => {
   has('plan-project', ['built ones included', '`Auto checks` column', 'continued on', 'the constraints file if it changed', 'plus `docs/superpowers/`']);
+});
+
+test('effort and the gate: routing dispatches with effort, next-task runs the gate before the reviewer', () => {
+  const m = read('model-routing');
+  const n = read('next-task');
+  for (const t of [m, n]) assert.ok(!t.includes('run the gate once'), 'a skill still asks the reviewer for the gate');
+  const section = (t, h) => t.split(`## ${h}`)[1]?.split('\n## ')[0] ?? '';
+  assert.ok(section(m, 'Dispatch').includes('effort'), 'model-routing Dispatch does not set effort');
+  assert.ok(section(m, 'Escalate').includes('effort'), 'model-routing Escalate does not raise effort');
+  assert.ok(m.includes('routing.high.reviewer.effort'), 'the security escalation has no effort');
+  assert.ok(n.includes('df gate'), 'next-task does not run the gate');
+  assert.ok(n.includes('Do not run it again'), 'next-task does not tell the reviewer the gate result');
 });

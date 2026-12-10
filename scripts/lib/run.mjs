@@ -409,6 +409,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
       // events are display data
     }
   };
+  const unblockedSeen = new Set();
   const handoff = (from, to, kind, label, task) => emit(() => handoffEvent({ from, to, kind, label, task }));
   /** Record a decision the run made for a task or a phase (P2); returns its D id. */
   const autoDecision = (task, dec) => {
@@ -599,7 +600,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
   const shared = !!git.remote && !localMode;
   const forgetSecurity = (ids) => save({ security: Object.fromEntries(Object.entries(run.security).filter(([id]) => !ids.includes(id))) });
   const { toBase, land, otherPending, settlePending, settleBase, leaveTaskBranch, settleRows } = prLanding({
-    root, git, shared, git1, currentBranch, commitOnBase, prMerged, getRun: () => run, save, forgetSecurity, fail: (message) => new Halt(`${STOP.base}: ${message}`),
+    root, git, shared, git1, currentBranch, commitOnBase, prMerged, getRun: () => run, save, forgetSecurity, onMerged: (ids) => ids.forEach(unblocked), fail: (message) => new Halt(`${STOP.base}: ${message}`),
   });
 
   /** Look every minute, at most run.mergeWaitMinutes long; the owner's requests are handled between looks. */
@@ -831,7 +832,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     const nodeGate = async () => {
       cur({ gateNote: null, gateHead: null });
       const sha7 = () => headNow().slice(0, 7);
-      handoff("implementer", "gate", "code", `commit ${sha7()}`, id);
+      emit(() => handoffEvent({ from: "implementer", to: "gate", kind: "code", label: `commit ${sha7()}`, task: id }));
       emit(() => gateEvent({ task: id, state: "start", head: sha7() }));
       const g = await runGateAsync(root, { record: false, timeoutMs: config.run.sessionTimeoutMinutes * 60_000 });
       if (!g.ok) {
@@ -1181,6 +1182,9 @@ ${NEVER}` : DECIDER,
 
   /** A merged task hands over to each task of its phase plan that it was the last open dependency of. */
   function unblocked(id) {
+    // Once per task: the merge is confirmed in several places (finish, a PR that landed later, a resumed wait).
+    if (unblockedSeen.has(id)) return;
+    unblockedSeen.add(id);
     try {
       const done = new Set([id, ...run.tasks.filter((x) => x.result === "merged").map((x) => x.id)]);
       const rows = progressRows(root);

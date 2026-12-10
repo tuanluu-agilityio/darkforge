@@ -2597,3 +2597,13 @@ test("events: a chief that needs the owner logs a handoff of kind owner", async 
   await plan(root, planners((o) => (o.step === "chief" ? { reportText: "NEEDS OWNER: which format" } : undefined)));
   assert.ok(handoffs(root).includes("chief>owner owner NEEDS OWNER"));
 });
+
+test("events: the unblock handoff is written once when a PR merges later, with --all and without it", async (t) => {
+  for (const mode of [{ all: true }, {}]) {
+    const { root } = autoHub(t, { queuePolls: 1, squash: true });
+    const s = sessions();
+    await runEngine(root, mode, deps(s, fakeSteps(), { sleep: async () => {} }));
+    const lines = readRunEvents(root, readRun(root).id).filter((e) => e.kind === "handoff" && e.hk === "handoff").map((e) => `${e.from}>${e.to} ${e.label}`);
+    assert.deepEqual(lines, ["task:001>task:002 merged"], JSON.stringify(mode));
+  }
+});

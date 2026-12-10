@@ -212,11 +212,17 @@ export function effortRaisesFrom(run) {
   return [...out.values()];
 }
 
-/** The project token budget and what the ledger shows spent; null when no budget is set. */
-export function projectBudget(config, records) {
+/**
+ * The project token budget and what counts against it; null when no budget is set. As the engine does (run.mjs checkpoint),
+ * spent is the ledger total since projectSpentStart, the total at the first --all start; 0 before any whole-project run.
+ */
+export function projectBudget(config, records, run = null) {
   const budget = config?.run?.projectBudgetTokens;
   if (!Number.isFinite(budget) || budget <= 0) return null;
-  return { budget, spent: records.reduce((n, r) => n + (Number.isFinite(r.tokens) ? r.tokens : 0), 0) };
+  const start = obj(run)?.projectSpentStart;
+  if (!Number.isFinite(start)) return { budget, spent: 0 };
+  const total = records.reduce((n, r) => n + (Number.isFinite(r.tokens) ? r.tokens : 0), 0);
+  return { budget, spent: Math.max(0, total - start) };
 }
 
 const readText = (file) => {

@@ -369,8 +369,10 @@ export function collect(root, now = new Date()) {
     handoffs: handoffsFrom(events, records, stateOut),
     runSessions: runSessionsFrom(events, records, now, { active: run?.active === true, prices: config.prices }),
     effortRaises: effortRaisesFrom(loadedRun?.r ?? null),
-    projectBudget: projectBudget(config, records),
+    projectBudget: projectBudget(config, records, loadedRun?.r ?? null),
     projectPlan: projectPlanInfo(root),
+    // The fix rounds a task gets before the owner is asked, for the task pulse's "n / limit".
+    fixLimit: Number.isInteger(config.escalation?.askOwnerAfterFixRounds) ? config.escalation.askOwnerAfterFixRounds : null,
     dashboard: { address: typeof config.dashboard?.address === "string" ? config.dashboard.address : "" },
   };
 }

@@ -225,6 +225,12 @@ test("below 1100px the stage stacks in one column", (t) => {
   assert.ok(loadPage(html, { width: 1000 }).document.querySelector("#st").classList.contains("stack"));
   assert.equal(loadPage(html, { width: 1440 }).document.querySelector("#st").classList.contains("stack"), false);
   assert.match(CSS(), /\.stack \.view \.pn\{[^}]*position:\s*relative\s*!important/);
+  // Overview stacked: the greeting, then the core ring, then the panels (the ring is drawn after .vb, so CSS order moves it up)
+  const css = CSS();
+  const order = (sel) => Number((css.match(new RegExp(sel.replace(/[.#]/g, "\\$&") + "\\{[^}]*order:\\s*(-?\\d+)")) || [])[1] ?? 0);
+  assert.match(css, /\.stack #v-overview \.vb\{[^}]*display:\s*contents/, "the panels become items of the view's column");
+  assert.ok(order(".stack #v-overview .greet") < order(".stack #v-overview .ring"), "greeting before the ring");
+  assert.ok(order(".stack #v-overview .ring") < order(".stack #v-overview .pn"), "ring before every panel");
 });
 
 test("a failed collect shows a banner as text; the next update clears it", (t) => {
@@ -329,6 +335,11 @@ test("overview panels: Limits hidden without data; Waiting on you says so when e
   assert.equal(d.querySelector("#nextstep"), null, "a run is going: no next step");
   assert.ok(d.querySelector("#agents").textContent.includes("Read src/a.js"));
   assert.ok(d.querySelector("#pulse").textContent.includes("REVIEW"));
+  assert.match(d.querySelector("#pulse").textContent, /Fix rounds\s*\d+ \/ 4(?!\d)/, "fix rounds of the escalation limit (default 4)");
+  data.fixLimit = 6;
+  assert.match(loadPage(render(data, { live: true })).document.querySelector("#pulse").textContent, /Fix rounds\s*\d+ \/ 6(?!\d)/);
+  delete data.fixLimit;
+  assert.doesNotMatch(loadPage(render(data, { live: true })).document.querySelector("#pulse").textContent, /Fix rounds\s*\d+ \//, "no limit known: the count alone");
 });
 
 test("overview Waiting on you: answer and decision post through the page's actions", async (t) => {
@@ -549,6 +560,25 @@ test("sessions: manual mode (no run) shows the ledger's sessions", (t) => {
   data.ledger.sessions = [];
   V = loadPage(render(data), { hash: "sessions" }).document.querySelector("#v-sessions");
   assert.ok(V.textContent.includes("No session ids in the ledger yet"));
+});
+
+test("sessions: with run sessions, the ledger's sessions stay on the tab beside the timeline", (t) => {
+  const data = collect(project(t));
+  data.run = runFixture();
+  data.runSessions = [sess("k1", { live: false, startedAt: ago(data, 20), endedAt: ago(data, 10) })];
+  data.ledger.sessions = [{ id: "abcd1234", tasks: ["001", "002"] }, { id: "ef567890", tasks: ["003"] }];
+  const d = loadPage(render(data), { hash: "sessions" }).document;
+  const V = d.querySelector("#v-sessions");
+  assert.ok(V.querySelector("svg.tl"), "the timeline is shown");
+  assert.ok(d.querySelector("#slist") && d.querySelector("#scard"), "the run's list and card are shown");
+  const led = d.querySelector("#sledger");
+  assert.ok(led, "the ledger panel is shown with a run");
+  for (const s of ["abcd1234", "ef567890", "002", "ran more than one task"]) assert.ok(led.textContent.includes(s), s);
+  // the timeline and the ledger panel share the bottom row without overlapping
+  const box = (id) => { const st = d.querySelector("#" + id).getAttribute("style"); const n = (k) => Number(st.match(new RegExp(k + ":(-?[\\d.]+)px"))[1]); return { x: n("left"), y: n("top"), w: n("width"), h: n("height") }; };
+  const tl = box("stl"), lg = box("sledger");
+  assert.ok(tl.x + tl.w <= lg.x, "timeline left of the ledger panel");
+  assert.ok(lg.x + lg.w <= 1408 && lg.y + lg.h <= 872, "inside the stage");
 });
 
 function tokenData(t) {

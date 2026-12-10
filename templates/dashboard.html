@@ -134,6 +134,10 @@ body.anim.hid *{animation-play-state:paused!important}
 .stack .view .pn>.in{position:relative;inset:auto;margin:1px}
 .stack .greet{position:static;width:auto;left:auto;top:auto}
 .stack .ring{position:relative!important;left:auto!important;top:auto!important;width:min(470px,100%)!important;height:auto!important;margin:0 auto;display:block}
+/* Overview stacked: the greeting, then the core ring (drawn after .vb), then the panels */
+.stack #v-overview .vb{display:contents}
+.stack #v-overview .greet{order:-2}
+.stack #v-overview .ring{order:-1}
 .stack .foot{position:static;display:block;margin-top:8px}
 .stack .toast{position:fixed}
 </style>
@@ -568,7 +572,7 @@ function pulsePanel(ph,w){
   const b=`<div class="kv"><span class="body">${esc(T("tpm"))}</span><span class="hi">${esc(k(tpm))}</span></div>`+spark(tl.map(x=>x.total),300,36)+
     `<div class="steps" style="margin:6px 0 8px">${raw(steps)}</div>`+
     row(`<span class="sec">${esc(T("implementer"))}</span>`,imp&&imp.who?me(imp.who.model,imp.who.effort):"—")+
-    row(`<span class="sec">${esc(T("fixRounds"))}</span>`,esc(fixN))+
+    row(`<span class="sec">${esc(T("fixRounds"))}</span>`,esc(fixN+(Number.isInteger(DATA.fixLimit)&&DATA.fixLimit>0?" / "+DATA.fixLimit:"")))+
     row(`<span class="sec">${esc(T("raises"))}</span>`,raises.length?`<span class="amb">${esc(raises.map(x=>x.task+(x.to?" → "+x.to:"")).join(", "))}</span>`:esc(T("none")))+
     row(`<span class="sec">${esc(T("hgCount"))}</span>`,esc(hs.length+" · "+hs.filter(h=>h.kind==="gate").length),1);
   return {id:"pulse",t:T("pulse")+" · "+w.task,h:272,tag:fixN?tag(T("fix")+" "+fixN,"amb"):tag(w.label||T("idle")),b};
@@ -820,8 +824,8 @@ function sessCard(s){
 }
 const LANES=["chief","manager","plan-checker","implementer","reviewer","security-reviewer","decider","phase-reviewer","verifier"];
 /* the last 60 minutes: a lane per role, a bar per session, ◆ for Node's gate runs, an arrow per handoff between two lanes */
-function timeline(ss){
-  const now=nowMs(),t0=now-36e5,W=1344,H=196,x0=120,X=t=>r1(x0+(Math.max(t0,Math.min(now,t))-t0)/36e5*(W-x0-40));
+function timeline(ss,W){
+  const now=nowMs(),t0=now-36e5,H=196,x0=120,X=t=>r1(x0+(Math.max(t0,Math.min(now,t))-t0)/36e5*(W-x0-40));
   const span=s=>{const a=atMs(s.startedAt);if(a==null)return null;const b=s.live?now:atMs(s.endedAt)??a;return b<t0||a>now?null:[a,b];};
   const inWin=ss.filter(s=>s&&s.role&&span(s)),ord=r=>{const i=LANES.indexOf(r);return i<0?99:i;};
   const lanes=[...new Set(inWin.map(s=>s.role))].sort((a,b)=>ord(a)-ord(b)||String(a).localeCompare(String(b)));
@@ -851,14 +855,14 @@ function timeline(ss){
   g+=`<line x1="${+X(now)}" x2="${+X(now)}" y1="4" y2="${+(H-16)}" stroke="var(--amb)"/><text x="${+r1(X(now)-4)}" y="10" font-size="9" fill="var(--amb)" text-anchor="end">${esc(T("now"))}</text>`;
   return `<svg class="tl" viewBox="0 0 ${+W} ${+H}" style="width:100%;height:${+H}px;display:block" aria-hidden="true">${raw(g)}</svg>`;
 }
-/* manual next-task work: the ledger's sessions and the tasks each ran, as before */
-function ledgerSessions(){
+/* manual next-task work: the ledger's sessions and the tasks each ran, as before; full size without a run, beside the timeline with one */
+function ledgerSessions(at){
   const ls=((DATA.ledger&&DATA.ledger.sessions)||[]).filter(s=>s&&s.id),multi=ls.filter(s=>(s.tasks||[]).length>1);
   const b=`<div class="body sec" style="font-size:12.5px;margin-bottom:10px">${esc(T("sessP"))}</div>`+(ls.length?
     each(ls.slice(-30).reverse(),(s,i,a)=>`<div class="r" data-key="ls:${esc(s.id)}" style="grid-template-columns:96px 1fr${when(i===a.length-1,";border:0")}"><span class="ac">${esc(s.id)}</span><span style="display:flex;gap:4px;flex-wrap:wrap">${each(s.tasks,x=>tag(x,"dim"))}</span></div>`)+
     (multi.length?`<div class="amb body" style="font-size:12.5px;margin-top:10px">${esc(T("multiSess").replace("{n}",multi.length))}</div>`:`<div class="mid body" style="font-size:12.5px;margin-top:10px">${esc(T("oneEach"))}</div>`)
     :`<div class="sec body">${esc(T("noLedgerSess"))}</div>`);
-  return pn({key:"sledger",id:"sledger",x:32,y:84,w:880,h:788,t:T("ledgerSess"),tag:tag(ls.length+"",ls.length?"":"dim"),b,d:.1});
+  return pn({key:"sledger",id:"sledger",...(at||{x:32,y:84,w:880,h:788,d:.1}),t:T("ledgerSess"),tag:tag(ls.length+"",ls.length?"":"dim"),b});
 }
 function renderSessions(){
   const ss=(Array.isArray(DATA.runSessions)?DATA.runSessions:[]).filter(s=>s&&s.key);
@@ -875,7 +879,8 @@ function renderSessions(){
     pn({key:"slist",id:"slist",x:32,y:84,w:340,h:520,t:T("sessionsH")+rid,tag:nLive?tag(nLive+" "+T("liveN")):tag(ss.length+"","dim"),b:each(ss,(x,i)=>sessRow(x,pick,i,ss.length)),d:.1})+
     pn({key:"stxp",x:388,y:84,w:680,h:520,t:T("transcript"),tag:s.live?liveTag():tag(T("ended"),"dim"),bid:"stx",b:tx,d:.2})+
     pn({key:"scard",id:"scard",x:1084,y:84,w:324,h:520,t:T("session"),tag:tag(s.model?(s.model+(s.effort?"/"+s.effort:"")):"—","dim"),b:sessCard(s),d:.3})+
-    pn({key:"stl",id:"stl",x:32,y:620,w:1376,h:252,t:T("timeline"),tag:`<span class="sec">${esc(T("tlKey"))}</span>`,b:timeline(ss),d:.4}));
+    pn({key:"stl",id:"stl",x:32,y:620,w:936,h:252,t:T("timeline"),tag:`<span class="sec">${esc(T("tlKey"))}</span>`,b:timeline(ss,904),d:.4})+
+    ledgerSessions({x:984,y:620,w:424,h:252,d:.5}));
   txSel=pick;
   if(follow){const b=$("stx");if(b)b.scrollTop=Number(b.scrollHeight)||0;}
 }

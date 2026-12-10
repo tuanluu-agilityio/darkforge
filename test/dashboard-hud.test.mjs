@@ -116,7 +116,15 @@ test("effortRaisesFrom, projectBudget", () => {
   const r = effortRaisesFrom(run);
   assert.deepEqual(r.map((x) => [x.task, x.round]).sort(), [["T1", 2], ["T2", 3]]);
   assert.equal(projectBudget({ run: { projectBudgetTokens: 0 } }, []), null);
-  assert.deepEqual(projectBudget({ run: { projectBudgetTokens: 100 } }, [{ tokens: 30 }, { tokens: 5 }]), { budget: 100, spent: 35 });
+  const cfg = { run: { projectBudgetTokens: 100 } };
+  const recs = [{ tokens: 30 }, { tokens: 5 }];
+  // No whole-project run yet (no projectSpentStart): nothing counts against the project budget.
+  assert.deepEqual(projectBudget(cfg, recs), { budget: 100, spent: 0 });
+  assert.deepEqual(projectBudget(cfg, recs, { status: "done" }), { budget: 100, spent: 0 });
+  // The engine counts the ledger total since the first --all start.
+  assert.deepEqual(projectBudget(cfg, recs, { projectSpentStart: 30 }), { budget: 100, spent: 5 });
+  assert.deepEqual(projectBudget(cfg, recs, { projectSpentStart: 0 }), { budget: 100, spent: 35 });
+  assert.deepEqual(projectBudget(cfg, recs, { projectSpentStart: 50 }), { budget: 100, spent: 0 });
 });
 
 test("projectPlanInfo: null without docs; phases, approval none, hostile name kept literal", (t) => {
@@ -143,13 +151,16 @@ test("collect: HUD fields, address default and override, 60000-line log within c
   assert.equal(c0.projectBudget, null);
   assert.equal(c0.projectPlan, null);
   assert.deepEqual(c0.dashboard, { address: "" });
+  assert.equal(c0.fixLimit, 4, "escalation.askOwnerAfterFixRounds, the fix rounds before the owner is asked");
   assert.equal(c0.project, "hud");
   assert.deepEqual(c0.ledger.byTaskKind, {});
   const cfgPath = path.join(root, ".darkforge", "config.json");
   const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
   cfg.dashboard = { address: "http://x:1" };
+  cfg.escalation = { ...cfg.escalation, askOwnerAfterFixRounds: 6 };
   fs.writeFileSync(cfgPath, JSON.stringify(cfg));
   assert.equal(collect(root, NOW).dashboard.address, "http://x:1");
+  assert.equal(collect(root, NOW).fixLimit, 6);
 
   put(root, ".darkforge/run.json", JSON.stringify({ id: "r1", status: "running", startedAt: at(0), current: { task: "T1", step: "implement", round: 0 }, tasks: [] }));
   const lines = [];

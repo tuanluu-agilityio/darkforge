@@ -51,7 +51,6 @@ html,body{background:#020406;overflow-x:clip}
 .fail{position:absolute;left:32px;right:32px;top:74px;z-index:8;padding:6px 12px;border:1px solid var(--red);color:var(--red);background:var(--bg);font:500 11px var(--mono)}
 .view{position:absolute;inset:0;display:none}.view.on{display:block}
 .vb{display:contents}
-.todo{position:absolute;left:0;right:0;top:420px;text-align:center;font:500 30px var(--mono);color:var(--hair)}
 .pn{position:absolute;clip-path:polygon(0 0,calc(100% - 14px) 0,100% 14px,100% 100%,14px 100%,0 calc(100% - 14px));background:var(--edge);transition:background .18s}
 .pn:hover{background:color-mix(in srgb,var(--ac) 55%,var(--edge))}
 .pn>.in{position:absolute;inset:1px;clip-path:polygon(0 0,calc(100% - 13.6px) 0,100% 13.6px,100% 100%,13.6px 100%,0 calc(100% - 13.6px));background:color-mix(in srgb,var(--fill) 88%,var(--bg));overflow:hidden;display:flex;flex-direction:column}
@@ -133,7 +132,7 @@ body.anim.hid *{animation-play-state:paused!important}
 .stack .vb{display:flex;flex-direction:column;gap:12px}
 .stack .view .pn{position:relative!important;left:auto!important;top:auto!important;width:auto!important;height:auto!important}
 .stack .view .pn>.in{position:relative;inset:auto;margin:1px}
-.stack .greet,.stack .todo{position:static;width:auto;left:auto;top:auto}
+.stack .greet{position:static;width:auto;left:auto;top:auto}
 .stack .ring{position:relative!important;left:auto!important;top:auto!important;width:min(470px,100%)!important;height:auto!important;margin:0 auto;display:block}
 .stack .foot{position:static;display:block;margin-top:8px}
 .stack .toast{position:fixed}
@@ -255,6 +254,17 @@ const TT={
  unpRec1:["1 record unpriced (unknown model or no usage breakdown: {m}). +? marks tokens without a price.","1 bản ghi chưa có giá (model chưa có giá hoặc không có chi tiết usage: {m}). +? đánh dấu token chưa có giá."],
  assumed1h:["Cache writes without a 5m/1h split counted as 1-hour.","Cache write không tách 5m/1h được tính theo loại 1 giờ."],haiku55:["Haiku 5.5 prompts over 100k tokens are priced at the lower rate.","Prompt Haiku 5.5 trên 100k token được tính theo giá thấp."],
  overridden:["Prices overridden in the config: {m}.","Giá được ghi đè trong config: {m}."],quotaSt:["status","trạng thái"],
+ noPlan:["No project plan yet. Plan the whole project once with /darkforge:plan-project; this tab fills in when docs/spec.md or docs/roadmap.md exists.","Chưa có kế hoạch dự án. Lập kế hoạch cả dự án một lần bằng /darkforge:plan-project; tab này hiện khi có docs/spec.md hoặc docs/roadmap.md."],
+ roadmap:["Roadmap","Lộ trình"],reviewedK:["REVIEWED","ĐÃ REVIEW"],phasesRev:["PHASES REVIEWED","PHASE ĐÃ REVIEW"],planWhen:["plan when reached","lập kế hoạch khi tới"],estW:["est.","ước tính"],tasksW:["tasks","task"],untilW:["until","đến"],
+ psDone:["reviewed","đã review"],psBlocked:["blocked","bị chặn"],psWaiting:["waiting","đang đợi"],psRunning:["running","đang chạy"],psActive:["active","đang làm"],psPending:["pending","chưa tới"],
+ dracoLog:["{d} log","Nhật ký {d}"],noChief:["No entries yet.","Chưa có mục nào."],
+ specAppr:["Spec and approval","Spec và phê duyệt"],specK:["Spec","Spec"],roadmapK:["Roadmap","Lộ trình"],approvalK:["Approval","Phê duyệt"],approvedAt:["Approved","Duyệt lúc"],
+ apValid:["approved · spec matches","đã duyệt · spec khớp"],apChanged:["changed since approval","đã đổi sau khi duyệt"],apNone:["not approved","chưa duyệt"],tMatch:["MATCHES","KHỚP"],tChanged:["CHANGED","ĐÃ ĐỔI"],tNone:["NOT APPROVED","CHƯA DUYỆT"],
+ approveAgain:["Approve the spec again with /darkforge:plan-project before a whole-project run.","Duyệt lại spec bằng /darkforge:plan-project trước khi chạy cả dự án."],approveFirst:["Approve the spec with /darkforge:plan-project before a whole-project run.","Duyệt spec bằng /darkforge:plan-project trước khi chạy cả dự án."],
+ whereNext:["Where we are · next","Đang ở đâu · tiếp theo"],wpr:["Whole-project run","Chạy cả dự án"],phasesK:["PHASES","PHASE"],tasksK:["TASKS","TASK"],elapsedK:["ELAPSED","ĐÃ CHẠY"],budgetK:["BUDGET","NGÂN SÁCH"],
+ reviewedW:["reviewed","đã review"],mergedW:["merged so far","đã merge"],sinceAll:["since --all start","từ lúc chạy --all"],waitUntil:["WAITING UNTIL {t}","ĐỢI ĐẾN {t}"],notRunning:["NOT RUNNING","CHƯA CHẠY"],
+ wprNote:["Stops only when nothing else can run without you, when the project budget is spent, or when you press STOP. A usage limit makes it wait, not stop.","Chỉ dừng khi không còn việc nào chạy được mà không cần bạn, khi hết ngân sách dự án, hoặc khi bạn bấm DỪNG. Chạm giới hạn usage thì đợi, không dừng."],
+ rsRun:["A run is active; the project run can start when it ends.","Đang có run chạy; chạy cả dự án được khi run đó xong."],rsRestart:["A crashed run waits to restart; stop it first.","Một run bị lỗi đang chờ chạy lại; hãy dừng nó trước."],
  plugin:["PLUGIN","PLUGIN"],generated:["GENERATED","TẠO LÚC"],updated:["UPDATED","CẬP NHẬT"],snapshotFoot:["READ-ONLY SNAPSHOT · RUN darkforge dashboard AGAIN TO REFRESH","ẢNH CHỤP CHỈ ĐỌC · CHẠY LẠI darkforge dashboard ĐỂ CẬP NHẬT"],
 };
 let lang=DATA.ownerLanguage==="vi"?"vi":"en";
@@ -431,10 +441,9 @@ function waitCards(view){
   return {n:rows.length,h:each(rows,r=>`<div class="card need" data-key="${esc(r.key)}">${raw(r.h)}</div>`)};
 }
 
-/* ================= views: one render function each; Tasks 8–11 fill them ================= */
+/* ================= views: one render function each ================= */
 const VIEWS=["overview","tasks","approvals","sessions","tokens","project"];
 const vb=v=>$("v-"+v).firstElementChild;
-const TODO='<div class="todo">—</div>';
 function greeting(){
   const h=new Date(nowMs()).getHours(),a=DATA.dashboard&&typeof DATA.dashboard.address==="string"?DATA.dashboard.address:"";
   return T(h<12?"g_morning":h<18?"g_afternoon":"g_evening")+(a?", "+a:"")+".";
@@ -950,7 +959,85 @@ function renderTokens(){
     ...(win?[Object.assign(win,{x:928,y:654,w:480,h:218})]:[])];
   patch(vb("tokens"),each(panels,(p,i)=>pn(Object.assign({d:+(.1+i*.05).toFixed(2)},p))));
 }
-function renderProject(){patch(vb("project"),TODO);}
+/* ---------- Project: D.R.A.C.O. ring with one node per roadmap phase, roadmap, log, spec and approval, the whole-project run ---------- */
+/* the run-project button: live page, an approved spec that matches, no run going, no crashed run waiting to restart */
+const canRunProject=()=>LIVE&&!!DATA.projectPlan&&DATA.projectPlan.approval==="valid"&&!running()&&!(DATA.run&&DATA.run.restartPending);
+const arr=a=>Array.isArray(a)?a:[];
+const phaseOf=n=>(DATA.phases||[]).find(p=>p&&p.n===n)||null;
+/* a roadmap phase: done (planned, every task merged, reviewed), blocked (an open question), the current one
+   (waiting or running in a whole-project run, else active), else pending */
+function phaseSt(x){
+  const ph=phaseOf(x.n),r=DATA.run,proj=r&&r.mode==="project"&&running();
+  if(ph&&arr(ph.tasks).length&&arr(ph.tasks).every(t=>t&&t.status==="done")&&ph.reviewed)return "done";
+  if(arr(x.blockedBy).length)return "blocked";
+  if(ph&&ph.n===DATA.current)return proj&&r.status==="waiting"?"waiting":proj?"running":"active";
+  return "pending";
+}
+const PS_T={done:"psDone",blocked:"psBlocked",waiting:"psWaiting",running:"psRunning",active:"psActive",pending:"psPending"};
+const waitAt=()=>{const t=atMs(DATA.run&&DATA.run.waitUntil);return t?clock(t):"";};
+const psLabel=s=>T(PS_T[s])+(s==="waiting"&&waitAt()?" "+T("untilW")+" "+waitAt():"");
+/* the chief's last verdict: the last entry line of memory-bank/chief.md */
+const lastVerdict=pp=>{const l=arr(pp.chiefLog).filter(x=>/^\s*[-*]\s+/.test(String(x))).at(-1);return l?String(l).replace(/^\s*[-*]\s+/,""):"";};
+let PR=null;
+function prRing(sect,rm,st){
+  const nodes=rm.map((x,i)=>({id:"ph:"+x.n,l:(T("phase")+" "+x.n).toUpperCase(),sub:psLabel(st[i]),act:st[i]==="running"||st[i]==="active",dim:st[i]==="pending",c:st[i]==="blocked"||st[i]==="waiting"?"var(--amb)":undefined}));
+  const sig=JSON.stringify(rm.map(x=>x.n));
+  if(!PR||PR.sig!==sig){
+    if(PR)PR.svg.remove();
+    const svg=ringSvg(sect,485,150,470);
+    PR={svg,sig,r:ring(svg,{center:{l:DRACO},nodes})};
+  }else PR.r.setNodes(nodes);
+  const rev=st.filter(s=>s==="done").length,v=lastVerdict(DATA.projectPlan);
+  PR.r.setCentre(T("phasesRev"),v?T("lastW")+": "+(v.length>40?v.slice(0,39)+"…":v):"",rev+"/"+rm.length,rm.length?rev/rm.length:0);
+  return rev;
+}
+function renderProject(){
+  const sect=$("v-project"),pp=DATA.projectPlan;
+  const head=`<div class="greet" data-key="pgreet"><h2>${esc(DRACO)}</h2><p>${esc(DRACO_FULL)}</p></div>`;
+  if(!pp){
+    if(PR){PR.svg.remove();PR=null;}
+    patch(vb("project"),head+pn({key:"pnone",id:"pnone",x:392,y:300,w:656,h:150,t:T("tProject"),b:`<div class="body" style="font-size:14px">${esc(T("noPlan"))}</div>`,d:.15}));
+    return;
+  }
+  const rm=arr(pp.roadmap).filter(x=>x&&Number.isInteger(x.n)),st=rm.map(phaseSt),rev=prRing(sect,rm,st);
+  const stC=s=>s==="blocked"||s==="waiting"?"amb":s==="running"||s==="active"?"":"dim";
+  const rows=each(rm,(x,i)=>{
+    const s=st[i],ph=phaseOf(x.n),nt=ph?arr(ph.tasks).length:0,bl=arr(x.blockedBy),dp=arr(x.depends);
+    const bits=[arr(x.scope).join(", "),dp.length?T("dependsOn")+" "+dp.join(", "):"",nt?nt+" "+T("tasksW"):T("planWhen"),x.estimate>0?T("estW")+" "+k(x.estimate)+" "+T("tokens"):""].filter(Boolean).join(" · ");
+    return `<div class="r" data-key="rm:${esc(x.n)}" style="grid-template-columns:1fr auto${when(i===rm.length-1,";border:0")}"><span><span class="led ${esc(s==="pending"?"off":s==="blocked"||s==="waiting"?"amb":s==="running"?"pulse":"")}"></span><span class="body" style="font-size:14px">${esc(T("phase")+" "+x.n+" · "+(x.name||""))}</span><br><span class="sec" style="margin-left:12px">${esc(bits)}</span>${when(bl.length,`<br><span class="amb" style="margin-left:12px">${esc(T("blockedBy")+" "+bl.join(", "))}</span>`)}</span>${tag(psLabel(s).toUpperCase(),stC(s))}</div>`;
+  });
+  /* the log, newest section first and newest entry first within it */
+  const secs=[];arr(pp.chiefLog).forEach(l=>{l=String(l??"");const h=l.match(/^#{2,3}\s+(.*)$/);
+    if(h)secs.push({h:h[1],e:[]});else if(/^\s*[-*]\s+/.test(l)){if(!secs.length)secs.push({h:"",e:[]});secs.at(-1).e.push(l.replace(/^\s*[-*]\s+/,""));}});
+  const logB=secs.some(s=>s.e.length)?each(secs.slice().reverse().filter(s=>s.e.length),s=>when(s.h,`<div class="h3">${esc(s.h)}</div>`)+each(s.e.slice().reverse(),e=>`<div class="body" style="font-size:12.5px;padding:4px 0;border-bottom:1px solid color-mix(in srgb,var(--edge) 55%,transparent);overflow-wrap:anywhere">${esc(e)}</div>`))
+    :`<div class="sec body">${esc(T("noChief"))}</div>`;
+  const ap=pp.approval==="valid"?["apValid","tMatch",""]:pp.approval==="changed"?["apChanged","tChanged","amb"]:["apNone","tNone","amb"];
+  const specB=row(`<span class="sec">${esc(T("specK"))}</span>`,"docs/spec.md")+row(`<span class="sec">${esc(T("roadmapK"))}</span>`,"docs/roadmap.md")+
+    row(`<span class="sec">${esc(T("approvalK"))}</span>`,`<span class="${esc(ap[2])}">${esc(T(ap[0]))}</span>`,!pp.approvedAt)+
+    when(pp.approvedAt,row(`<span class="sec">${esc(T("approvedAt"))}</span>`,esc(String(pp.approvedAt).slice(0,16).replace("T"," ")),1))+
+    when(pp.approval!=="valid",`<div class="body amb" style="font-size:12.5px;margin-top:10px">${esc(T(pp.approval==="changed"?"approveAgain":"approveFirst"))}</div>`);
+  const whereB=when(DATA.where,`<div class="h3" style="margin-top:0">${esc(T("where"))}</div><div class="body pre" style="font-size:13px">${esc(DATA.where)}</div>`)+`<div class="h3">${esc(T("nextH"))}</div><div class="body pre" style="font-size:13px">${esc(DATA.next||"—")}</div>`;
+  /* the whole-project run */
+  const r=DATA.run,pr=r&&r.mode==="project",pb=DATA.projectBudget,all=(DATA.phases||[]).flatMap(p=>arr(p&&p.tasks));
+  const merged=all.filter(t=>t&&t.status==="done").length;
+  const kp=kpi(T("phasesK"),rev+" / "+rm.length,T("reviewedW"))+kpi(T("tasksK"),merged+" / "+all.length,T("mergedW"))+
+    kpi(T("elapsedK"),pr?dur(Number(r.elapsedMs)||0):"—",T("sinceAll"))+
+    (pb&&pb.budget>0?kpi(T("budgetK"),pct(pb.spent/pb.budget),k(pb.spent)+" / "+k(pb.budget),pb.spent/pb.budget>=.8?"amb":""):pr&&r.budget>0?kpi(T("budgetK"),pct(r.spent/r.budget),k(r.spent)+" / "+k(r.budget),r.spent/r.budget>=.8?"amb":""):kpi(T("budgetK"),"—",T("noBudget")));
+  const runTag=pr&&running()?r.status==="waiting"?tag(T("waitUntil").replace("{t}",waitAt()||"—"),"amb"):`<span class="tag"><span class="led pulse" style="width:5px;height:5px"></span>${esc(T("psRunning").toUpperCase())}</span>`
+    :pr&&r.status?tag(String(r.status).toUpperCase(),r.status==="crashed"?"red":"dim"):tag(T("notRunning"),"dim");
+  const why=!LIVE||pp.approval!=="valid"?"":running()?T("rsRun"):r&&r.restartPending?T("rsRestart"):"";
+  const runB=`<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:12px">${raw(kp)}</div><div class="sec body" style="font-size:12.5px">${esc(T("wprNote"))}</div>`+
+    when(why,`<div class="amb body" style="font-size:12.5px;margin-top:6px">${esc(why)}</div>`)+
+    when(canRunProject(),`<div style="display:flex;gap:6px;margin-top:10px"><button class="btn go" data-act="run-project" title="${esc(T("runProjectT"))}">▶▶▶ ${esc(T("runProject"))}</button></div>`);
+  const panels=[
+    {key:"prm",id:"prm",x:32,y:84,w:340,h:500,t:T("roadmap"),tag:tag(rev+" / "+rm.length+" "+T("reviewedK"),rev&&rev===rm.length?"":"dim"),b:rm.length?rows:`<div class="sec body">${esc(T("planWhen"))}</div>`},
+    {key:"pspec",id:"pspec",x:32,y:600,w:340,h:272,t:T("specAppr"),tag:tag(T(ap[1]),ap[2]),cls:pp.approval==="valid"?"":"need",b:specB},
+    {key:"pcl",id:"pcl",x:1068,y:84,w:340,h:500,t:T("dracoLog").replace("{d}",DRACO),tag:`<span class="sec">memory-bank/chief.md</span>`,b:logB},
+    {key:"pwhere",id:"pwhere",x:1068,y:600,w:340,h:272,t:T("whereNext"),b:whereB},
+    {key:"prun",id:"prun",x:392,y:648,w:656,h:224,t:T("wpr"),tag:runTag,b:runB},
+  ];
+  patch(vb("project"),head+each(panels,(p,i)=>pn(Object.assign({d:+(.15+i*.05).toFixed(2)},p))));
+}
 const RENDER={overview:renderOverview,tasks:renderTasks,approvals:renderApprovals,sessions:renderSessions,tokens:renderTokens,project:renderProject};
 
 /* ---------- the frame: top bar, footer, clock ---------- */
@@ -973,6 +1060,7 @@ function paintFrame(){
   const n=waitCards("nb").n,nb=$("nb");nb.textContent=String(n);nb.hidden=n===0;
   $("footL").textContent=["DARKFORGE",T("plugin")+" "+String(DATA.plugin??"?"),T("generated")+" "+String(DATA.generatedAt??"").slice(0,19).replace("T"," ")+" UTC"].join(" · ");
   const f=$("fail");f.hidden=!FAIL;f.textContent=FAIL||"";
+  const rp=$("ctl").querySelector('[data-act="run-project"]');if(rp)rp.hidden=!canRunProject();
   tick();
 }
 /* one entry for every change of data or language: the frame and each view are patched in place */

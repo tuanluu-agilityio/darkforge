@@ -63,7 +63,7 @@ test("static page: no EventSource outside if(LIVE), no controls, no body.anim", 
   assert.ok(live.document.body.classList.contains("anim"));
   const acts = live.document.querySelectorAll("[data-act]").map((b) => b.dataset.act);
   assert.deepEqual(acts, ["run-next", "run-phase", "run-project", "stop"]);
-  assert.equal(live.document.querySelector('[data-act="run-project"]').hidden, true, "the project button stays hidden until Task 11");
+  assert.equal(live.document.querySelector('[data-act="run-project"]').hidden, true, "no approved project plan: the project button is hidden");
   assert.ok(live.document.querySelector("#runBudget") && live.document.querySelector("#runPush"), "gear has budget and allow-push");
 });
 
@@ -94,9 +94,7 @@ test("six views and six tabs with hashes overview..project", (t) => {
   assert.equal(d.querySelector(".tab.on").getAttribute("href"), "#approvals");
   p.key("9");
   assert.deepEqual(on(), ["v-approvals"]);
-  for (const v of ["project"]) {
-    assert.ok(d.querySelector("#v-" + v).textContent.includes("—"), `${v} shows a dash until its task fills it`);
-  }
+  assert.equal(d.querySelectorAll(".todo").length, 0, "every view is filled; no placeholder is left");
   assert.deepEqual(loadPage(render(collect(root)), { hash: "tokens" }).document.querySelectorAll("section.view.on").map((s) => s.id), ["v-tokens"]);
   assert.deepEqual(loadPage(render(collect(root)), { hash: "nope" }).document.querySelectorAll("section.view.on").map((s) => s.id), ["v-overview"]);
 });
@@ -608,4 +606,122 @@ test("tokens: usage windows hidden when run.quota is null; run and project budge
   data.ledger = { ...data.ledger, records: 0, total: 0 };
   d = loadPage(render(data), { hash: "tokens" }).document;
   assert.ok(d.querySelector("#v-tokens").textContent.includes("No tokens recorded yet."));
+});
+
+/** A project plan of three phases: 1 reviewed, 2 the current one, 3 blocked by Q-07. */
+function planData(t, approval = "valid") {
+  const data = collect(project(t));
+  data.phases = [
+    { n: 1, status: "done", reviewed: true, review: "done", tasks: [{ id: "001", status: "done" }, { id: "002", status: "done" }] },
+    { n: 2, status: "active", reviewed: false, review: "none", tasks: [{ id: "003", status: "done" }, { id: "004", status: "todo" }] },
+  ];
+  data.current = 2;
+  data.run = null;
+  data.projectPlan = {
+    roadmap: [
+      { n: 1, name: "Core", scope: ["R1", "R2"], depends: [], blockedBy: [], estimate: 150000 },
+      { n: 2, name: "Sync" + EVIL, scope: ["R3"], depends: [1], blockedBy: [], estimate: null },
+      { n: 3, name: "Export", scope: ["R4"], depends: [2], blockedBy: ["Q-07"], estimate: 90000 },
+    ],
+    approval, approvedAt: "2026-12-08T08:00:00.000Z",
+    chiefLog: ["# Chief log", "", "## Phase 1", "", "- GO phase 1: spec approved", "- PASS phase 1 end: review approved", "## Phase 2", "", "- GO phase 2 " + EVIL],
+  };
+  data.projectBudget = { budget: 12000000, spent: 3960000 };
+  return data;
+}
+const projBtn = (d) => d.querySelector('[data-act="run-project"]');
+
+test("project: no plan shows the plan-project note and hides the button", (t) => {
+  const data = collect(project(t));
+  assert.equal(data.projectPlan, null);
+  for (const live of [false, true]) {
+    const d = loadPage(render(data, { live }), { hash: "project" }).document;
+    const V = d.querySelector("#v-project");
+    assert.ok(!V.querySelector(".todo"), "no placeholder");
+    assert.ok(V.textContent.includes("/darkforge:plan-project"), V.textContent);
+    assert.ok(V.textContent.includes("D.R.A.C.O."));
+    assert.equal(V.querySelector("svg.ring"), null, "no ring without a plan");
+    if (live) assert.equal(projBtn(d).hidden, true);
+    else assert.equal(projBtn(d), null);
+  }
+});
+
+test("project: a changed approval hides the button and says changed since approval", (t) => {
+  const d = loadPage(render(planData(t, "changed"), { live: true }), { hash: "project" }).document;
+  assert.equal(projBtn(d).hidden, true);
+  assert.ok(d.querySelector("#pspec").textContent.includes("changed since approval"));
+  assert.ok(d.querySelector("#pspec").textContent.includes("/darkforge:plan-project"));
+  assert.equal(d.querySelectorAll('#v-project [data-act="run-project"]').length, 0, "no run button in the run panel");
+  const none = loadPage(render(planData(t, "none"), { live: true }), { hash: "project" }).document;
+  assert.equal(projBtn(none).hidden, true);
+  assert.ok(none.querySelector("#pspec").textContent.includes("not approved"));
+});
+
+test("project: a valid approval shows the button in the live page only; it posts run-project with the gear's budget", async (t) => {
+  const data = planData(t);
+  assert.equal(projBtn(loadPage(render(data), { hash: "project" }).document), null, "nothing to press in the snapshot");
+  const p = loadPage(render(data, { live: true }), { hash: "project" });
+  const d = p.document;
+  assert.equal(projBtn(d).hidden, false, "shown: approved, no run, no restart pending");
+  d.querySelector("#runBudget").value = "800000";
+  d.querySelector("#runPush").checked = true;
+  projBtn(d).click();
+  assert.equal(projBtn(d).disabled, true, "disabled while in flight");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(p.fetches.map((f) => [f.url, f.body]), [["api/run-project", { budget: 800000, allowPush: true }]]);
+  assert.equal(projBtn(d).disabled, false);
+
+  // The run panel has its own button; a refusal shows the server's message.
+  p.window.fetch = (url, init) => {
+    p.fetches.push({ url, init, body: JSON.parse(init.body) });
+    return Promise.resolve({ ok: false, status: 409, json: async () => ({ ok: false, message: "the approved spec changed; approve it again" }) });
+  };
+  d.querySelector('#prun [data-act="run-project"]').click();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(p.fetches.at(-1).url, "api/run-project");
+  assert.equal(d.querySelector("#toast").textContent, "the approved spec changed; approve it again");
+  assert.ok(d.querySelector("#toast").classList.contains("bad"));
+
+  // A run going, or a crashed run waiting to restart, hides it again.
+  p.update({ ...data, run: { ...runFixture(), mode: "project" } });
+  assert.equal(projBtn(d).hidden, true, "hidden while a run is active");
+  assert.equal(d.querySelectorAll('#v-project [data-act="run-project"]').length, 0);
+  p.update({ ...data, run: { ...runFixture(), active: false, status: "crashed", restartPending: true } });
+  assert.equal(projBtn(d).hidden, true, "hidden while a restart is pending");
+  p.update({ ...data, run: { ...runFixture(), active: false, status: "done" } });
+  assert.equal(projBtn(d).hidden, false, "an ended run does not hide it");
+});
+
+test("project: title, ring with one node per phase, roadmap, D.R.A.C.O. log, run panel; project text stays text", (t) => {
+  const data = planData(t);
+  data.run = { ...runFixture(), mode: "project", status: "waiting", waitUntil: "2026-12-10T12:00:00.000Z", elapsedMs: 3 * 3600e3 + 12 * 6e4 };
+  const p = loadPage(render(data, { live: true }), { hash: "project" });
+  const d = p.document, V = d.querySelector("#v-project");
+  assert.equal(V.querySelectorAll("img").length, 0, "no element from project text");
+  assert.ok(V.querySelector(".greet").textContent.includes("D.R.A.C.O.") && V.querySelector(".greet").textContent.includes("Delegating Run Authority & Chief Orchestrator"));
+  const svg = V.querySelector("svg.ring");
+  assert.ok(svg, "the ring is drawn in the section");
+  const ringText = svg.textContent;
+  for (const s of ["D.R.A.C.O.", "1/3", "PHASE 1", "PHASE 2", "PHASE 3", "GO phase 2"]) assert.ok(ringText.includes(s), s + " in " + ringText);
+  const strokes = svg.querySelectorAll("rect").map((r) => r.getAttribute("stroke"));
+  assert.equal(strokes.length, 3, "one rim node per roadmap phase");
+  assert.equal(strokes[2], "var(--amb)", "phase 3, blocked by Q-07, is amber");
+  const sub = svg.querySelectorAll("text").map((x) => x.textContent);
+  assert.ok(sub.includes("reviewed") && sub.includes("pending") === false && sub.some((s) => /waiting/.test(s)) && sub.includes("blocked"), sub.join("|"));
+
+  const rm = d.querySelector("#prm").textContent;
+  for (const s of ["Phase 1", "Core", "R1, R2", "Sync</script><img", "depends on 2", "Q-07", "150.0k", "1 / 3 REVIEWED"]) assert.ok(rm.includes(s), s + " in " + rm);
+  const log = d.querySelector("#pcl").textContent;
+  assert.ok(log.includes("PASS phase 1 end") && log.includes("GO phase 2 </script><img"), log);
+  const run = d.querySelector("#prun").textContent;
+  for (const s of ["1 / 3", "3 / 4", "3h 12m", "33%", "WAITING UNTIL"]) assert.ok(run.includes(s), s + " in " + run);
+  assert.ok(d.querySelector("#pwhere"), "where we are · next");
+  assert.ok(d.querySelector("#pspec").textContent.includes("approved · spec matches"));
+
+  // An update repaints the ring in place: phase 2 reviewed, the run gone.
+  data.phases[1] = { ...data.phases[1], status: "done", reviewed: true, review: "done", tasks: [{ id: "003", status: "done" }, { id: "004", status: "done" }] };
+  data.run = null;
+  p.update(data);
+  assert.equal(V.querySelector("svg.ring"), svg, "same ring");
+  assert.ok(svg.textContent.includes("2/3"), svg.textContent);
 });

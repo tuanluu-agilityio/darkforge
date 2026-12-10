@@ -274,6 +274,28 @@ test("runSession replays approved.jsonl", async (t) => {
   assert.ok(!JSON.stringify(log).includes("SECRET-FILE-CONTENT"));
 });
 
+test("the first result is the report; a session that stays alive after it is stopped", async (t) => {
+  const root = project(t);
+  const killed = [];
+  let release;
+  const fakeSpawn = (cmd, args, opts) =>
+    new Promise((resolve) => {
+      release = () => resolve({ code: 0, timedOut: false });
+      opts.onSpawn?.(4242);
+      opts.onLine(JSON.stringify({ type: "system", subtype: "init", session_id: "s1" }));
+      opts.onLine(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "DONE\nGate: ALL CHECKS PASSED", session_id: "s1" }));
+      // A background task of the session ends later and starts one more turn: its text is not the report.
+      setTimeout(() => opts.onLine(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "That notification is about the first attempt.", session_id: "s1" })), 20);
+    });
+  const r = await runSession(
+    root,
+    { runId: "r1", task: "001", step: "fix", phase: "fix", role: "builder", agent: "builder", model: "m", prompt: "p" },
+    { spawnStream: fakeSpawn, userPlugins: {}, killPid: (pid) => (killed.push(pid), release()), afterResultMs: 100 },
+  );
+  assert.match(r.reportText, /^DONE/);
+  assert.deepEqual(killed, [4242]);
+});
+
 test("live D1: every session knows the plugin root the engine runs from, in its environment and in the agent body", async (t) => {
   const root = project(t);
   const pluginRoot = path.resolve(here, "..");

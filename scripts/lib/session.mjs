@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.mjs";
-import { spawnStream as realSpawnStream } from "./exec.mjs";
+import { killPid as realKillPid, spawnStream as realSpawnStream } from "./exec.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const NAME_RE = /^[a-z][a-z0-9-]*$/;
@@ -213,6 +213,12 @@ function agentBody(agent) {
  */
 export async function runSession(root, opts, deps = {}) {
   const spawn = deps.spawnStream ?? realSpawnStream;
+  const killPid = deps.killPid ?? realKillPid;
+  const afterResultMs = deps.afterResultMs ?? 60_000;
+  let gotResult = false;
+  let pid = null;
+  let lingerTimer = null;
+  let lingered = false;
   const now = deps.now ?? (() => new Date());
   const loaded = loadConfig(root);
   if (!loaded.ok) throw new Error(loaded.error);
@@ -270,7 +276,18 @@ export async function runSession(root, opts, deps = {}) {
     // The report text is kept in memory for the engine, never written to the log.
     try {
       const o = JSON.parse(line);
-      if (o?.type === "result" && typeof o.result === "string") out.reportText = o.result;
+      // The first result answers the prompt. A background task of the session that ends later starts one more turn in
+      // the same process; its text is not the report, and the process is stopped once it outlives the report.
+      if (o?.type === "result" && typeof o.result === "string" && !gotResult) {
+        gotResult = true;
+        out.reportText = o.result;
+        if (pid) {
+          lingerTimer = setTimeout(() => {
+            lingered = true;
+            killPid(pid);
+          }, afterResultMs);
+        }
+      }
     } catch {
       // not JSON
     }
@@ -282,15 +299,27 @@ export async function runSession(root, opts, deps = {}) {
   if (commandTooLong(config.run.claudeCommand, args)) throw tooLong();
   let r;
   try {
-    r = await spawn(config.run.claudeCommand, args, { cwd: root, env, onLine, onSpawn: opts.onSpawn, timeoutMs });
+    r = await spawn(config.run.claudeCommand, args, {
+      cwd: root,
+      env,
+      onLine,
+      onSpawn: (p) => {
+        pid = p;
+        opts.onSpawn?.(p);
+      },
+      timeoutMs,
+    });
   } catch (e) {
+    clearTimeout(lingerTimer);
     if (e?.code === "ENAMETOOLONG" || e?.code === "E2BIG") throw tooLong();
     if (e?.code === "ENOENT" || e?.code === "EINVAL") {
       throw new Error(`cannot start ${config.run.claudeCommand}; set run.claudeCommand in .darkforge/config.json to the claude executable (${e.code})`);
     }
     throw e;
   }
-  return { code: r.code, timedOut: r.timedOut, ...out };
+  clearTimeout(lingerTimer);
+  // Stopped by us after its report: the session's answer is whole, so its exit counts as a clean one.
+  return { code: lingered ? 0 : r.code, timedOut: r.timedOut, ...out };
 }
 
 /** Keep the newest `keep` runs (log, summary and session files), by run id order. */

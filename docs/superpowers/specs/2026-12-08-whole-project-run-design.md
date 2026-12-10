@@ -15,7 +15,7 @@ The owner wants to spend that attention once: darkforge clarifies the need in as
 Goals:
 - One interactive planning stage for the whole project, ending in one approval of a detailed spec, a roadmap and a prototype. **[owner]**
 - After approval, one command runs every phase: plan the phase from the real code, run its tasks, review and verify it, go on. **[owner]**
-- A chief agent manages one manager per phase and reads only what it needs (the owner's "nine dragons" picture). **[owner]** The chief: understands the goal and sets done criteria; splits work and manages dependencies; decides and integrates; checks results end to end; watches efficiency, token cost and security at project level. **[owner]**
+- A chief agent manages one manager per phase and reads only what it needs (the owner first pictured this as "nine dragons"; on 2026-12-10 the owner named the chief **D.R.A.C.O.**, Delegating Run Authority & Chief Orchestrator, since there is one chief, not many). **[owner]** The chief: understands the goal and sets done criteria; splits work and manages dependencies; decides and integrates; checks results end to end; watches efficiency, token cost and security at project level. **[owner]**
 - Cost per task and per phase does not grow with the size of the project (§6).
 - The owner can change their mind mid-run through the chief, approving only the change. **[owner]**
 

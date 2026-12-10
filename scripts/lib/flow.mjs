@@ -81,7 +81,10 @@ export function checkPackage(root, id, config) {
     const d = decide({ subagent_type: `darkforge:${who.agent}`, model: who.model }, config);
     if (!d.allow) return { error: `${rel}: ${d.reason}` };
   }
-  return { ...h, slug: pkg.slug };
+  // The header names no effort: it comes from the routing of the package's risk.
+  const routed = config.routing[h.risk] ?? {};
+  const withEffort = (who, role) => (routed[role]?.effort ? { ...who, effort: routed[role].effort } : who);
+  return { ...h, implementer: withEffort(h.implementer, "implementer"), reviewer: withEffort(h.reviewer, "reviewer"), slug: pkg.slug };
 }
 
 /**
@@ -113,11 +116,13 @@ export function blockingQuestions(root, id) {
   return out;
 }
 
+const effortWords = (who) => (who.effort ? ` effort ${who.effort}` : "");
+
 const block = (id, h, base, extra = "") =>
   [
     `task ${id} ${extra || "started"} on ${h.branch} (risk ${h.risk})`,
-    `implementer: darkforge:${h.implementer.agent} model ${h.implementer.model}`,
-    `reviewer: darkforge:${h.reviewer.agent} model ${h.reviewer.model}`,
+    `implementer: darkforge:${h.implementer.agent} model ${h.implementer.model}${effortWords(h.implementer)}`,
+    `reviewer: darkforge:${h.reviewer.agent} model ${h.reviewer.model}${effortWords(h.reviewer)}`,
     `base: ${base}`,
   ].join("\n");
 

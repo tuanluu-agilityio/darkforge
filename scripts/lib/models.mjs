@@ -1,3 +1,5 @@
+import { EFFORTS } from "./config.mjs";
+
 export const TIERS = ["haiku", "sonnet", "opus", "fable"];
 
 export function tierIndex(model, config) {
@@ -29,4 +31,15 @@ export function raiseTier(model, config) {
     if (!config.models.banned.includes(tiers[j])) return tiers[j];
   }
   return model;
+}
+
+/** The next effort level, or null when there is none to raise to (max, unset or unknown). */
+export function raiseEffort(effort) {
+  const i = EFFORTS.indexOf(effort);
+  return i < 0 || i === EFFORTS.length - 1 ? null : EFFORTS[i + 1];
+}
+
+/** How a role is shown to people: model/effort, or the model alone. */
+export function label({ model, effort }) {
+  return effort ? `${model}/${effort}` : String(model);
 }

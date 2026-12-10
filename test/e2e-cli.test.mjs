@@ -85,8 +85,8 @@ test("e2e (local merge): init, brief, begin, guard and dispatch phase, ledger, f
   // task begin: reads the package header, starts the branch, prints who does what
   r = df(root, "task", "begin", "001");
   assert.equal(r.code, 0, r.err + r.out);
-  assert.match(r.out, /^implementer: darkforge:builder model sonnet$/m);
-  assert.match(r.out, /^reviewer: darkforge:reviewer model opus$/m);
+  assert.match(r.out, /^implementer: darkforge:builder model sonnet effort high$/m);
+  assert.match(r.out, /^reviewer: darkforge:reviewer model opus effort high$/m);
   assert.equal(git(root, "branch", "--show-current"), "task/001-demo");
   const phase = () => JSON.parse(fs.readFileSync(path.join(root, ".darkforge", "state.json"), "utf8")).phase;
 

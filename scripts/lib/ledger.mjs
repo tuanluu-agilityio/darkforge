@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { findProjectRoot, loadConfig } from "./config.mjs";
+import { EFFORTS, findProjectRoot, loadConfig } from "./config.mjs";
 import { PHASES, readOffset, readState, writeOffset, writeState } from "./state.mjs";
 
 const USAGE_KEYS = {
@@ -82,9 +82,11 @@ export function sumUsage(jsonlText, fromLine = 0, skipId = null) {
 }
 
 /** Append one record as one JSON line. Never rewrites the file (concurrent subagents append). */
-export function appendRecord(root, { at, task, phase, kind, agent, model, tokens, usage, session, run }) {
+export function appendRecord(root, { at, task, phase, kind, agent, model, effort, tokens, usage, session, run }) {
   fs.mkdirSync(path.join(root, ".darkforge"), { recursive: true });
   const rec = { at, task: task ?? null, phase: phase ?? null, kind, agent: agent ?? null, model: model ?? null, tokens };
+  // The effort a df run session ran at; kept apart from the model so prices still look up by model.
+  if (EFFORTS.includes(effort)) rec.effort = effort;
   if (isObj(usage)) rec.usage = usage;
   // The Claude Code session the tokens came from, so a report can tell tasks run in one session apart.
   if (typeof session === "string" && session !== "") rec.session = session;
@@ -210,7 +212,8 @@ export function recordStop(root, input, now = new Date(), env = process.env) {
   const runAgent = env.DARKFORGE_RUN_AGENT;
   if (PHASES.includes(runPhase) && typeof runAgent === "string" && /^[a-z][a-z0-9-]*$/.test(runAgent)) {
     const run = typeof env.DARKFORGE_RUN_ID === "string" && env.DARKFORGE_RUN_ID !== "" ? env.DARKFORGE_RUN_ID : null;
-    return record(root, now, { task: state.task, phase: runPhase, kind: "run", agent: runAgent, run }, r, input);
+    const effort = EFFORTS.includes(env.DARKFORGE_RUN_EFFORT) ? env.DARKFORGE_RUN_EFFORT : undefined;
+    return record(root, now, { task: state.task, phase: runPhase, kind: "run", agent: runAgent, run, ...(effort ? { effort } : {}) }, r, input);
   }
   const task = state.task ?? state.lastTask ?? null;
   const rec = record(root, now, { task, phase: "orchestrator", kind: "orchestrator", agent: null }, r, input);

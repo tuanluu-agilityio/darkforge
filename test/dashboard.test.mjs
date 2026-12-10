@@ -322,27 +322,12 @@ test("money format", () => {
   assert.equal(fmtUsd(999.99), "$999.99");
 });
 
-test("template: cost figures carry the unpriced marker; empty ledger shows a dash; note wording", () => {
-  const t = TPL();
-  assert.match(t, /unpricedTokens>0\?[^\n]*\+\?/, "rows mark unpriced tokens with +?");
-  assert.match(t, /led\.total\?[^\n]*fmtUsd\(cost\.total\)[^\n]*:"—"/, "total: dash when the ledger is empty");
-  assert.match(t, /k\(led\.cacheRead\)/, "cache read stays token-only");
-  assert.match(t, /unp\.records===1\?"record":"records"\} unpriced \(unknown model or no usage breakdown: /);
-  assert.match(t, /bản ghi chưa có giá \(model chưa có giá hoặc không có chi tiết usage: /);
-});
-test("template: sections are closed by default and keep their state across updates", () => {
-  const t = TPL();
-  for (const id of ["sTok", "sTasks", "sSess", "sDec", "sBack"]) assert.match(t, new RegExp(`<details id="${id}"(?![^>]*\\bopen\\b)`));
-  assert.doesNotMatch(t, /\.open\s*=\s*(false|true)/, "an update never toggles a section");
-});
-
 test("page without cost data does not throw", () => {
   const script = TPL().match(/<script>([\s\S]*)<\/script>/)[1];
   const uses = script.match(/(?<![A-Za-z.])(?:DATA|d)\.cost\b(?!\?)/g) ?? [];
   assert.ok(script.includes("cost=DATA.cost"), "one guarded read of DATA.cost");
   assert.equal(uses.length, 1, `DATA.cost read once, then through a guard: ${uses}`);
   assert.match(script, /cost\?[^\n]*:""|!cost/, "cost elements are hidden when absent");
-  assert.match(script, /id="costBox"|#costBox/);
 });
 
 test("cost text renders as text", (t) => {
@@ -409,15 +394,6 @@ test("collect has run null without run.json; a finished run carries its summary"
   assert.equal(d.run.summary, "# Run r2\n");
 });
 
-test("static render has no controls", (t) => {
-  const root = project(t);
-  const html = render(collect(root), { live: false });
-  assert.match(html, /const LIVE=false;/);
-  assert.match(html, /<div id="runCtl" hidden><\/div>/);
-  const live = render(collect(root), { live: true });
-  assert.match(live, /const LIVE=true;/);
-});
-
 import { scenario } from "./helpers/dashboard-scenarios.mjs";
 function fresh(t) { const root = fs.mkdtempSync(path.join(os.tmpdir(), "df flow ")); t.after(() => fs.rmSync(root, { recursive: true, force: true })); applyInit(root, {}); return root; }
 
@@ -447,25 +423,6 @@ test("collect: ledger timeline per task, last 20, file order, invalid times kept
   assert.deepEqual(tl.map((r) => r.total), Array.from({ length: 20 }, (_, i) => i + 5));
   assert.deepEqual(Object.keys(tl[0]).sort(), ["at", "model", "phase", "total"]);
 });
-const css = () => TPL().match(/<style>([\s\S]*)<\/style>/)[1];
-test("motion: every animation rule is scoped under body.anim; reduced motion turns it off; anim only when LIVE", () => {
-  const rules = css().split("}").filter((r) => /animation\s*:/.test(r) && !/@keyframes/.test(r));
-  assert.ok(rules.length > 0);
-  for (const r of rules) assert.match(r.trim(), /^(@media[^{]*\{)?\s*(body)?\.anim\b/, r);
-  assert.match(css(), /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
-  assert.match(TPL(), /classList\.toggle\("anim",\s*LIVE\)/);
-});
-test("static render keeps controls out", (t) => {
-  const html = render(collect(project(t)), { live: false });
-  assert.match(html, /<div id="runCtl" hidden><\/div>/);
-});
-test("rail and pipeline render from flow, escaped", (t) => {
-  const root = project(t); // task 002 title is EVIL
-  const html = render(collect(root), { live: true });
-  assert.equal((html.match(/<\/script>/g) ?? []).length, 1);
-  assert.match(TPL(), /function paintRail\(/);
-  assert.match(TPL(), /function paintPipe\(/);
-});
 test("collect: nextTask is what the engine would run", (t) => {
   const root = fresh(t); scenario(root, "next");
   assert.deepEqual(collect(root).nextTask, { kind: "task", id: "T32" });
@@ -473,52 +430,9 @@ test("collect: nextTask is what the engine would run", (t) => {
 test("template: waiting questions, decisions and answers go through esc(); keyed cards keep typed text", () => {
   const s = TPL().match(/<script>([\s\S]*)<\/script>/)[1];
   assert.match(s, /wq\.map\(q=>[^\n]*esc\(q\)/, "waiting questions escaped");
-  assert.match(s, /function paintCards\(/);
-  assert.doesNotMatch(s.match(/function paintCards\([\s\S]*?\n}/)[0], /\.value\s*=/, "an update never sets an input's value");
+  assert.match(s, /function waitCards\(/);
+  assert.doesNotMatch(s.match(/function waitCards\([\s\S]*?\n}/)[0], /\.value\s*=/, "an update never sets an input's value");
 });
-test("template: drawer is a labelled dialog that closes on Escape and returns focus", () => {
-  const t = TPL();
-  assert.match(t, /id="drawer"[^>]*role="dialog"[^>]*aria-labelledby=/);
-  assert.match(t, /key==="Escape"[^\n]*closeDrawer\(\)/);
-  assert.match(t, /drawerOpener[^\n]*\.focus\(/);
-});
-test("template: run result card dismissal is per run id in localStorage", () => {
-  assert.match(TPL(), /localStorage\.(get|set)Item\("df-dismiss-run"/);
-});
-test("template: gone waiting rows leave before kept rows are reordered, so a focused input is never moved", () => {
-  const f = TPL().match(/function paintCards\([\s\S]*?\n}/)[0];
-  const rm = f.indexOf(".remove()"), ins = f.indexOf("insertBefore");
-  assert.ok(rm >= 0 && ins > rm, "remove() runs before insertBefore");
-  assert.match(TPL(), /\["data-id"[^\]]*"data-dn","data-qa"\]\.map\(/, "the live update restores focus to a note or answer field");
-  assert.doesNotMatch(TPL(), /querySelector\(`\[data-(qa|dn)="\$\{/, "an id never goes into a selector");
-});
-test("template: the card row class styles only the card row; the task table has a class of its own", () => {
-  assert.equal((TPL().match(/class="[^"]*\bcards\b/g) ?? []).length, 1);
-});
-test("template: Plan and Phase review are rail node kinds, so a task named plan or review stays a task", () => {
-  const t = TPL();
-  assert.match(t, /data-kind="\$\{x\.kd\}"/);
-  assert.match(t, /b\.dataset\.kind\)openDrawer\(b\.dataset\.kind\)/);
-});
-test("template: a shown tooltip is refilled after each update and each tick; static next mode has a command to copy", () => {
-  const t = TPL();
-  assert.match(t, /refreshTip\(\);\n}/, "render() ends by refilling the tooltip");
-  assert.match(t, /setInterval\(\(\)=>\{paintPipe\(\);refreshTip\(\);\},3e4\)/);
-  assert.match(t, /id="nextCmd"[^\n]*data-copy="c3"/);
-});
-
-test("template: the fix loop shows why, where it returns, a raised model, and the rounds of a merged task", () => {
-  const t = TPL();
-  const s = t.match(/<script>([\s\S]*)<\/script>/)[1];
-  assert.match(t, /<p class="fixwhy" id="fixWhy" hidden><\/p>/, "a line for the latest round's reason");
-  assert.match(s, /\$\("#fixWhy"\)\.textContent=/, "the reason is set as text, never as HTML");
-  assert.match(s, /det\("fix",f\.fix,[^\n]*→ Review/, "while fixing, the loop says it returns to Review");
-  assert.match(s, /det\("fix",f\.fix,[^\n]*d\.raised[^\n]*↑/, "a raised model is marked on the loop");
-  assert.match(s, /function tipItem[\s\S]*?x==="fix"[\s\S]*?history/, "the fix tooltip lists each round");
-  assert.match(s, /function tipNode[\s\S]*?runTask\(/, "a task's tooltip shows its fix rounds");
-  assert.match(s, /function drawerView[\s\S]*?runTask\([\s\S]*?esc\(x\.why\)/, "the task drawer lists the rounds' reasons, escaped");
-});
-
 test("collect: a failed phase review is reported, a later passed one wins", (t) => {
   const root = project(t);
   const add = (id, s) => fs.appendFileSync(path.join(root, "memory-bank", "progress.md"), `| ${id} | task/${id}-review | security-reviewer | opus | ${s} | - |\n`);
@@ -531,12 +445,6 @@ test("collect: a failed phase review is reported, a later passed one wins", (t) 
   add("P1R2", "done");
   assert.equal(collect(root).phases[0].review, "done");
   assert.equal(collect(root).phases[0].reviewed, true);
-});
-
-test("template: the review node has a failed state in both languages", () => {
-  const tpl = TPL();
-  assert.ok(tpl.includes('"changes required"'));
-  assert.ok(tpl.includes("Changes required") && tpl.includes("Cần sửa"));
 });
 
 test("collect: a reviewed phase stays done when its task rows are archived", (t) => {

@@ -94,14 +94,14 @@ test("beginTask writes roles and round 0 on a new task, keeps round on resume", 
   const root = gitProject(t);
   assert.equal(beginTask(root, "001").ok, true);
   let s = readState(root);
-  assert.deepEqual(s.implementer, { agent: "builder", model: "sonnet" });
-  assert.deepEqual(s.reviewer, { agent: "reviewer", model: "opus" });
+  assert.deepEqual(s.implementer, { agent: "builder", model: "sonnet", effort: "medium" });
+  assert.deepEqual(s.reviewer, { agent: "reviewer", model: "opus", effort: "high" });
   assert.equal(s.round, 0);
   writeState(root, { round: 2 });
   assert.equal(beginTask(root, "001").ok, true);
   s = readState(root);
   assert.equal(s.round, 2);
-  assert.deepEqual(s.implementer, { agent: "builder", model: "sonnet" });
+  assert.deepEqual(s.implementer, { agent: "builder", model: "sonnet", effort: "medium" });
 });
 
 test("model-guard records an escalated model for the dispatched role", (t) => {

@@ -68,7 +68,10 @@ const OLD_ROUTING = {
   medium: { implementer: ["builder", "sonnet"], reviewer: ["reviewer", "opus"] },
   high: { implementer: ["specialist", "sonnet"], reviewer: ["security-reviewer", "opus"] },
 };
-/** askOwnerAfterFixRounds of 0.11.0: read as the new default, since effort now takes a round before the model raise. */
+/**
+ * askOwnerAfterFixRounds of 0.11.0: read as the new default, since effort now takes a round before the model raise;
+ * only in a config that names no effort (one written by 0.11.0).
+ */
 const OLD_ASK_OWNER = 3;
 const NULLABLE = new Set(["git.remote"]);
 const STRING_ARRAYS = ["models.tiers", "models.banned", "riskAreas", "git.requiredChecks", "run.denyRead", "run.keepPlugins"];
@@ -161,7 +164,9 @@ function migrateLegacy(parsed, config) {
       if (entry.agent !== agent || entry.model !== model) delete entry.effort;
     }
   }
-  if (at(parsed, "escalation.askOwnerAfterFixRounds") === OLD_ASK_OWNER) config.escalation.askOwnerAfterFixRounds = DEFAULT_CONFIG.escalation.askOwnerAfterFixRounds;
+  // A config that names an effort anywhere was written for this version: its 3 is the owner's choice.
+  const namesEffort = RISKS.some((risk) => ROLES.some((role) => Object.hasOwn(at(parsed, `routing.${risk}.${role}`) ?? {}, "effort")));
+  if (!namesEffort && at(parsed, "escalation.askOwnerAfterFixRounds") === OLD_ASK_OWNER) config.escalation.askOwnerAfterFixRounds = DEFAULT_CONFIG.escalation.askOwnerAfterFixRounds;
 }
 
 /** Validate a parsed config object. Returns { ok, config } or { ok: false, error }. */

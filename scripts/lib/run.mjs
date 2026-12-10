@@ -10,7 +10,7 @@ import { carryLocal, mergeMemory, updateResumed } from "./basesync.mjs";
 import { findProjectRoot, loadConfig } from "./config.mjs";
 import { killPid, run as exec } from "./exec.mjs";
 import { beginTask, findPackage, finishTask, taskTokens } from "./flow.mjs";
-import { raiseTier } from "./models.mjs";
+import { label, raiseEffort, raiseTier } from "./models.mjs";
 import { parkTask, startTask } from "./task.mjs";
 import { backToBranch, prLanding } from "./prland.mjs";
 import { oneLine, openLimits, sessionLimits } from "./sessionlimits.mjs";
@@ -772,10 +772,11 @@ export async function runEngine(root, opts = {}, deps = {}) {
     const st = readState(root);
     const rev = st.reviewer;
     let impl = { ...st.implementer };
-    if (from && run.current?.model) impl = { agent: run.current.agent ?? impl.agent, model: run.current.model };
-    const models = new Set([impl.model]);
+    // A resumed task goes on with what it had raised to; a run.json from before effort keeps the routed effort.
+    if (from && run.current?.model) impl = { agent: run.current.agent ?? impl.agent, model: run.current.model, effort: run.current.effort ?? impl.effort };
+    const models = new Set([label(impl)]);
     const cur = (patch) => save({ current: { ...(run.current ?? {}), task: id, ...patch } });
-    cur({ step: from ?? "implement", round: run.current?.round ?? 0, model: impl.model, ...(phase ? { phase } : {}) });
+    cur({ step: from ?? "implement", round: run.current?.round ?? 0, model: impl.model, effort: impl.effort ?? null, ...(phase ? { phase } : {}) });
     const cRound = () => run.current?.round ?? 0;
     const keepSecurity = (patch) => save({ security: { ...run.security, [id]: { ...run.security[id], ...patch } } });
     const was = from ? null : run.security[id];
@@ -803,6 +804,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
     const security = {
       agent: "security-reviewer",
       model: config.routing.high.reviewer.model,
+      effort: config.routing.high.reviewer.effort,
       key: "securitySession",
       limits: { allow: [] },
       prompt: `Security-only review of branch ${branch} against ${pkg.rel}. Base ref: ${base}. The general review is done: apply only your Security additions and run the gate once.`,
@@ -843,6 +845,7 @@ ${NEVER}` : DECIDER,
             role: impl.agent,
             agent: impl.agent,
             model: impl.model,
+            effort: impl.effort,
             resume: run.current?.implementerSession ?? undefined,
             prompt: `Owner policy decision ${dId}: ${dec.choice}. Continue.`,
             fresh: `Owner policy decision ${dId}: ${dec.choice}. Continue ${pkg.rel} on branch ${branch}.`,
@@ -864,7 +867,7 @@ ${NEVER}` : DECIDER,
       checkpoint();
       const cleaned = run.cleaned.length;
       const r = await session({
-        task: id, step: "review", phase: "review", role: by.agent, agent: by.agent, model: by.model, readOnly: true, ...by.limits, resume: resume ?? undefined, prompt, fresh: by.prompt,
+        task: id, step: "review", phase: "review", role: by.agent, agent: by.agent, model: by.model, effort: by.effort, readOnly: true, ...by.limits, resume: resume ?? undefined, prompt, fresh: by.prompt,
       });
       cur({ [by.key]: r.sessionId ?? run.current?.[by.key] });
       return { ...r, failed: r.timedOut || (by === security && (r.code !== 0 || changedCode(run.cleaned.slice(cleaned)))) };
@@ -880,7 +883,7 @@ ${NEVER}` : DECIDER,
     async function review(by = general, resume = null, prompt = by.prompt) {
       // The step first: a stop at this checkpoint (budget, owner, full drive) must continue with the review, not implement again.
       cur({ step: "review" });
-      models.add(by.model);
+      models.add(label(by));
       let r = await reviewSession(by, prompt, resume);
       if (r.failed && (!resume || by === security)) {
         r = await reviewSession(by, by === security ? by.prompt : prompt);
@@ -936,24 +939,38 @@ ${NEVER}` : DECIDER,
       const raise = config.escalation.raiseAfterFixRounds;
       let resume = run.current?.implementerSession ?? null;
       let raisedNow = false;
-      if (round > raise && !run.current?.raised) {
-        impl = { ...impl, model: raiseTier(impl.model, config) };
-        resume = null;
-        raisedNow = true;
+      /** One model tier up, in a fresh session (a running session cannot change model); nothing when no tier is left. */
+      const raiseModel = () => {
         cur({ raised: true });
-      } else if (round > raise + 1 && impl.agent !== "specialist" && !run.current?.specialist) {
-        impl = { agent: "specialist", model: impl.model };
+        const up = raiseTier(impl.model, config);
+        if (up === impl.model) return;
+        impl = { ...impl, model: up };
+        resume = null;
+        raisedNow = "model";
+      };
+      // model-routing § Escalate: the effort first, in the same session, then the model, then the specialist.
+      if (round > raise && !run.current?.raisedEffort && !run.current?.raised) {
+        const up = raiseEffort(impl.effort);
+        if (up) {
+          impl = { ...impl, effort: up };
+          raisedNow = "effort";
+          cur({ raisedEffort: true });
+        } else raiseModel();
+      } else if (round > raise + 1 && !run.current?.raised) {
+        raiseModel();
+      } else if (round > raise + 2 && impl.agent !== "specialist" && !run.current?.specialist) {
+        impl = { ...impl, agent: "specialist" };
         resume = null;
         cur({ specialist: true });
       }
-      models.add(impl.model);
+      models.add(label(impl));
       // Why each round happened and who fixed it, for the dashboard and the merged task's record.
-      const fixes = [...(run.current?.fixes ?? []), { round, why: oneLine(lines[0] ?? ""), model: impl.model, raised: raisedNow }];
-      cur({ model: impl.model, agent: impl.agent, fixes });
+      const fixes = [...(run.current?.fixes ?? []), { round, why: oneLine(lines[0] ?? ""), model: impl.model, effort: impl.effort ?? null, raised: raisedNow }];
+      cur({ model: impl.model, effort: impl.effort ?? null, agent: impl.agent, fixes });
       const order = `Fix these blocking defects:\n${lines.join("\n")}`;
       const fresh = `${order}\nPackage: ${pkg.rel} on branch ${branch}.`;
-      const r = await session({ task: id, step: "fix", phase: "fix", role: impl.agent, agent: impl.agent, model: impl.model, resume: resume ?? undefined, prompt: resume ? order : fresh, fresh });
-      cur({ implementerSession: r.sessionId ?? run.current?.implementerSession, model: impl.model });
+      const r = await session({ task: id, step: "fix", phase: "fix", role: impl.agent, agent: impl.agent, model: impl.model, effort: impl.effort, resume: resume ?? undefined, prompt: resume ? order : fresh, fresh });
+      cur({ implementerSession: r.sessionId ?? run.current?.implementerSession, model: impl.model, effort: impl.effort ?? null });
       if (!(await settle(r))) return null;
       if (notes.length) save({ rejectNotes: { ...run.rejectNotes, [id]: run.rejectNotes[id].filter((n) => !notes.includes(n)) } });
       const last = run.current?.[by.key] ?? null;
@@ -1010,7 +1027,7 @@ ${NEVER}` : DECIDER,
       const prompt = answer
         ? `Owner answer to ${answer}. The branch already has your earlier commits; continue from them. Package: ${pkg.rel} on branch ${branch}.`
         : `Implement ${pkg.rel} on branch ${branch}.`;
-      const r = await session({ task: id, step: "implement", phase: "implement", role: impl.agent, agent: impl.agent, model: impl.model, prompt });
+      const r = await session({ task: id, step: "implement", phase: "implement", role: impl.agent, agent: impl.agent, model: impl.model, effort: impl.effort, prompt });
       cur({ implementerSession: r.sessionId });
       builder = await settle(r);
       if (!builder) return;

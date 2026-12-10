@@ -76,7 +76,7 @@ Before and after on the e2e project (`docs/testing/e2e-checklist.md`): tokens pe
 
 `init` writes the whole config, so existing projects have every routing entry spelled out without `effort` and `askOwnerAfterFixRounds: 3`. When a config is loaded:
 - a routing entry that equals the old default for its risk exactly (same agent and model as 0.11.0's defaults) gets that risk's new default effort;
-- `askOwnerAfterFixRounds: 3` (the old default) is read as 4.
+- `askOwnerAfterFixRounds: 3` (the old default) is read as 4, but only in a config that names no `effort` anywhere, i.e. one written by 0.11.0. Once a config names an effort, 3 is the owner's choice and is kept (ruling made during implementation, so an owner can still choose 3).
 
 Values the owner changed stay as written. An entry that names its own `effort` is never touched. The deep merge must not add `effort` to an entry that differs from the old default. The CHANGELOG states the rule and how to opt out: write your own values. The same rule applies to `~/.darkforge/defaults.json`.
 

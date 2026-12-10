@@ -57,7 +57,7 @@ const APPROVED = "APPROVED\nALL CHECKS PASSED";
 function sessions(script = () => ({})) {
   const calls = [];
   const fn = async (root, opts) => {
-    calls.push({ step: opts.step, task: opts.task, model: opts.model, resume: opts.resume ?? null, readOnly: !!opts.readOnly, allow: opts.allow ?? null, prompt: opts.prompt, agent: opts.agent ?? null, role: opts.role, systemText: opts.systemText });
+    calls.push({ step: opts.step, task: opts.task, model: opts.model, effort: opts.effort ?? null, resume: opts.resume ?? null, readOnly: !!opts.readOnly, allow: opts.allow ?? null, prompt: opts.prompt, agent: opts.agent ?? null, role: opts.role, systemText: opts.systemText });
     const base = { code: 0, timedOut: false, sessionId: `s-${opts.step}-${opts.task}-${calls.length}`, usage: null, limitHit: false, authError: false, quota: null };
     const scripted = script(opts, calls.length, root) ?? {};
     const reportText = scripted.reportText ?? (opts.step === "review" ? APPROVED : DONE);
@@ -251,13 +251,79 @@ test("one fix round then approved", async (t) => {
   assert.equal(readRun(root).tasks[0].rounds, 1);
 });
 
-test("escalates model after raiseAfterFixRounds", async (t) => {
+test("escalates effort, then model", async (t) => {
   const root = project(t);
   const s = sessions((o) => (o.step === "review" ? { reportText: CHANGES } : {}));
   const r = await runEngine(root, {}, deps(s));
   const fixes = s.calls.filter((c) => c.step === "fix");
-  assert.deepEqual(fixes.map((c) => [c.model, c.resume !== null]), [["sonnet", true], ["sonnet", true], ["opus", false]]);
+  assert.deepEqual(fixes.map((c) => [c.model, c.effort, c.resume !== null]), [
+    ["sonnet", "medium", true], ["sonnet", "medium", true], ["sonnet", "high", true], ["opus", "high", false],
+  ]);
   assert.equal(r.reason, "nothing runnable");
+});
+
+/** The project of project(), with config changes written over .darkforge/config.json and committed. */
+function withConfig(root, change) {
+  const file = path.join(root, ".darkforge", "config.json");
+  const c = JSON.parse(fs.readFileSync(file, "utf8"));
+  change(c);
+  fs.writeFileSync(file, JSON.stringify(c, null, 2) + "\n");
+  git(root, "commit", "-qam", "config");
+  return root;
+}
+
+test("effort at max raises the model at round 3", async (t) => {
+  const root = withConfig(project(t), (c) => (c.routing.low.implementer.effort = "max"));
+  const s = sessions((o) => (o.step === "review" ? { reportText: CHANGES } : {}));
+  await runEngine(root, {}, deps(s));
+  const fixes = s.calls.filter((c) => c.step === "fix").map((c) => [c.model, c.effort, c.resume !== null]);
+  assert.deepEqual(fixes.slice(2), [["opus", "max", false], ["opus", "max", true]]);
+});
+
+test("nothing left to raise: the rounds run as plain fix rounds, then the owner is asked", async (t) => {
+  const root = withConfig(project(t), (c) => {
+    c.routing.low.implementer.effort = "max";
+    c.models.tiers = ["haiku", "sonnet"];
+  });
+  const s = sessions((o) => (o.step === "review" ? { reportText: CHANGES } : {}));
+  await runEngine(root, {}, deps(s));
+  const fixes = s.calls.filter((c) => c.step === "fix" && c.task === "001");
+  assert.deepEqual(fixes.map((c) => [c.model, c.effort, c.resume !== null]), Array(4).fill(["sonnet", "max", true]));
+  assert.equal(readRun(root).skipped[0].q, "Q-01");
+});
+
+test("a resumed run keeps the raised effort", async (t) => {
+  const root = project(t);
+  let fixes = 0;
+  const s = sessions((o) => {
+    if (o.step === "fix" && ++fixes === 3) {
+      fs.mkdirSync(path.join(root, ".darkforge", "run-requests"), { recursive: true });
+      fs.writeFileSync(path.join(root, ".darkforge", "run-requests", `${Date.now()}-aa-stop.json`), JSON.stringify({ action: "stop" }));
+    }
+    return o.step === "review" ? { reportText: CHANGES } : {};
+  });
+  const first = await runEngine(root, {}, deps(s));
+  assert.equal(first.reason, "stopped by owner");
+  assert.equal(readRun(root).current.effort, "high");
+  const s2 = sessions((o) => (o.step === "review" ? { reportText: CHANGES } : {}));
+  await runEngine(root, {}, deps(s2));
+  const next = s2.calls.find((c) => c.step === "fix");
+  assert.deepEqual([next.model, next.effort], ["opus", "high"]);
+});
+
+test("reviewers get their effort; the security review gets routing.high.reviewer.effort", async (t) => {
+  const root = withConfig(project(t), (c) => (c.routing.high.reviewer.effort = "xhigh"));
+  const s = sessions((o) => (o.step === "review" && o.agent === "reviewer" ? { reportText: "APPROVED\nESCALATE: security - paths\nALL CHECKS PASSED" } : {}));
+  await runEngine(root, { once: true }, deps(s, { warn: () => {} }));
+  const reviews = s.calls.filter((c) => c.step === "review");
+  assert.deepEqual(reviews.map((c) => [c.agent, c.effort]), [["reviewer", "medium"], ["security-reviewer", "xhigh"]]);
+  assert.equal(s.calls[0].effort, "medium");
+});
+
+test("the summary names models as model/effort", async (t) => {
+  const root = project(t);
+  await runEngine(root, { once: true }, deps(sessions()));
+  assert.ok(readRun(root).tasks[0].models.includes("sonnet/medium"), readRun(root).tasks[0].models.join(", "));
 });
 
 test("fix rounds exhausted skips the task", async (t) => {
@@ -766,7 +832,7 @@ test("each fix round is recorded with its reason and model, and kept with the me
   await runEngine(root, { once: true }, deps(s));
   assert.equal(seen.length, 1);
   assert.equal(seen[0].length, 1);
-  assert.deepEqual({ ...seen[0][0], why: undefined }, { round: 1, why: undefined, model: "sonnet", raised: false });
+  assert.deepEqual({ ...seen[0][0], why: undefined }, { round: 1, why: undefined, model: "sonnet", effort: "medium", raised: false });
   assert.match(seen[0][0].why, /src\/one\.js:3/);
   assert.deepEqual(readRun(root).tasks[0].fixes, seen[0]);
 });
@@ -779,7 +845,9 @@ test("a raised model is marked on its fix round", async (t) => {
     return o.step === "review" ? { reportText: CHANGES } : {};
   });
   await runEngine(root, {}, deps(s));
-  assert.deepEqual(last.map((f) => [f.round, f.model, f.raised]), [[1, "sonnet", false], [2, "sonnet", false], [3, "opus", true]]);
+  assert.deepEqual(last.map((f) => [f.round, f.model, f.effort, f.raised]), [
+    [1, "sonnet", "medium", false], [2, "sonnet", "medium", false], [3, "sonnet", "high", "effort"], [4, "opus", "high", "model"],
+  ]);
 });
 
 test("no ESCALATE line, no security entry in the backlog", async (t) => {
@@ -953,7 +1021,7 @@ test("security: APPROVED with something under a Blocking heading is asked about"
 
 test("security: defects left after the fix rounds set the task aside; after the answer both reviews are still due", async (t) => {
   const root = project(t);
-  const s = reviewers([ESCALATED], [UNSAFE, UNSAFE, UNSAFE, UNSAFE]);
+  const s = reviewers([ESCALATED], [UNSAFE, UNSAFE, UNSAFE, UNSAFE, UNSAFE]);
   assert.equal((await once(root, s)).reason, "nothing runnable");
   assert.match(readRun(root).skipped[0].reason, /fix rounds exhausted: - src\/one\.js:9/);
   request(root, { action: "answer", q: "Q-01", text: "use basename" });
@@ -1026,9 +1094,9 @@ test("security: a decision rejected during the pass is fixed, re-checked by the 
 
 test("security: the re-check of a rejected decision's fix shares the limit of fix rounds", async (t) => {
   const root = project(t);
-  const s = rejecting(root, [APPROVED, UNSAFE, UNSAFE]);
+  const s = rejecting(root, [APPROVED, UNSAFE, UNSAFE, UNSAFE]);
   assert.equal((await once(root, s)).reason, "nothing runnable");
-  assert.deepEqual(who(s), [...UNTIL_REJECTED, "review", "security", "fix", "security"]);
+  assert.deepEqual(who(s), [...UNTIL_REJECTED, "review", "security", "fix", "security", "fix", "security"]);
   assert.match(readRun(root).skipped[0].reason, /fix rounds exhausted/);
 });
 

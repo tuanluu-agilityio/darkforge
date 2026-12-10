@@ -523,7 +523,7 @@ function paintPipe(){
       const b=box.querySelector(`[data-item="${it.key}"]`),foc=f.focus===it.key,m=mins(it.at);
       b.className="step "+(it.state==="current"?(foc?"current"+gl:"open"):it.state);
       b.children[0].textContent=STEP_NAME[it.key]+(it.key==="review"&&f.round>0?V(` · round ${f.round}`,` · vòng ${f.round}`):"");
-      b.children[1].textContent=it.who?[it.who.agent,it.who.model].filter(Boolean).join(" "):it.key==="finish"?L("mainSession"):"";
+      b.children[1].textContent=it.who?[it.who.agent,it.who.model&&it.who.effort?`${it.who.model}/${it.who.effort}`:it.who.model].filter(Boolean).join(" "):it.key==="finish"?L("mainSession"):"";
       b.children[2].textContent=it.state==="done"?(it.at?fmtTime(it.at):""):foc?(f.stalled?stallTxt():minTxt(m)):"";
       if(foc)b.setAttribute("aria-current","step");else b.removeAttribute("aria-current");
       b.setAttribute("aria-label",[STEP_NAME[it.key],it.state==="done"?L("done"):it.state==="current"?L("run"):L("todo"),b.children[1].textContent,b.children[2].textContent].filter(Boolean).join(", "));
@@ -577,7 +577,7 @@ function tipItem(x){
   const b=f.task?tok(f.task):null;
   const tk=x==="decide"||x==="finish"?V("counted as main session","tính vào phiên chính")+(b?` (${k(b.orchestrator)})`:""):b?`${k(b[x])} ${V("tokens","token")}`:"—";
   const rounds=x==="fix"?(it?.history||[]).map(h=>`${V("round","vòng")} ${h.round} · ${h.model||"—"}${h.raised?" ↑":""}: ${h.why}`):[];
-  return [STEP_NAME[x]+(x==="fix"&&it?` ×${it.count}`:""),...rounds,`agent: ${w?.agent||"—"}`,`model: ${w?.model||"—"}`,`${V("start","bắt đầu")}: ${fmtTime(it?.at)}`,`${V("duration","thời lượng")}: ${dur}`,`${V("tokens","token")}: ${tk}`];
+  return [STEP_NAME[x]+(x==="fix"&&it?` ×${it.count}`:""),...rounds,`agent: ${w?.agent||"—"}`,`model: ${w?.model?(w.effort?`${w.model}/${w.effort}`:w.model):"—"}`,`${V("start","bắt đầu")}: ${fmtTime(it?.at)}`,`${V("duration","thời lượng")}: ${dur}`,`${V("tokens","token")}: ${tk}`];
 }
 const tip=$("#tip");
 let tipEl=null;

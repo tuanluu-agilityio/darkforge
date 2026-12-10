@@ -211,3 +211,8 @@ test("ask after 5 stays 5", () => {
   const r = validateConfig({ schemaVersion: 1, escalation: { askOwnerAfterFixRounds: 5 } });
   assert.equal(r.config.escalation.askOwnerAfterFixRounds, 5);
 });
+
+test("ask after 3 is the owner's choice once the config names an effort", () => {
+  const r = validateConfig({ schemaVersion: 1, routing: { low: { implementer: { agent: "builder", model: "sonnet", effort: "medium" } } }, escalation: { askOwnerAfterFixRounds: 3 } });
+  assert.equal(r.config.escalation.askOwnerAfterFixRounds, 3);
+});

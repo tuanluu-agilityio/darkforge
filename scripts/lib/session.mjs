@@ -260,7 +260,7 @@ export async function runSession(root, opts, deps = {}) {
 
   const onLine = (line) => {
     for (const e of toEvents(line, ctx, now())) {
-      fs.appendFileSync(log, JSON.stringify(e) + "\n");
+      note(e);
       if (e.kind === "init" && e.sessionId) out.sessionId = e.sessionId;
       if (e.kind === "quota") {
         out.quota = { status: e.status, fiveHour: e.fiveHour, sevenDay: e.sevenDay, resetsAt: e.resetsAt, windows: e.windows };

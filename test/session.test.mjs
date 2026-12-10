@@ -483,3 +483,15 @@ test("a log that cannot be written never breaks the session", async (t) => {
   const r = await runSession(root, SOPTS, { spawnStream: async () => ({ code: 0, timedOut: false }), userPlugins: {} });
   assert.equal(r.code, 0);
 });
+
+test("stream lines that cannot be logged never break the session", async (t) => {
+  const root = project(t);
+  fs.mkdirSync(path.join(root, ".darkforge", "runs", "r1.jsonl"), { recursive: true });
+  const spawnStream = async (_c, _a, { onLine }) => {
+    for (const l of FIXTURE.split("\n").filter(Boolean)) onLine(l);
+    return { code: 0, timedOut: false };
+  };
+  const r = await runSession(root, SOPTS, { spawnStream, userPlugins: {} });
+  assert.equal(r.code, 0);
+  assert.match(r.reportText, /^DONE/);
+});

@@ -1,6 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 
+/** Effort levels for claude --effort and the Agent tool, lowest first. */
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+
 export const DEFAULT_CONFIG = {
   schemaVersion: 1,
   project: { name: "", ownerLanguage: "en" },
@@ -8,9 +11,9 @@ export const DEFAULT_CONFIG = {
   constraintsPath: "docs/plans/constraints.md",
   riskAreas: [],
   routing: {
-    low: { implementer: { agent: "builder", model: "sonnet" }, reviewer: { agent: "reviewer", model: "sonnet" } },
-    medium: { implementer: { agent: "builder", model: "sonnet" }, reviewer: { agent: "reviewer", model: "opus" } },
-    high: { implementer: { agent: "specialist", model: "sonnet" }, reviewer: { agent: "security-reviewer", model: "opus" } },
+    low: { implementer: { agent: "builder", model: "sonnet", effort: "medium" }, reviewer: { agent: "reviewer", model: "sonnet", effort: "medium" } },
+    medium: { implementer: { agent: "builder", model: "sonnet", effort: "high" }, reviewer: { agent: "reviewer", model: "opus", effort: "high" } },
+    high: { implementer: { agent: "specialist", model: "sonnet", effort: "high" }, reviewer: { agent: "security-reviewer", model: "opus", effort: "high" } },
   },
   models: {
     tiers: ["haiku", "sonnet", "opus", "fable"],
@@ -18,7 +21,7 @@ export const DEFAULT_CONFIG = {
     requireExplicit: "darkforge",
     floors: { specialist: "sonnet", "security-reviewer": "sonnet" },
   },
-  escalation: { raiseAfterFixRounds: 2, askOwnerAfterFixRounds: 3 },
+  escalation: { raiseAfterFixRounds: 2, askOwnerAfterFixRounds: 4 },
   git: { baseBranch: "main", remote: "origin", prFlow: true, requiredChecks: [], mergeMethod: "merge", autoMerge: false },
   superpowers: "auto",
   run: {
@@ -52,6 +55,21 @@ const ENUMS = {
   "run.autonomy": ["decide-safe", "ask"],
   "run.spikes": ["ask", "auto"],
 };
+const RISKS = ["low", "medium", "high"];
+const ROLES = ["implementer", "reviewer"];
+for (const risk of RISKS) for (const role of ROLES) ENUMS[`routing.${risk}.${role}.effort`] = EFFORTS;
+
+/**
+ * The routing defaults of 0.11.0, which had no effort. init writes the whole config, so a project made then has these
+ * entries spelled out; an entry still equal to one of them gains the new default effort, any other gets none.
+ */
+const OLD_ROUTING = {
+  low: { implementer: ["builder", "sonnet"], reviewer: ["reviewer", "sonnet"] },
+  medium: { implementer: ["builder", "sonnet"], reviewer: ["reviewer", "opus"] },
+  high: { implementer: ["specialist", "sonnet"], reviewer: ["security-reviewer", "opus"] },
+};
+/** askOwnerAfterFixRounds of 0.11.0: read as the new default, since effort now takes a round before the model raise. */
+const OLD_ASK_OWNER = 3;
 const NULLABLE = new Set(["git.remote"]);
 const STRING_ARRAYS = ["models.tiers", "models.banned", "riskAreas", "git.requiredChecks", "run.denyRead", "run.keepPlugins"];
 const STRING_MAPS = ["models.floors"];
@@ -132,6 +150,20 @@ function checkElements(config, errors) {
   }
 }
 
+/** Bring a config written by 0.11.0 to the new defaults; leave what its owner chose alone. */
+function migrateLegacy(parsed, config) {
+  for (const risk of RISKS) {
+    for (const role of ROLES) {
+      const own = at(parsed, `routing.${risk}.${role}`);
+      const entry = config.routing?.[risk]?.[role];
+      if (!isObj(own) || !isObj(entry) || Object.hasOwn(own, "effort")) continue;
+      const [agent, model] = OLD_ROUTING[risk][role];
+      if (entry.agent !== agent || entry.model !== model) delete entry.effort;
+    }
+  }
+  if (at(parsed, "escalation.askOwnerAfterFixRounds") === OLD_ASK_OWNER) config.escalation.askOwnerAfterFixRounds = DEFAULT_CONFIG.escalation.askOwnerAfterFixRounds;
+}
+
 /** Validate a parsed config object. Returns { ok, config } or { ok: false, error }. */
 export function validateConfig(parsed) {
   if (!isObj(parsed)) return { ok: false, error: "config must be a JSON object" };
@@ -142,6 +174,7 @@ export function validateConfig(parsed) {
   const config = merge(DEFAULT_CONFIG, parsed, "", errors);
   for (const extra of Object.keys(parsed)) if (!Object.hasOwn(DEFAULT_CONFIG, extra) && !SKIP_KEYS.has(extra)) config[extra] = clone(parsed[extra]);
   checkElements(config, errors);
+  migrateLegacy(parsed, config);
   if (errors.length) return { ok: false, error: `invalid config: ${errors.join("; ")}` };
   return { ok: true, config };
 }

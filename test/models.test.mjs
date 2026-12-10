@@ -28,9 +28,9 @@ test("isBelowFloor ignores unknown models and floors", () => {
 
 test("route", () => {
   const r = route("high", cfg());
-  assert.deepEqual(r.implementer, { agent: "specialist", model: "sonnet" });
-  assert.deepEqual(r.reviewer, { agent: "security-reviewer", model: "opus" });
-  assert.deepEqual(route("low", cfg()).reviewer, { agent: "reviewer", model: "sonnet" });
+  assert.deepEqual(r.implementer, { agent: "specialist", model: "sonnet", effort: "high" });
+  assert.deepEqual(r.reviewer, { agent: "security-reviewer", model: "opus", effort: "high" });
+  assert.deepEqual(route("low", cfg()).reviewer, { agent: "reviewer", model: "sonnet", effort: "medium" });
 });
 
 test("raiseTier", () => {

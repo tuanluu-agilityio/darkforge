@@ -227,6 +227,14 @@ const TT={
  agents:["Agents","Tác tử"],working:["WORKING","ĐANG LÀM"],idleT:["IDLE","NGHỈ"],noSessions:["No sessions yet.","Chưa có phiên nào."],lastW:["last","cuối"],
  activity:["Activity","Hoạt động"],noActivity:["Nothing has happened yet.","Chưa có hoạt động nào."],
  nextStep:["Next step","Bước tiếp"],where:["Where we are","Đang ở đâu"],nextH:["Next","Tiếp theo"],runEnded:["The run ended","Run đã dừng"],
+ tasksP:["Tasks","Task"],taskDetail:["Task detail","Chi tiết task"],fAll:["ALL","TẤT CẢ"],stRun:["RUNNING","ĐANG CHẠY"],depMap:["DEPENDENCY MAP","BẢN ĐỒ PHỤ THUỘC"],
+ thTask:["TASK","TASK"],thTitle:["TITLE","TIÊU ĐỀ"],thState:["STATE","TRẠNG THÁI"],thRisk:["RISK","RỦI RO"],thImpl:["IMPLEMENTER","NGƯỜI LÀM"],thRev:["REVIEWER","NGƯỜI REVIEW"],thDeps:["DEPS","PHỤ THUỘC"],thRounds:["ROUNDS","VÒNG"],thTokens:["TOKENS","TOKEN"],
+ noTasksYet:["No tasks yet: phase {n}'s plan is written when the phase is reached.","Chưa có task: kế hoạch của phase {n} được viết khi tới phase này."],noMatch:["No tasks match this filter.","Không có task nào khớp bộ lọc."],
+ riskW:["risk","rủi ro"],dependsOn:["depends on","phụ thuộc"],blockedBy:["Blocked by","Bị chặn bởi"],skippedW:["Skipped","Bỏ qua"],acceptance:["Acceptance","Tiêu chí"],testsH:["Tests","Test"],
+ fixHistory:["Fix history","Lịch sử sửa"],roundsW:["rounds","vòng"],noFix:["No fix rounds.","Chưa có vòng sửa."],escalation:["Escalation","Nâng cấp"],effortUp:["effort ↑","effort ↑"],
+ events:["Recent events","Sự kiện gần đây"],failed:["failed","lỗi"],tokSteps:["Tokens by step","Token theo bước"],noTokT:["No tokens yet.","Chưa có token."],ledgerRec:["Ledger records","Bản ghi ledger"],runIt:["Run it yourself","Tự chạy"],
+ answeredToday:["Answered today","Đã trả lời hôm nay"],runDecs:["Run decisions to check","Quyết định của run để xem lại"],noRunDecs:["No run decisions to check.","Không có quyết định nào để xem lại."],kept:["KEPT","ĐÃ GIỮ"],rejectedT:["REJECTED","ĐÃ BÁC"],
+ decLog:["Decision log","Nhật ký quyết định"],noDecs:["No decisions recorded.","Chưa có quyết định nào."],backlog:["Backlog","Backlog"],noBacklog:["Backlog is empty.","Backlog trống."],
  plugin:["PLUGIN","PLUGIN"],generated:["GENERATED","TẠO LÚC"],updated:["UPDATED","CẬP NHẬT"],snapshotFoot:["READ-ONLY SNAPSHOT · RUN darkforge dashboard AGAIN TO REFRESH","ẢNH CHỤP CHỈ ĐỌC · CHẠY LẠI darkforge dashboard ĐỂ CẬP NHẬT"],
 };
 let lang=DATA.ownerLanguage==="vi"?"vi":"en";
@@ -387,15 +395,17 @@ function ring(svg,o){
 }
 
 /* ---------- waiting on the owner: keyed cards (asked now, D-NN run decisions, Q-NN questions) ----------
-   Keys are "w", "d:<id>", "q:<id>"; a repeated key gets a suffix. On the live page D-NN has a note and
+   Keys are "<view>:w", "<view>:d:<id>", "<view>:q:<id>" (the Overview and Approvals show the same boxes, each its own
+   typed text and focus); a repeated key gets a suffix. On the live page D-NN has a note and
    approve/reject, Q-NN an answer box; an update never touches what the owner types. */
-function waitCards(){
+function waitCards(view){
+  const v=String(view||"x")+":";
   const wq=DATA.state&&DATA.state.waiting?DATA.state.waiting.questions||[]:[];
   const pend=((DATA.run&&DATA.run.autoDecisions)||[]).filter(d=>d&&d.state==="pending");
   const rows=[
-    ...wq.map(q=>({key:"w",h:`<div class="amb">${esc(T("askedNow"))}</div><div class="q">${esc(q)}</div>`})),
-    ...pend.map(d=>({key:"d:"+d.id,h:`<div><span class="amb">${esc(d.id)}</span> <span class="sec">· ${esc(d.task)} · ${esc(T("decision"))}</span></div><div class="q">${esc(d.choice)}</div>${when(LIVE,`<textarea rows="2" maxlength="2000" data-dn="${esc(d.id)}" placeholder="${esc(T("note"))}" aria-label="${esc(T("note"))}"></textarea><div class="acts"><button class="btn" data-dv="reject" data-d="${esc(d.id)}">${esc(T("reject"))}</button><button class="btn go" data-dv="approve" data-d="${esc(d.id)}">${esc(T("approve"))}</button></div>`)}`})),
-    ...(DATA.questions||[]).map(q=>({key:"q:"+q.id,h:`<div><span class="amb">${esc(q.id)}</span>${when(q.blocks,` <span class="sec">· ${esc(T("blocks"))} ${esc(q.blocks)}</span>`)}</div><div class="q">${esc(q.question)}</div>${when(LIVE,`<textarea rows="2" maxlength="2000" data-qa="${esc(q.id)}" placeholder="${esc(T("yourAnswer"))}" aria-label="${esc(T("yourAnswer"))}"></textarea><div class="acts"><button class="btn go" data-qsend="${esc(q.id)}">${esc(T("send"))}</button></div>`)}`})),
+    ...wq.map(q=>({key:v+"w",h:`<div class="amb">${esc(T("askedNow"))}</div><div class="q">${esc(q)}</div>`})),
+    ...pend.map(d=>({key:v+"d:"+d.id,h:`<div><span class="amb">${esc(d.id)}</span> <span class="sec">· ${esc(d.task)} · ${esc(T("decision"))}</span></div><div class="q">${esc(d.choice)}</div>${when(LIVE,`<textarea rows="2" maxlength="2000" data-dn="${esc(d.id)}" placeholder="${esc(T("note"))}" aria-label="${esc(T("note"))}"></textarea><div class="acts"><button class="btn" data-dv="reject" data-d="${esc(d.id)}">${esc(T("reject"))}</button><button class="btn go" data-dv="approve" data-d="${esc(d.id)}">${esc(T("approve"))}</button></div>`)}`})),
+    ...(DATA.questions||[]).map(q=>({key:v+"q:"+q.id,h:`<div><span class="amb">${esc(q.id)}</span>${when(q.blocks,` <span class="sec">· ${esc(T("blocks"))} ${esc(q.blocks)}</span>`)}</div><div class="q">${esc(q.question)}</div>${when(LIVE,`<textarea rows="2" maxlength="2000" data-qa="${esc(q.id)}" placeholder="${esc(T("yourAnswer"))}" aria-label="${esc(T("yourAnswer"))}"></textarea><div class="acts"><button class="btn go" data-qsend="${esc(q.id)}">${esc(T("send"))}</button></div>`)}`})),
   ];
   const seen={};rows.forEach(r=>{const n=seen[r.key]=(seen[r.key]||0)+1;if(n>1)r.key+="#"+n;});
   return {n:rows.length,h:each(rows,r=>`<div class="card need" data-key="${esc(r.key)}">${raw(r.h)}</div>`)};
@@ -503,14 +513,11 @@ function spark(vals,w,h,area){
   const d="M"+pts.map(p=>p.join(" ")).join(" L");
   return `<svg viewBox="0 0 ${+w} ${+h}" style="width:100%;height:${+h}px;margin:4px 0">${when(area,`<path d="${esc(d+" L"+w+" "+h+" L0 "+h+" Z")}" fill="color-mix(in srgb,var(--ac) 14%,transparent)"/>`)}<path d="${esc(d)}" fill="none" stroke="var(--ac)" stroke-width="1.2"/></svg>`;
 }
-function pulsePanel(ph,w){
-  if(!w)return null;
-  const f=DATA.flow||{},tl=((DATA.ledger&&DATA.ledger.timeline)||{})[w.task]||[],hs=(DATA.handoffs||[]).filter(h=>h&&h.task===w.task);
-  const recent=tl.filter(x=>{const t=atMs(x.at);return t&&nowMs()-t<=6e5;});
-  const tpm=recent.reduce((n,x)=>n+(Number(x.total)||0),0)/10;
-  const items=f.items||[],st=x=>x==="done"?"":x==="current"?"n":"q",mark=x=>x==="done"?"✓ ":x==="current"?"▸ ":"";
-  const steps=[],at=a=>{const t=atMs(a);return t?clock(t):"";};
-  const add=(name,cls,sub)=>steps.push(`<div class="st ${esc(cls)}"><b>${esc(name)}</b><span>${esc(sub)}</span></div>`);
+/* .st boxes for the worked task's steps from flow: IMPLEMENT, GATE, DECIDE, REVIEW rN, FIX ×n, FINISH, with model/effort and times */
+const stBox=(name,cls,sub)=>`<div class="st ${esc(cls)}"><b>${esc(name)}</b><span>${esc(sub)}</span></div>`;
+function flowSteps(w){
+  const f=DATA.flow||{},items=f.items||[],st=x=>x==="done"?"":x==="current"?"n":"q",mark=x=>x==="done"?"✓ ":x==="current"?"▸ ":"";
+  const steps=[],at=a=>{const t=atMs(a);return t?clock(t):"";},add=(n,c,s)=>steps.push(stBox(n,c,s));
   const imp=items[0],rev=items[1],fin=items[2];
   if(imp)add(mark(imp.state)+"IMPLEMENT",st(imp.state),[imp.who&&imp.who.model?imp.who.model+(imp.who.effort?"/"+imp.who.effort:""):"",at(imp.at)].filter(Boolean).join(" · "));
   if(rev)add((rev.state==="upcoming"?"":"✓ ")+"GATE",rev.state==="upcoming"?"q":"","node");
@@ -518,10 +525,18 @@ function pulsePanel(ph,w){
   if(rev)add(mark(rev.state)+stepLabel("review",w.round),st(rev.state),[rev.who&&rev.who.model?rev.who.model+(rev.who.effort?"/"+rev.who.effort:""):"",at(rev.at)].filter(Boolean).join(" · "));
   if(f.fix)add(mark(f.fix.state)+T("fix")+" ×"+f.fix.count,f.fix.state==="current"?"f":"",at(f.fix.at));
   if(fin)add(mark(fin.state)+"FINISH",st(fin.state),at(fin.at));
+  return steps.join("");
+}
+function pulsePanel(ph,w){
+  if(!w)return null;
+  const f=DATA.flow||{},tl=((DATA.ledger&&DATA.ledger.timeline)||{})[w.task]||[],hs=(DATA.handoffs||[]).filter(h=>h&&h.task===w.task);
+  const recent=tl.filter(x=>{const t=atMs(x.at);return t&&nowMs()-t<=6e5;});
+  const tpm=recent.reduce((n,x)=>n+(Number(x.total)||0),0)/10;
+  const items=f.items||[],imp=items[0],steps=flowSteps(w);
   const ids=ph?(ph.tasks||[]).map(t=>t.id):[],raises=(DATA.effortRaises||[]).filter(x=>x&&ids.includes(x.task));
   const fixN=f.fix?f.fix.count:0;
   const b=`<div class="kv"><span class="body">${esc(T("tpm"))}</span><span class="hi">${esc(k(tpm))}</span></div>`+spark(tl.map(x=>x.total),300,36)+
-    `<div class="steps" style="margin:6px 0 8px">${raw(steps.join(""))}</div>`+
+    `<div class="steps" style="margin:6px 0 8px">${raw(steps)}</div>`+
     row(`<span class="sec">${esc(T("implementer"))}</span>`,imp&&imp.who?me(imp.who.model,imp.who.effort):"—")+
     row(`<span class="sec">${esc(T("fixRounds"))}</span>`,esc(fixN))+
     row(`<span class="sec">${esc(T("raises"))}</span>`,raises.length?`<span class="amb">${esc(raises.map(x=>x.task+(x.to?" → "+x.to:"")).join(", "))}</span>`:esc(T("none")))+
@@ -591,7 +606,7 @@ function ovConnectors(sect,panels){
   });
 }
 function renderOverview(){
-  const sect=$("v-overview"),ph=curPhase(),w=working(),wc=waitCards();
+  const sect=$("v-overview"),ph=curPhase(),w=working(),wc=waitCards("ov");
   const rg=ovRing(sect,ph,w,wc.n);
   const sum=ph?[T("phase")+" "+ph.n,rg.merged+" "+T("of")+" "+rg.total+" "+T("tasksMerged"),w?w.task+" · "+w.label:"",wc.n?wc.n+" "+T("needYou"):""].filter(Boolean).join(" · "):T("noPhase");
   const conn=p=>Object.assign(p,{c:p.c||p.t.split(" · ")[0].toUpperCase()});
@@ -605,10 +620,131 @@ function renderOverview(){
   ovConnectors(sect,[...L,...R]);
   ovBeams();
 }
-function renderTasks(){patch(vb("tasks"),TODO);}
+/* ---------- Tasks: phase chips, state filters, dependency map, the table, the detail of the selected task ---------- */
+/* what the owner picked, kept across updates by phase number, filter name and task id; null is the default */
+let selPh=null,selF="all",selT=null;
+const FILTERS=["all","run","done","pending","todo","blocked","skipped"];
+const ST_T={run:"stRun",done:"stMerged",pending:"stPending",todo:"stQueued",blocked:"stBlocked",skipped:"stSkipped"};
+const ST_C={run:"ac",done:"mid",pending:"mid",todo:"sec",blocked:"amb",skipped:"amb"};
+const riskC=r=>r==="high"?"red":r==="medium"?"amb":"sec";
+/* run.skipped holds {task, reason, q} */
+const skippedOf=id=>((DATA.run&&DATA.run.skipped)||[]).find(x=>x&&(x.task??x)===id)||null;
+const runTask=id=>((DATA.run&&DATA.run.tasks)||[]).find(x=>x&&x.id===id)||null;
+const curRun=id=>{const c=DATA.run&&DATA.run.current;return c&&c.task===id?c:null;};
+const fixesOf=id=>{const c=curRun(id),r=runTask(id);return (c&&c.fixes&&c.fixes.length?c.fixes:r&&r.fixes)||[];};
+const roundsOf=id=>{const r=runTask(id);return r&&r.rounds>0?r.rounds:fixesOf(id).length;};
+const raiseOf=id=>(DATA.effortRaises||[]).filter(x=>x&&x.task===id).at(-1)||null;
+const own=(o,key)=>o&&Object.hasOwn(o,key)?o[key]:null;
+function taskState(t,w){
+  return w&&w.task===t.id?"run":t.status==="done"?"done":t.status==="pending"?"pending":skippedOf(t.id)?"skipped":t.status==="blocked"?"blocked":t.status==="run"?"run":"todo";
+}
+const stLabel=(s,id,w)=>s==="run"&&w&&w.task===id&&w.label?w.label:T(ST_T[s]);
+/* the dependency map: one node per task in plan order, a line to the next task, an arc over the tasks between */
+function depMap(tasks,sts){
+  const W=820,n=tasks.length,xs=new Map(),ix=new Map();
+  tasks.forEach((t,i)=>{xs.set(t.id,n>1?40+i*(W-80)/(n-1):W/2);ix.set(t.id,i);});
+  let s="";
+  tasks.forEach(t=>(t.deps||[]).forEach(dp=>{
+    if(!xs.has(dp)||dp===t.id)return;
+    const a=xs.get(dp),b=xs.get(t.id),far=Math.abs(ix.get(t.id)-ix.get(dp))>1,dd="M"+a+" 36 "+(far?"Q"+(a+b)/2+" 4 "+b+" 36":"L"+b+" 36");
+    s+=`<path d="${esc(dd)}" fill="none" stroke="var(--hair)"${when(sts.get(t.id)==="todo"||sts.get(t.id)==="blocked",' stroke-dasharray="3 4"')}/>`;
+  }));
+  tasks.forEach(t=>{
+    const x=xs.get(t.id),st=sts.get(t.id),c=st==="run"?"var(--ac)":st==="blocked"||st==="skipped"?"var(--amb)":st==="done"||st==="pending"?"var(--mid)":"var(--hair)";
+    s+=`<rect x="${+(x-6)}" y="30" width="12" height="12" transform="rotate(45 ${+x} 36)" fill="${esc(st==="run"?"var(--ac)":"var(--bg)")}" stroke="${esc(c)}"/><text x="${+x}" y="62" text-anchor="middle" font-size="10" fill="${esc(c)}">${esc(t.id)}</text>`;
+  });
+  return `<svg class="dep" viewBox="0 0 ${+W} 70" style="width:100%;height:70px;display:block;margin:2px 0 8px" aria-hidden="true"><text x="2" y="10" font-size="8" fill="var(--sec)" letter-spacing="1.4">${esc(T("depMap"))}</text>${raw(s)}</svg>`;
+}
+const TH=["thTask","thTitle","thState","thRisk","thImpl","thRev","thDeps","thRounds","thTokens"];
+function taskRow(t,s,w,pick){
+  const id=t.id,up=raiseOf(id),bt=own(DATA.ledger&&DATA.ledger.byTask,id),c=own(cost&&cost.byTask,id),n=roundsOf(id),bl=t.blockedBy||[];
+  return `<tr data-key="tr:${esc(id)}" data-tk="${esc(id)}" tabindex="0" class="${esc(id===pick?"sel":"")}">`+
+    `<td class="${esc(ST_C[s])}"><span class="led ${esc(s==="todo"?"off":s==="blocked"||s==="skipped"?"amb":s==="run"?"pulse":"")}"></span>${esc(id)}</td>`+
+    `<td class="body" style="font-size:12.5px;white-space:normal">${esc(t.title)}</td>`+
+    `<td class="${esc(ST_C[s])}">${esc(stLabel(s,id,w))}${when(bl.length,` <span class="amb">· ${esc(bl.join(", "))}</span>`)}</td>`+
+    `<td class="${esc(riskC(t.risk))}">${esc(t.risk||"-")}</td>`+
+    `<td>${esc(t.implementer||"—")}${when(up,` <span class="amb">↑${when(up&&up.to," "+esc(up&&up.to))}</span>`)}</td>`+
+    `<td>${esc(t.reviewer||"—")}</td>`+
+    `<td class="sec">${esc((t.deps||[]).length?t.deps.join(", "):"—")}</td>`+
+    `<td class="n">${esc(n>0?n:"—")}</td>`+
+    `<td class="n">${esc(bt?k(bt.total):"—")}${when(bt&&c,`<br><span class="sec">${esc(usd(c))}</span>`)}</td></tr>`;
+}
+/* the selected task's steps: from flow while it is worked, else from its state */
+function taskSteps(t,s,w){
+  if(w&&w.task===t.id&&DATA.flow&&DATA.flow.task===t.id){const h=flowSteps(w);if(h)return h;}
+  const names=["IMPLEMENT","GATE","REVIEW","FINISH"];
+  if(s==="done")return names.map(x=>stBox("✓ "+x,"","")).join("");
+  if(s==="pending")return names.map((x,i)=>i<3?stBox("✓ "+x,"",""):stBox("▸ "+x,"n",T("stPending"))).join("");
+  return names.map(x=>stBox(x,"q","—")).join("");
+}
+function taskDetail(t,s,w){
+  const id=t.id,L=DATA.ledger||{},bt=own(L.byTask,id),tl=[].concat(own(L.timeline,id)||[]).filter(x=>x&&typeof x==="object");
+  const fx=fixesOf(id),n=roundsOf(id),sk=skippedOf(id),bl=t.blockedBy||[],c=own(cost&&cost.byTask,id),h3=x=>`<div class="h3">${esc(T(x))}</div>`;
+  const ups=[...(DATA.effortRaises||[]).filter(x=>x&&x.task===id).map(x=>({r:x.round,h:"r"+x.round+" · "+T("effortUp")+(x.to?" "+x.to:"")}))];
+  fx.forEach(f=>{if(f.raised&&!ups.some(x=>x.r===f.round))ups.push({r:f.round,h:"r"+f.round+" · ↑ "+(f.model||"")});});
+  ups.sort((a,b)=>a.r-b.r);
+  const rc=curRun(id),evs=(rc?rc.events||[]:((DATA.run&&DATA.run.activity)||[]).filter(e=>e&&e.task===id)).slice(-12).reverse();
+  const what=e=>e.kind==="tool"?[e.tool,e.target].filter(Boolean).join(" "):e.firstLine||(e.kind==="result"?(e.ok===false?T("failed"):"ok"):"");
+  const parts=["implement","review","fix","orchestrator"],mx=bt?Math.max(1,...parts.map(p=>Number(bt[p])||0)):1;
+  return `<div style="font:500 20px var(--lab)">${esc(id)} <span class="body" style="font-size:16px">${esc(t.title)}</span></div>`+
+    `<div class="sec" style="margin:4px 0 10px">${esc(T("riskW"))} <span class="${esc(riskC(t.risk))}">${esc(t.risk||"-")}</span> · ${esc(t.implementer||"—")} → ${esc(t.reviewer||"—")} · ${esc(T("dependsOn"))} ${esc((t.deps||[]).join(", ")||"—")}${raw(bt?" · "+esc(k(bt.total))+" "+esc(T("tokens")):"")}</div>`+
+    `<div class="steps">${raw(taskSteps(t,s,w))}</div>`+
+    when(bl.length,h3("blockedBy")+`<div class="amb">${esc(bl.join(", "))}</div>`)+
+    when(sk,h3("skippedW")+`<div class="amb">${esc(sk&&sk.reason||"")}${when(sk&&sk.q," · "+esc(sk&&sk.q))}</div>`)+
+    h3("acceptance")+`<div class="body" style="font-size:13px">${esc(t.acceptance||"—")}</div>`+
+    h3("testsH")+`<div>${esc(t.tests||"—")}</div>`+
+    `<div class="h3">${esc(T("fixHistory"))}${when(n>0," · "+esc(n)+" "+esc(T("roundsW")))}</div>`+
+    (fx.length?each(fx,f=>`<div class="r" style="grid-template-columns:30px 1fr auto"><span class="red">r${+f.round}</span><span class="body" style="font-size:12.5px">${esc(f.why)}</span><span class="sec">${esc(f.model||"—")}${when(f.raised," <span class=\"amb\">↑</span>")}</span></div>`):`<div class="sec">${esc(T("noFix"))}</div>`)+
+    h3("escalation")+(ups.length?each(ups,x=>`<div class="amb">${esc(x.h)}</div>`):`<div class="sec">${esc(T("none"))}</div>`)+
+    h3("events")+`<div class="tx">${raw(evs.length?each(evs,e=>`<div><span class="sec">${esc(clock(atMs(e.at)))}</span> <span class="ac">${esc(who(e.role))}</span> ${esc(what(e))}${when(e.kind==="result"&&e.ok===false,` <span class="red">${esc(T("failed"))}</span>`)}</div>`):`<div class="sec">—</div>`)}</div>`+
+    h3("tokSteps")+(bt?each(parts,p=>`<div class="kv"><span class="sec">${esc(p)}</span><span>${esc(k(bt[p]))}</span></div><div class="bar" style="margin:2px 0 5px"><i style="left:0;width:${+(((Number(bt[p])||0)/mx)*100).toFixed(1)}%"></i></div>`)+
+      `<div class="kv"><span>${esc(T("total"))}</span><span class="hi">${esc(k(bt.total))}${when(c," · "+esc(usd(c)))}</span></div>`:`<div class="sec">${esc(T("noTokT"))}</div>`)+
+    when(tl.length,h3("ledgerRec")+`<div class="tx">${each(tl.slice(-6).reverse(),x=>`<div><span class="sec">${esc(clock(atMs(x.at)))}</span> ${esc(x.phase)} · ${esc(x.model)} · ${esc(k(x.total))}</div>`)}</div>`)+
+    when(s!=="done",h3("runIt")+`<div class="cmd">/darkforge:next-task</div>`);
+}
+function renderTasks(){
+  const phs=(DATA.phases||[]).filter(p=>p&&p.n!=null),w=working();
+  if(selPh!=null&&!phs.some(p=>p.n===selPh))selPh=null;
+  const ph=phs.find(p=>p.n===(selPh??DATA.current))||phs.find(p=>p.n===DATA.current)||phs.at(-1)||null;
+  const chips=`<span style="display:flex;gap:4px">${each(phs,p=>`<button class="chip${when(ph&&p.n===ph.n," on")}" data-ph="${esc(p.n)}">${esc(T("phase").toUpperCase())} ${esc(p.n)}${when(p.status!=="planned"," "+esc(p.status==="done"?"✓":"▸"))}</button>`)}</span>`;
+  const panel=(b,narrow)=>pn({key:"tasks",id:"tlist",x:32,y:84,w:narrow?880:1376,h:788,t:T("tasksP"),tag:chips,b,d:.1});
+  if(!ph){patch(vb("tasks"),panel(`<div class="body sec" style="font-size:14px">${esc(T("noPhase"))}</div><div class="cmd">/darkforge:plan-phase</div>`,false));return;}
+  const tasks=(ph.tasks||[]).filter(t=>t&&t.id),sts=new Map(tasks.map(t=>[t.id,taskState(t,w)]));
+  const head=`<div class="body mid" style="font-size:13px;margin-bottom:8px">${esc(T("phase"))} ${esc(ph.n)} · ${esc(ph.title||"")} · <span class="${esc(ph.status==="active"?"ac":"sec")}">${esc(ph.status==="done"?T("phDone"):ph.status==="active"?T("phActive"):T("phPlanned"))}</span> · ${esc(T("phaseReview"))} <span class="${esc(ph.review==="changes required"?"red":"sec")}">${esc(ph.review==="done"?T("stDone"):ph.review==="changes required"?T("stChanges"):"—")}</span> <span class="sec">· ${esc(ph.file||"")}</span></div>`;
+  if(!tasks.length){patch(vb("tasks"),panel(head+`<div class="body sec" style="font-size:14px;padding:60px 20px;text-align:center">${esc(T("noTasksYet").replace("{n}",ph.n))}</div>`,false));return;}
+  if(!FILTERS.includes(selF))selF="all";
+  if(!selT||!tasks.some(t=>t.id===selT))selT=null;
+  const pick=selT||(w&&sts.has(w.task)?w.task:(tasks.find(t=>sts.get(t.id)!=="done")||tasks.at(-1)).id);
+  const cnt=f=>f==="all"?tasks.length:tasks.filter(t=>sts.get(t.id)===f).length;
+  const filters=`<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">${each(FILTERS.filter(f=>f==="all"||f===selF||cnt(f)),f=>`<button class="chip${when(f===selF," on")}" data-f="${esc(f)}">${esc(f==="all"?T("fAll"):T(ST_T[f]))} ${+cnt(f)}</button>`)}</div>`;
+  const rows=tasks.filter(t=>selF==="all"||sts.get(t.id)===selF);
+  const table=`<table class="t"><thead><tr>${each(TH,(h,i)=>`<th${when(i>=7,' class="n"')}>${esc(T(h))}</th>`)}</tr></thead><tbody>${each(rows,t=>taskRow(t,sts.get(t.id),w,pick))}</tbody></table>`+when(!rows.length,`<div class="sec body" style="padding:12px 0">${esc(T("noMatch"))}</div>`);
+  const t=tasks.find(x=>x.id===pick),s=sts.get(pick);
+  patch(vb("tasks"),panel(head+filters+depMap(tasks,sts)+table,true)+
+    pn({key:"tdet",x:928,y:84,w:480,h:788,t:T("taskDetail"),tag:tag(stLabel(s,pick,w),s==="run"?"":s==="blocked"||s==="skipped"?"amb":"dim"),bid:"tdetail",b:taskDetail(t,s,w),d:.2}));
+}
+/* a click on a phase chip, a filter chip or a row (Enter on a focused row) */
+function pickTasks(el){
+  const p=el.closest("[data-ph]"),f=el.closest("[data-f]"),r=el.closest("tr[data-tk]");
+  if(p){selPh=Number(p.dataset.ph);selF="all";selT=null;}else if(f)selF=f.dataset.f;else if(r)selT=r.dataset.tk;else return false;
+  renderTasks();return true;
+}
+/* ---------- Approvals: waiting on you, run decisions after the fact, decision log, backlog ---------- */
 function renderApprovals(){
-  const w=waitCards();
-  patch(vb("approvals"),pn({x:32,y:84,w:560,h:788,t:T("waiting"),tag:tag(w.n+" "+T("pending"),w.n?"amb":"dim"),cls:w.n?"need":"",b:w.h||`<div class="sec body">${esc(T("nothingWaits"))}</div>`})+TODO);
+  const w=waitCards("ap"),r=DATA.run,today=new Date(nowMs()).toISOString().slice(0,10);
+  const decs=Array.isArray(DATA.decisions)?DATA.decisions.filter(Boolean):null,back=Array.isArray(DATA.backlog)?DATA.backlog:null;
+  const answered=(decs||[]).filter(x=>x.date===today&&/^Answer to Q-\d+:/.test(String(x.text??"")));
+  const wb=(w.h||`<div class="sec body">${esc(T("nothingWaits"))}</div>`)+when(answered.length,`<div class="h3" data-key="ath">${esc(T("answeredToday"))}</div>`+
+    each(answered,x=>`<div class="r" data-key="at:${esc(x.id)}" style="grid-template-columns:44px 1fr"><span class="mid">${esc(x.id)}</span><span class="body" style="font-size:12.5px">${esc(x.text)}</span></div>`));
+  const list=r?((r.autoDecisions)||[]).filter(d=>d&&d.state!=="pending"):null;
+  const dec=list&&{key:"apdec",id:"apdec",t:T("runDecs"),tag:tag(list.length+"",list.length?"":"dim"),b:list.length?each(list,d=>`<div class="card" data-key="ad:${esc(d.id)}"><div><span class="ac">${esc(d.id)}</span> <span class="sec">· ${esc(d.task)}</span> ${tag(d.state==="confirmed"?T("kept"):d.state==="rejected"?T("rejectedT"):String(d.state??"").toUpperCase(),d.state==="rejected"?"red":"dim")}</div><div class="q" style="font-size:13.5px">${esc(d.choice)}</div>${when(LIVE&&d.state==="confirmed",`<div class="acts"><button class="btn" data-dv="reject" data-d="${esc(d.id)}">${esc(T("reject"))}</button></div>`)}</div>`):`<div class="sec body">${esc(T("noRunDecs"))}</div>`};
+  const log=decs&&{key:"aplog",id:"aplog",t:T("decLog"),tag:tag("decisions.md","dim"),b:decs.length?each(decs,(x,i)=>`<div class="r" data-key="dl:${esc(x.id)}" style="grid-template-columns:44px 1fr auto${when(i===decs.length-1,";border:0")}"><span class="mid">${esc(x.id)}</span><span class="body" style="font-size:12.5px">${esc(x.text)}</span><span class="sec">${esc(x.date)}</span></div>`):`<div class="sec body">${esc(T("noDecs"))}</div>`};
+  const bk=back&&{key:"apback",id:"apback",t:T("backlog"),tag:tag("backlog.md","dim"),b:back.length?each(back,(x,i)=>`<div class="r" style="grid-template-columns:10px 1fr${when(i===back.length-1,";border:0")}"><span class="sec">·</span><span class="body" style="font-size:12.5px">${esc(x)}</span></div>`):`<div class="sec body">${esc(T("noBacklog"))}</div>`};
+  /* the change-request panel waits for a data source; the columns close the gap of a hidden panel */
+  const right=dec?[Object.assign(dec,{x:608,y:84,w:400,h:788}),...[log,bk].filter(Boolean).map((p,i,a)=>Object.assign(p,a.length>1?{x:1024,y:i?540:84,w:384,h:i?332:440}:{x:1024,y:84,w:384,h:788}))]
+    :[log,bk].filter(Boolean).map((p,i,a)=>Object.assign(p,a.length>1?{x:i?1024:608,y:84,w:i?384:400,h:788}:{x:608,y:84,w:800,h:788}));
+  patch(vb("approvals"),pn({key:"apwait",id:"apwait",x:32,y:84,w:560,h:788,t:T("waiting"),tag:tag(w.n+" "+T("pending"),w.n?"amb":"dim"),cls:w.n?"need":"",b:wb,d:.1})+
+    each(right,(p,i)=>pn(Object.assign({d:+(.2+i*.05).toFixed(2)},p))));
 }
 function renderSessions(){patch(vb("sessions"),TODO);}
 function renderTokens(){patch(vb("tokens"),TODO);}
@@ -632,7 +768,7 @@ function paintFrame(){
   $("proj").textContent=String(DATA.project??"");
   const r=DATA.run;$("runid").textContent=r&&r.id?T("run")+" "+r.id:T("noRun");
   $("online").textContent=(DATA.runSessions||[]).filter(s=>s&&s.live).length+" "+T("liveN");
-  const n=waitCards().n,nb=$("nb");nb.textContent=String(n);nb.hidden=n===0;
+  const n=waitCards("nb").n,nb=$("nb");nb.textContent=String(n);nb.hidden=n===0;
   $("footL").textContent=["DARKFORGE",T("plugin")+" "+String(DATA.plugin??"?"),T("generated")+" "+String(DATA.generatedAt??"").slice(0,19).replace("T"," ")+" UTC"].join(" · ");
   const f=$("fail");f.hidden=!FAIL;f.textContent=FAIL||"";
   tick();
@@ -657,6 +793,7 @@ addEventListener("keydown",e=>{
   if(e.key==="Escape"&&$("set").classList.contains("open")){setGear(false);$("gear").focus();return;}
   if(e.ctrlKey||e.metaKey||e.altKey)return;
   const t=e.target;if(t&&t.closest&&t.closest("input,textarea,select,[contenteditable]"))return;
+  if(e.key==="Enter"&&t&&t.closest&&t.closest("#v-tasks tr[data-tk]")){pickTasks(t);return;}
   if(/^[1-6]$/.test(e.key))location.hash=VIEWS[+e.key-1];
 });
 
@@ -674,7 +811,8 @@ document.addEventListener("click",e=>{
   const t=e.target;if(!t||!t.closest)return;
   if(t.closest("#gear")){setGear(!$("set").classList.contains("open"));return;}
   if(!t.closest("#set"))setGear(false);
-  const p=t.closest("#pal [data-p]");if(p)setAccent(p.dataset.p,true);
+  const p=t.closest("#pal [data-p]");if(p){setAccent(p.dataset.p,true);return;}
+  if(t.closest("#v-tasks"))pickTasks(t);
 });
 $("lang").addEventListener("click",()=>{lang=lang==="vi"?"en":"vi";update(DATA);});
 
@@ -723,10 +861,12 @@ if(LIVE){
     }
   });
   setInterval(()=>{if(!document.hidden)tick();},1e3);
-  /* the focused field, found again by its attribute (never by putting an id into a selector) */
+  /* the focused field, found again by its attribute and the key of its keyed card, so the Overview's Q-01 box is not
+     taken for the Approvals' one (never by putting an id into a selector) */
   const FKEYS=["data-qa","data-dn","data-key","data-act","data-v","id"];
-  const focusKey=el=>{if(!el||el===document.body||!el.getAttribute)return null;for(const n of FKEYS){const v=el.getAttribute(n);if(v!=null)return [n,v];}return null;};
-  const findKey=fk=>[...document.querySelectorAll("["+fk[0]+"]")].find(x=>x.getAttribute(fk[0])===fk[1])||null;
+  const scopeOf=el=>{const c=el.closest&&el.closest("[data-key]");return c?c.getAttribute("data-key"):null;};
+  const focusKey=el=>{if(!el||el===document.body||!el.getAttribute)return null;for(const n of FKEYS){const v=el.getAttribute(n);if(v!=null)return [n,v,scopeOf(el)];}return null;};
+  const findKey=fk=>[...document.querySelectorAll("["+fk[0]+"]")].find(x=>x.getAttribute(fk[0])===fk[1]&&scopeOf(x)===fk[2])||null;
   let lastRaw=null;
   const es=new EventSource("events");
   es.addEventListener("open",()=>{conn="ok";tick();});

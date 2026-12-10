@@ -94,7 +94,7 @@ test("six views and six tabs with hashes overview..project", (t) => {
   assert.equal(d.querySelector(".tab.on").getAttribute("href"), "#approvals");
   p.key("9");
   assert.deepEqual(on(), ["v-approvals"]);
-  for (const v of ["tasks", "sessions", "tokens", "project"]) {
+  for (const v of ["sessions", "tokens", "project"]) {
     assert.ok(d.querySelector("#v-" + v).textContent.includes("—"), `${v} shows a dash until its task fills it`);
   }
   assert.deepEqual(loadPage(render(collect(root)), { hash: "tokens" }).document.querySelectorAll("section.view.on").map((s) => s.id), ["v-tokens"]);
@@ -144,6 +144,8 @@ test("patch keeps a focused keyed input: same data-key node survives an update",
   box.value = "half an answ";
   box.focus();
   const card = box.closest("[data-key]");
+  assert.equal(card.getAttribute("data-key"), "ap:q:Q-01", "the Approvals card's key is scoped to its view");
+  assert.equal(d.querySelector('#v-overview [data-qa="Q-01"]').closest("[data-key]").getAttribute("data-key"), "ov:q:Q-01");
 
   // A new question arrives before Q-01, Q-01's text changes and the run starts.
   setQuestions(root, ["| Q-00 | New one? | 001 |", "| Q-01 | Which export format, now? | 003 |"]);
@@ -164,7 +166,7 @@ test("patch keeps a focused keyed input: same data-key node survives an update",
   assert.equal(A('[data-qa="Q-01"]'), box);
   assert.equal(d.activeElement, box);
   assert.equal(box.value, "half an answ");
-  assert.equal(d.querySelectorAll("#v-approvals [data-key]").length, 1);
+  assert.equal(d.querySelectorAll('#v-approvals [data-key^="ap:"]').length, 1);
 });
 
 test("a control posts its action with budget and allow-push and shows the reply", async (t) => {
@@ -342,4 +344,108 @@ test("overview Waiting on you: answer and decision post through the page's actio
   w.querySelector('[data-dv="approve"]').click();
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(p.fetches.map((f) => [f.url, f.body]), [["api/answer", { q: "Q-01", text: "CSV" }], ["api/decision", { id: "D-001", verdict: "approve" }]]);
+});
+
+// ---------------- Tasks and Approvals (Task 9) ----------------
+/** Adds docs/plans/phase-<n>-<slug>.md with the given task rows (task, title, depends). */
+function addPlan(root, n, rows, slug = `p${n}`) {
+  fs.writeFileSync(
+    path.join(root, "docs", "plans", `phase-${n}-${slug}.md`),
+    `# Phase ${n}: P${n}\n\n## Tasks\n\n| Task | Title | Depends | Risk | Implementer/model | Reviewer/model | Acceptance | Tests |\n|---|---|---|---|---|---|---|---|\n` +
+      rows.map(([id, title, dep]) => `| ${id} | ${title} | ${dep} | high | builder/opus | reviewer/opus | acc ${id} | test ${id} |`).join("\n") + "\n",
+  );
+}
+
+test("tasks: phase chips default to the current phase; a phase with no tasks says its plan is written when the phase is reached", (t) => {
+  const root = project(t);
+  addPlan(root, 2, []);
+  const p = loadPage(render(collect(root)), { hash: "tasks" });
+  const d = p.document;
+  const V = () => d.querySelector("#v-tasks");
+  assert.deepEqual(V().querySelectorAll("[data-ph]").map((c) => c.dataset.ph), ["1", "2"]);
+  assert.equal(V().querySelector(".chip.on[data-ph]").dataset.ph, "1", "the current phase is chosen");
+  assert.ok(V().querySelector('tr[data-tk="001"]') && V().querySelector('tr[data-tk="002"]'), "phase 1's tasks in the table");
+  V().querySelector('[data-ph="2"]').click();
+  assert.equal(V().querySelector(".chip.on[data-ph]").dataset.ph, "2");
+  assert.equal(V().querySelector("tr[data-tk]"), null);
+  assert.ok(V().textContent.includes("written when the phase is reached"), V().textContent);
+});
+
+test("tasks: selecting 002 then an update keeps 002, the filter and the phase selected", (t) => {
+  const root = project(t);
+  const p = loadPage(render(collect(root), { live: true }), { hash: "tasks" });
+  const d = p.document;
+  const V = () => d.querySelector("#v-tasks");
+  assert.equal(V().querySelector("tr.sel").dataset.tk, "001", "the first task not done is shown first");
+  V().querySelector('[data-f="todo"]').click();
+  V().querySelector('tr[data-tk="002"]').click();
+  assert.equal(V().querySelector("tr.sel").dataset.tk, "002");
+  assert.ok(d.querySelector("#tdetail").textContent.includes("002"));
+  setQuestions(root, ["| Q-03 | Other? | 001 |"]);
+  p.update(collect(root));
+  assert.equal(V().querySelector("tr.sel").dataset.tk, "002", "selection kept by task id");
+  assert.equal(V().querySelector(".chip.on[data-f]").dataset.f, "todo", "filter kept");
+  assert.ok(d.querySelector("#tdetail").textContent.includes("002"));
+  // 001 is now blocked by Q-03: the todo filter leaves it out
+  assert.equal(V().querySelector('tr[data-tk="001"]'), null);
+  V().querySelector('[data-f="all"]').click();
+  assert.ok(V().querySelector('tr[data-tk="001"]').textContent.includes("Q-03"), "blocked by shows the question");
+});
+
+test("tasks: table columns, dependency arcs, effort raise mark and the detail", (t) => {
+  const root = project(t);
+  addPlan(root, 1, [["T1", "One", "none"], ["T2", "Two", "T1"], ["T3", "Three <b>x</b>", "T1"]], "core");
+  const data = collect(root);
+  data.effortRaises = [{ task: "T2", from: null, to: "high", round: 2 }];
+  data.run = { ...runFixture(), active: false, status: "done", current: null, tasks: [{ id: "T2", title: "Two", result: "merged", rounds: 2, fixes: [{ round: 1, why: "trailing newline dropped", model: "sonnet/medium", raised: false }, { round: 2, why: "still dropped", model: "sonnet/high", raised: true }] }] };
+  data.ledger.byTask = { T2: { implement: 1000, review: 2000, fix: 500, orchestrator: 0, total: 3500, session: null } };
+  data.ledger.records = 3;
+  const d = loadPage(render(data), { hash: "tasks" }).document;
+  const V = d.querySelector("#v-tasks");
+  assert.deepEqual(V.querySelectorAll("table.t th").map((x) => x.textContent), ["TASK", "TITLE", "STATE", "RISK", "IMPLEMENTER", "REVIEWER", "DEPS", "ROUNDS", "TOKENS"]);
+  const r2 = V.querySelector('tr[data-tk="T2"]').textContent;
+  assert.ok(r2.includes("↑ high") && r2.includes("3.5k") && r2.includes("builder/opus") && r2.includes("T1"), r2);
+  assert.equal(V.querySelectorAll("img,b").filter((x) => x.closest("table")).length, 0, "a title's markup is text");
+  const paths = V.querySelectorAll("svg.dep path").map((x) => x.getAttribute("d"));
+  assert.equal(paths.length, 2);
+  assert.equal(paths.filter((x) => x.includes("Q")).length, 1, "the non-adjacent dependency T1→T3 is an arc");
+  d.querySelector('tr[data-tk="T2"]').click();
+  const det = d.querySelector("#tdetail").textContent;
+  for (const s of ["acc T2", "test T2", "trailing newline dropped", "still dropped", "↑", "effort ↑ high", "1.0k", "2.0k", "/darkforge:next-task"]) assert.ok(det.includes(s), s + " in " + det);
+});
+
+test("approvals: answer posts {q, text}; reject posts {id, verdict, note}; decisions, log and backlog", async (t) => {
+  const root = project(t);
+  const data = collect(root);
+  data.run = { ...runFixture(), autoDecisions: [{ id: "D-001", task: "001", choice: "Keep both", state: "pending" }, { id: "D-002", task: "002", choice: "Cap 500", state: "confirmed" }, { id: "D-003", task: "002", choice: "No lodash", state: "rejected" }] };
+  const today = data.generatedAt.slice(0, 10);
+  data.decisions = [{ id: "D-009", date: today, text: "Answer to Q-00: CSV only" }, { id: "D-008", date: "2020-01-01", text: "Use <b>IndexedDB</b>" }];
+  data.backlog = ["Sanitise pasted HTML"];
+  const p = loadPage(render(data, { live: true }), { hash: "approvals" });
+  const A = p.document.querySelector("#v-approvals");
+  assert.ok(A.querySelector('[data-key="ap:q:Q-01"]') && p.document.querySelector('#v-overview [data-key="ov:q:Q-01"]'), "the boxes are keyed per view");
+  A.querySelector('[data-qa="Q-01"]').value = " CSV ";
+  A.querySelector('[data-qsend="Q-01"]').click();
+  await new Promise((r) => setImmediate(r));
+  A.querySelector('[data-dn="D-001"]').value = "too slow";
+  A.querySelector('[data-dv="reject"][data-d="D-001"]').click();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(p.fetches.map((f) => [f.url, f.body]), [["api/answer", { q: "Q-01", text: "CSV" }], ["api/decision", { id: "D-001", verdict: "reject", note: "too slow" }]]);
+
+  const rd = A.querySelector("#apdec");
+  assert.ok(rd.textContent.includes("Cap 500") && rd.textContent.includes("No lodash") && !rd.textContent.includes("Keep both"), "run decisions after the fact");
+  assert.ok(rd.querySelector('[data-dv="reject"][data-d="D-002"]'), "a kept decision can still be rejected");
+  assert.equal(rd.querySelector('[data-d="D-003"]'), null, "a rejected one cannot");
+  assert.ok(A.querySelector("#aplog").textContent.includes("Use <b>IndexedDB</b>"));
+  assert.ok(A.querySelector("#apback").textContent.includes("Sanitise pasted HTML"));
+  assert.ok(A.textContent.includes("CSV only"), "answered today");
+  assert.equal(A.querySelector(".todo"), null, "no placeholder");
+
+  data.run = null;
+  data.decisions = [];
+  data.backlog = [];
+  const B = loadPage(render(data), { hash: "approvals" }).document.querySelector("#v-approvals");
+  assert.equal(B.querySelector("#apdec"), null, "no run: no run decisions panel");
+  assert.ok(B.querySelector("#aplog").textContent.includes("No decisions recorded."));
+  assert.ok(B.querySelector("#apback").textContent.includes("Backlog is empty."));
 });

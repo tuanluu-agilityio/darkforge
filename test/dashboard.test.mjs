@@ -228,7 +228,7 @@ test("template: EventSource only inside the if(LIVE) block; waiting questions es
   assert.match(block, /readyState===2/, "a closed-for-good stream says to restart");
 });
 
-const STATIC_META = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">`;
+const STATIC_META = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:; img-src data:">`;
 const metas = (html) => html.match(/<meta http-equiv="Content-Security-Policy"[^>]*>/g) ?? [];
 
 test("meta CSP: static page stays connect-src none, live page allows connect-src 'self'", (t) => {
@@ -563,4 +563,35 @@ test("collect: ledger.byTaskKind sums the token kinds of each task, finite numbe
   assert.deepEqual(k.T1, { input: 11, output: 2, cacheRead: 3, cacheWrite: 4 });
   assert.equal(k.__proto__ === Object.prototype, false);
   assert.deepEqual(Object.getOwnPropertyDescriptor(k, "__proto__").value, { input: 5, output: 0, cacheRead: 0, cacheWrite: 0 });
+});
+
+test("fonts: six family/weight faces inlined as data URIs, nothing fetched, page under 1 MiB", (t) => {
+  const html = render(collect(project(t)));
+  const css = html.match(/<style>[\s\S]*?<\/style>/)[0];
+  assert.ok(!css.includes("DARKFORGE_FONTS"));
+  const faces = css.match(/@font-face\s*\{[^}]*\}/g) ?? [];
+  const pairs = new Set(faces.map((f) => `${f.match(/font-family:\s*"([^"]+)"/)[1]} ${f.match(/font-weight:\s*(\d+)/)[1]}`));
+  assert.deepEqual([...pairs].sort(), [
+    "Chakra Petch 500", "Chakra Petch 600", "JetBrains Mono 400", "JetBrains Mono 500",
+    "Saira Semi Condensed 400", "Saira Semi Condensed 500",
+  ]);
+  for (const f of faces) {
+    assert.match(f, /src:\s*url\(data:font\/woff2;base64,[A-Za-z0-9+/=]+\)\s*format\("woff2"\)/);
+    assert.match(f, /unicode-range:/);
+    assert.ok(!/https?:/.test(f.replace(/unicode-range:[^;]*;/, "")), "no network URL in a @font-face");
+  }
+  assert.match(html, /font-src data:/);
+  assert.ok(Buffer.byteLength(html) < 1048576, `page is ${Buffer.byteLength(html)} bytes`);
+});
+
+test("fonts: a template without the placeholder makes render() throw", (t) => {
+  const tpl = fs.readFileSync(new URL("../templates/dashboard.html", import.meta.url), "utf8").replace("/*DARKFORGE_FONTS*/", "");
+  assert.throws(() => render(collect(project(t)), { template: tpl }), /dashboard template has no fonts placeholder/);
+});
+
+test("fonts: a placeholder inside project text stays literal", (t) => {
+  const root = project(t);
+  const d = collect(root);
+  d.note = "/*DARKFORGE_FONTS*/ $& $1";
+  assert.ok(render(d).includes("/*DARKFORGE_FONTS*/ $& $1"));
 });

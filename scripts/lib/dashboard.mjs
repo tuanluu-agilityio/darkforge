@@ -388,13 +388,14 @@ const META_STATIC = "img-src data:\">";
 const META_LIVE = "connect-src 'self'; img-src data:\">";
 
 /** The page: the template with the data embedded as JSON that cannot close the script element. */
-export function render(data, { live = false } = {}) {
-  const template = fs.readFileSync(path.join(PLUGIN_ROOT, "templates", "dashboard.html"), "utf8");
+export function render(data, { live = false, template = fs.readFileSync(path.join(PLUGIN_ROOT, "templates", "dashboard.html"), "utf8") } = {}) {
   const json = embedJson(data);
   if (!template.includes("/*DARKFORGE_DATA*/null")) throw new Error("dashboard template has no data placeholder");
   if (!template.includes("/*DARKFORGE_LIVE*/false")) throw new Error("dashboard template has no live placeholder");
-  // The flag first: the data is project text and could itself contain the flag's placeholder.
-  let page = template.replace("/*DARKFORGE_LIVE*/false", live ? "true" : "false");
+  if (!template.includes("/*DARKFORGE_FONTS*/")) throw new Error("dashboard template has no fonts placeholder");
+  // The fonts and the flag first: the data is project text and could itself contain a placeholder.
+  const fonts = fs.readFileSync(path.join(PLUGIN_ROOT, "templates", "dashboard-fonts.css"), "utf8");
+  let page = template.replace("/*DARKFORGE_FONTS*/", () => fonts).replace("/*DARKFORGE_LIVE*/false", live ? "true" : "false");
   if (live) {
     // The static page's meta CSP says connect-src none (file:// stays offline); the live page must also be allowed to open its event stream.
     if (!page.includes(META_STATIC)) throw new Error("dashboard template has no meta CSP to relax");

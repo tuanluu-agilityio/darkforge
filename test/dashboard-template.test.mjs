@@ -137,7 +137,9 @@ test("patch keeps a focused keyed input: same data-key node survives an update",
   const root = project(t);
   const p = loadPage(render(collect(root), { live: true }), { hash: "approvals" });
   const d = p.document;
-  const box = d.querySelector('[data-qa="Q-01"]');
+  // The Overview repeats the waiting cards; this test watches the Approvals tab's.
+  const A = (sel) => d.querySelector("#v-approvals " + sel);
+  const box = A('[data-qa="Q-01"]');
   assert.ok(box, "Q-01 has an answer box");
   box.value = "half an answ";
   box.focus();
@@ -146,23 +148,23 @@ test("patch keeps a focused keyed input: same data-key node survives an update",
   // A new question arrives before Q-01, Q-01's text changes and the run starts.
   setQuestions(root, ["| Q-00 | New one? | 001 |", "| Q-01 | Which export format, now? | 003 |"]);
   p.update(collect(root));
-  assert.equal(d.querySelector('[data-qa="Q-01"]'), box, "the same box");
+  assert.equal(A('[data-qa="Q-01"]'), box, "the same box");
   assert.equal(box.closest("[data-key]"), card, "the same keyed card");
   assert.equal(box.value, "half an answ", "typed text kept");
   assert.equal(d.activeElement, box, "focus kept");
   assert.ok(card.textContent.includes("Which export format, now?"), "the card's text is repainted");
-  assert.ok(d.querySelector('[data-qa="Q-00"]'), "the new card is added");
+  assert.ok(A('[data-qa="Q-00"]'), "the new card is added");
 
   // The question before it is answered and leaves; an unchanged payload is not re-rendered.
   setQuestions(root, ["| Q-01 | Which export format, now? | 003 |"]);
   const data = collect(root);
   p.update(data);
   p.update(data);
-  assert.equal(d.querySelector('[data-qa="Q-00"]'), null);
-  assert.equal(d.querySelector('[data-qa="Q-01"]'), box);
+  assert.equal(A('[data-qa="Q-00"]'), null);
+  assert.equal(A('[data-qa="Q-01"]'), box);
   assert.equal(d.activeElement, box);
   assert.equal(box.value, "half an answ");
-  assert.equal(d.querySelectorAll("[data-key]").length, 1);
+  assert.equal(d.querySelectorAll("#v-approvals [data-key]").length, 1);
 });
 
 test("a control posts its action with budget and allow-push and shows the reply", async (t) => {
@@ -242,4 +244,102 @@ test("the meta CSP has font-src data:", (t) => {
   assert.doesNotMatch(TPL(), /https?:\/\/(?!www\.w3\.org)/, "no network URL in the template");
   const live = render(collect(project(t)), { live: true });
   assert.match(live, /font-src data:; connect-src 'self'; img-src data:/);
+});
+
+// ---------------- Overview (Task 8) ----------------
+const hand = (n, o = {}) => ({ id: "h" + n, at: `2026-12-10T10:${String(n).padStart(2, "0")}:00.000Z`, from: "implementer", to: "reviewer", kind: "code", label: "L" + n, task: "001", ...o });
+const beams = (p) => p.document.querySelectorAll("#v-overview svg.ring g.beam");
+/** Runs the page's animation frames to their end, then the timeouts they set, so finished beams leave. */
+function flush(p) {
+  for (const x of p.timers.splice(0)) if (x.kind === "raf") x.f(Date.now() + 1e5);
+  for (const x of p.timers.splice(0)) if (x.kind === "timeout") x.f();
+}
+function runFixture() {
+  return {
+    id: "r1", status: "running", active: true, mode: "phase", reason: null, spent: 441000, budget: 2000000, elapsedMs: 0,
+    current: { task: "001", step: "review", round: 2, model: "sonnet", agent: "builder", fixes: [], steps: {}, events: [], last: null },
+    tasks: [], skipped: [], autoDecisions: [], activity: [], quota: { status: "allowed", fiveHour: 0.54, sevenDay: 0.2, resetsAt: 1797000000 },
+  };
+}
+
+test("overview beams: the first render replays none; 9 new animate 6 and all 9 count as drawn", (t) => {
+  const data = collect(project(t));
+  data.handoffs = Array.from({ length: 10 }, (_, i) => hand(i));
+  const p = loadPage(render(data, { live: true }));
+  assert.ok(p.document.querySelector("#v-overview svg.ring"), "the ring is drawn");
+  assert.equal(beams(p).length, 0, "nothing replays on first load");
+
+  data.handoffs = Array.from({ length: 19 }, (_, i) => hand(i));
+  p.update(data);
+  assert.deepEqual(beams(p).map((g) => g.textContent), ["L13", "L14", "L15", "L16", "L17", "L18"], "the newest 6, newest last");
+  const feed = p.document.querySelector("#feed").textContent;
+  assert.ok(feed.includes("L10") && feed.includes("L18"), "every handoff is in the feed");
+
+  flush(p);
+  assert.equal(beams(p).length, 0, "finished beams leave");
+  // Aliased and task nodes are drawn; an unknown node is not. The 3 skipped above are not replayed.
+  data.handoffs = [...data.handoffs, hand(19, { from: "verifier", to: "task:001", kind: "chief" }), hand(20, { from: "plan-checker", to: "task:999" }), hand(21, { from: "nobody", to: "reviewer" })];
+  p.update(data);
+  assert.deepEqual(beams(p).map((g) => g.textContent), ["L19", "L20"]);
+  flush(p);
+  p.update({ ...data, where: "changed" });
+  assert.equal(beams(p).length, 0, "a payload with no new handoff draws none");
+});
+
+test("overview on the static page: the ring and its nodes, no beams", (t) => {
+  const data = collect(project(t));
+  data.handoffs = Array.from({ length: 5 }, (_, i) => hand(i));
+  const p = loadPage(render(data));
+  const ring = p.document.querySelector("#v-overview svg.ring");
+  assert.ok(ring);
+  assert.equal(beams(p).length, 0);
+  const labels = ring.querySelectorAll("text").map((x) => x.textContent);
+  assert.ok(labels.includes("D.R.A.C.O."), "the chief is shown as D.R.A.C.O.");
+  assert.ok(labels.includes("IMPLEMENTER") && !labels.includes("CHIEF"));
+  assert.ok(labels.includes("001") && labels.includes("002"), "the phase's tasks on the outer arc");
+
+  data.run = runFixture();
+  const q = loadPage(render(data));
+  const l2 = q.document.querySelectorAll("#v-overview svg.ring text").map((x) => x.textContent);
+  assert.ok(l2.includes("BUILDER"), "the implementer node is labelled from run.current.agent");
+  assert.ok(q.document.querySelector("#sum").textContent.includes("001 · REVIEW r2"));
+});
+
+test("overview panels: Limits hidden without data; Waiting on you says so when empty", (t) => {
+  const data = collect(project(t, { questions: [] }));
+  data.run = null;
+  data.projectBudget = null;
+  let d = loadPage(render(data)).document;
+  assert.equal(d.querySelector("#limits"), null, "no run and no project budget: no Limits panel");
+  assert.equal(d.querySelector("#wait").textContent.trim().endsWith("Nothing needs you."), true);
+  assert.ok(d.querySelector("#chain").textContent.includes("Add sum"), "the phase chain lists the tasks");
+  assert.ok(d.querySelector("#nextstep"), "nothing runs: the next step is shown");
+  assert.equal(d.querySelector("#agents"), null, "no run ever: no Agents panel");
+
+  data.projectBudget = { budget: 1000000, spent: 250000 };
+  d = loadPage(render(data)).document;
+  assert.ok(d.querySelector("#limits").textContent.includes("250.0k / 1.00M"));
+
+  data.run = runFixture();
+  data.runSessions = [{ key: "s1", role: "reviewer", task: "001", model: "opus", effort: "high", live: true, tools: [{ at: "x", tool: "Read", target: "src/a.js", ok: null }], startedAt: null, deadline: null, maxUsd: null }];
+  d = loadPage(render(data, { live: true })).document;
+  const lim = d.querySelector("#limits").textContent;
+  assert.ok(lim.includes("441.0k / 2.00M") && lim.includes("54%"), "run budget in tokens and the 5-hour window");
+  assert.equal(d.querySelector("#nextstep"), null, "a run is going: no next step");
+  assert.ok(d.querySelector("#agents").textContent.includes("Read src/a.js"));
+  assert.ok(d.querySelector("#pulse").textContent.includes("REVIEW"));
+});
+
+test("overview Waiting on you: answer and decision post through the page's actions", async (t) => {
+  const data = collect(project(t));
+  data.run = { ...runFixture(), autoDecisions: [{ id: "D-001", task: "001", choice: "Keep both", state: "pending" }] };
+  const p = loadPage(render(data, { live: true }));
+  const w = p.document.querySelector("#v-overview #wait");
+  assert.ok(w.textContent.includes("Which export format?") && w.textContent.includes("Keep both"));
+  w.querySelector('[data-qa="Q-01"]').value = "CSV";
+  w.querySelector('[data-qsend="Q-01"]').click();
+  await new Promise((r) => setImmediate(r));
+  w.querySelector('[data-dv="approve"]').click();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(p.fetches.map((f) => [f.url, f.body]), [["api/answer", { q: "Q-01", text: "CSV" }], ["api/decision", { id: "D-001", verdict: "approve" }]]);
 });

@@ -218,3 +218,14 @@ test("ask after 3 is the owner's choice once the config names an effort", () => 
   const r = validateConfig({ schemaVersion: 1, routing: { low: { implementer: { agent: "builder", model: "sonnet", effort: "medium" } } }, escalation: { askOwnerAfterFixRounds: 3 } });
   assert.equal(r.config.escalation.askOwnerAfterFixRounds, 3);
 });
+
+test("dashboard.address: default, accepted value and refused values", () => {
+  assert.equal(validateConfig({ schemaVersion: 1 }).config.dashboard.address, "");
+  assert.equal(validateConfig({ schemaVersion: 1, dashboard: { address: "sir" } }).config.dashboard.address, "sir");
+  assert.equal(validateConfig({ schemaVersion: 1, dashboard: { address: "x".repeat(24) } }).ok, true);
+  for (const bad of ["x".repeat(25), "a\nb", "a\u0007b", 5]) {
+    const r = validateConfig({ schemaVersion: 1, dashboard: { address: bad } });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /dashboard\.address/);
+  }
+});

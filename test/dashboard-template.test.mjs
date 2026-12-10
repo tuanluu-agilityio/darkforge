@@ -9,6 +9,7 @@ import { applyInit } from "../scripts/lib/init.mjs";
 import { writeState } from "../scripts/lib/state.mjs";
 import { collect, render } from "../scripts/lib/dashboard.mjs";
 import { loadPage } from "./helpers/dom-stub.mjs";
+import { MARKUP, scenario } from "./helpers/dashboard-scenarios.mjs";
 
 const EVIL = "</script><img src=x onerror=alert(1)>";
 const TPL = () => fs.readFileSync(new URL("../templates/dashboard.html", import.meta.url), "utf8");
@@ -724,4 +725,123 @@ test("project: title, ring with one node per phase, roadmap, D.R.A.C.O. log, run
   p.update(data);
   assert.equal(V.querySelector("svg.ring"), svg, "same ring");
   assert.ok(svg.textContent.includes("2/3"), svg.textContent);
+});
+
+// ---------------- Parity with the old dashboard (Task 12, spec §6) ----------------
+/** The hud-full scenario; `edit(run)` rewrites run.json first, `extra` lines go to the end of the run's event log. */
+function hudFull(t, edit, extra = []) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "df hud full "));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  applyInit(root, { config: { project: { name: "notes-app", ownerLanguage: "en" } } });
+  scenario(root, "hud-full");
+  const runFile = path.join(root, ".darkforge", "run.json");
+  if (edit) fs.writeFileSync(runFile, JSON.stringify(edit(JSON.parse(fs.readFileSync(runFile, "utf8")))));
+  for (const e of extra) fs.appendFileSync(path.join(root, ".darkforge", "runs", "r1.jsonl"), JSON.stringify(e) + "\n");
+  return root;
+}
+const txt = (d, sel) => {
+  const el = d.querySelector(sel);
+  assert.ok(el, sel + " is on the page");
+  return el.textContent;
+};
+const has = (d, sel, ...samples) => {
+  const s = txt(d, sel);
+  for (const x of samples) assert.ok(s.includes(x), `${JSON.stringify(x)} in ${sel}: ${s}`);
+};
+
+test("parity: every item of the old dashboard renders from the hud-full scenario (spec §6)", (t) => {
+  const root = hudFull(t);
+  const data = collect(root);
+  const stat = loadPage(render(data)).document;
+  const p = loadPage(render(data, { live: true }));
+  const d = p.document;
+
+  // Project name, phase picker
+  has(d, "#proj", "notes-app");
+  assert.ok(d.querySelector('#v-tasks [data-ph="3"]'), "phase chip on Tasks");
+  // Live / snapshot label, last update
+  has(stat, "#cst", "SNAPSHOT");
+  has(stat, "#footR", "READ-ONLY SNAPSHOT");
+  has(d, "#cst", "LIVE");
+  has(d, "#footR", "UPDATED");
+  // Run controls and the gear
+  assert.deepEqual(d.querySelectorAll("#ctl [data-act]").map((b) => b.dataset.act), ["run-next", "run-phase", "run-project", "stop"]);
+  assert.ok(d.querySelector("#runBudget") && d.querySelector("#runPush"));
+  // Phase rail: the ring's outer arc, the phase chain with the phase review, the Tasks phase chips
+  const arc = d.querySelectorAll("#v-overview svg.ring text").map((x) => x.textContent);
+  for (const id of ["T31", "T32", "T33", "T34"]) assert.ok(arc.includes(id), id + " on the outer arc");
+  has(d, "#chain", "T31", "MERGED", "T32", "REVIEW r2", "phase review");
+  // Running task pipeline: steps, fix why, activity line
+  has(d, "#pulse", "IMPLEMENT", "GATE", "DECIDE", "REVIEW r2", "FIX ×1", "FINISH");
+  has(d, "#tdetail", "T32", "same-line edits drop the second writer", "conflict marker kept in output");
+  has(d, "#feed", "PASS", "2 findings", "Grep");
+  // Next-task command to copy (Tasks detail; the Overview Next step is checked once the run ended)
+  has(d, "#tdetail", "/darkforge:next-task");
+  // Waiting on you: Q-NN and D-NN, on the Overview and on Approvals
+  has(d, "#v-overview #wait", "Q-01", "D-007", "Last writer wins per paragraph");
+  has(d, "#v-approvals", "Q-01", "D-007", "Keep both on a same-line conflict");
+  // Next step: where we are and next, on the Project tab
+  has(d, "#pwhere", "T31 merged", "T33 Stop reasons once T32 is merged.");
+  // Tokens & cost: totals, by model, by kind, cost kinds, the ledger note
+  has(d, "#ktot", "720.0k");
+  has(d, "#kbm", "claude-opus-5-5", "claude-sonnet-5-5");
+  has(d, "#kbk", "subagents", "cache read");
+  has(d, "#knote", "Best effort, not a bill.");
+  // All tasks table with filters
+  assert.deepEqual(d.querySelectorAll("#v-tasks tr[data-tk]").map((r) => r.dataset.tk), ["T31", "T32", "T33", "T34"]);
+  assert.ok(d.querySelectorAll("#v-tasks [data-f]").length >= 3, "filter chips");
+  // Sessions
+  assert.deepEqual(d.querySelectorAll("#v-sessions [data-sk]").map((r) => r.dataset.sk), ["k5", "k4", "k3", "k2", "k1"]);
+  has(d, "#scard", "claude-opus-5-5/high");
+  // Decisions and backlog
+  has(d, "#aplog", "Use SSE for live updates");
+  has(d, "#apback", "Export notes to PDF");
+  // Drawer details: the task (acceptance, tests), the phase review command, the roadmap
+  has(d, "#tdetail", "works", "tests");
+  has(d, "#v-tasks", "/darkforge:phase-review");
+  has(d, "#prm", "Phase 3", "R3", "depends on 2");
+  // Footer: plugin version, generated at
+  has(d, "#footL", "PLUGIN", "GENERATED", data.generatedAt.slice(0, 10));
+  // Quota with reset time: Overview Limits, Tokens usage windows
+  has(d, "#limits", "54%", "resets");
+  has(d, "#kwin", "54%", "20%");
+  // Skipped tasks: a state chip on Tasks and the row's state
+  assert.ok(d.querySelector('#v-tasks [data-f="skipped"]'), "skipped filter chip");
+  has(d, '#v-tasks tr[data-tk="T34"]', "SKIPPED", "Q-01");
+  // Failure banner
+  p.fail("collect failed: boom");
+  has(d, "#fail", "collect failed: boom");
+
+  // Markup in project text stays text on every tab (Review Focus 3)
+  for (const page of [stat, d]) {
+    assert.equal(page.querySelectorAll("img").length, 0, "no element from project text");
+    has(page, '#v-tasks tr[data-tk="T34"]', "Export " + MARKUP);
+    has(page, "#v-approvals", "Keep " + MARKUP + " in exports?");
+    has(page, "#prm", "Run engine " + MARKUP);
+    has(page, "#pcl", "NOTE phase 3: " + MARKUP);
+    has(page, "#stx", `src/${MARKUP}.ts`);
+  }
+});
+
+test("parity: stalled run, waiting until, run result and a follow-up package", (t) => {
+  // Stalled: the top bar warns
+  const stalled = collect(hudFull(t));
+  stalled.run.stalled = true;
+  has(loadPage(render(stalled)).document, "#runid", "STALLED");
+  // Waiting until: the top bar and the Project run panel
+  const at = new Date(Date.now() + 90 * 60000).toISOString();
+  const w = loadPage(render(collect(hudFull(t, (r) => ({ ...r, status: "waiting", waitUntil: at }))))).document;
+  has(w, "#runid", "WAITING UNTIL");
+  has(w, "#prun", "WAITING UNTIL");
+  // Run result: an ended run shows its status, reason and summary in Waiting on you, and the Next step comes back
+  const ended = (status) => hudFull(t, (r) => ({ ...r, status, reason: "stopped by the owner", endedAt: new Date().toISOString(), current: null }));
+  let d = loadPage(render(collect(ended("stopped")))).document;
+  has(d, "#v-overview #wait", "STOPPED", "r1", "stopped by the owner", "Stopped by the owner after T32.");
+  has(d, "#nextstep", "/clear", "/darkforge:next-task", "T33 Stop reasons once T32 is merged.");
+  d = loadPage(render(collect(ended("done")))).document;
+  has(d, "#v-overview #wait", "DONE", "Stopped by the owner after T32.");
+  // A follow-up package being written: Waiting on you says for which decision
+  const pkg = { at: new Date().toISOString(), task: null, step: "package", role: "package-writer", kind: "tool", tool: "Write", target: "docs/tasks/012-x.md", ok: null, firstLine: null };
+  d = loadPage(render(collect(hudFull(t, (r) => ({ ...r, current: null }), [pkg])))).document;
+  has(d, "#v-overview #wait", "D-006");
 });

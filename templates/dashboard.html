@@ -227,7 +227,7 @@ const TT={
  spend:["Spend · this phase","Chi phí · phase này"],tokens:["tokens","token"],noTokens:["No tokens recorded yet.","Chưa ghi nhận token nào."],byModel:["By model, all tasks","Theo model, mọi task"],total:["TOTAL","TỔNG"],
  agents:["Agents","Tác tử"],working:["WORKING","ĐANG LÀM"],idleT:["IDLE","NGHỈ"],noSessions:["No sessions yet.","Chưa có phiên nào."],lastW:["last","cuối"],
  activity:["Activity","Hoạt động"],noActivity:["Nothing has happened yet.","Chưa có hoạt động nào."],
- nextStep:["Next step","Bước tiếp"],where:["Where we are","Đang ở đâu"],nextH:["Next","Tiếp theo"],runEnded:["The run ended","Run đã dừng"],
+ nextStep:["Next step","Bước tiếp"],where:["Where we are","Đang ở đâu"],nextH:["Next","Tiếp theo"],runEnded:["The run ended","Run đã dừng"],pkgW:["Writing a follow-up package for decision {d}","Đang viết package follow-up cho quyết định {d}"],stalledT:["STALLED","ĐỨNG YÊN"],
  tasksP:["Tasks","Task"],taskDetail:["Task detail","Chi tiết task"],fAll:["ALL","TẤT CẢ"],stRun:["RUNNING","ĐANG CHẠY"],depMap:["DEPENDENCY MAP","BẢN ĐỒ PHỤ THUỘC"],
  thTask:["TASK","TASK"],thTitle:["TITLE","TIÊU ĐỀ"],thState:["STATE","TRẠNG THÁI"],thRisk:["RISK","RỦI RO"],thImpl:["IMPLEMENTER","NGƯỜI LÀM"],thRev:["REVIEWER","NGƯỜI REVIEW"],thDeps:["DEPS","PHỤ THUỘC"],thRounds:["ROUNDS","VÒNG"],thTokens:["TOKENS","TOKEN"],
  noTasksYet:["No tasks yet: phase {n}'s plan is written when the phase is reached.","Chưa có task: kế hoạch của phase {n} được viết khi tới phase này."],noMatch:["No tasks match this filter.","Không có task nào khớp bộ lọc."],
@@ -611,11 +611,14 @@ function activityPanel(){
   return {id:"feed",cls:"feed",t:T("activity"),h:272,tag:LIVE?`<span class="tag"><span class="led pulse" style="width:5px;height:5px"></span>${esc(T("live"))}</span>`:tag(ev.length+"","dim"),
     b:shown.length?each(shown,e=>`<div class="e" data-key="${esc(e.key)}"><span class="t">${esc(e.at?clock(e.at):"")}</span><span>${raw(e.h)}</span></div>`):`<div class="sec body">${esc(T("noActivity"))}</div>`};
 }
+/* the last run's result until the next run starts: status, reason, when it ended, tokens and its summary; a run that
+   ended without finishing needs the owner, a finished one does not */
 function waitPanel(w){
-  const r=DATA.run,stopped=r&&!r.active&&["stopped","crashed","stale"].includes(r.status);
-  const stop=stopped?`<div class="card need" data-key="stop"><div><span class="${esc(r.status==="stopped"?"amb":"red")}">${esc(T("runEnded"))} · ${esc(String(r.status).toUpperCase())}</span> <span class="sec">· ${esc(r.id)}</span></div>${when(r.reason,`<div class="q">${esc(r.reason)}</div>`)}</div>`:"";
-  const n=w.n+(stopped?1:0);
-  return {id:"wait",t:T("waiting"),cls:n?"need":"",tag:tag(n+" "+T("pending"),n?"amb":"dim"),b:stop+w.h||`<div class="sec body">${esc(T("nothingWaits"))}</div>`};
+  const r=DATA.run,ended=!!r&&!running()&&!!r.status,ok=ended&&r.status==="done";
+  const stop=ended?`<div class="card${when(!ok," need")}" data-key="stop"><div><span class="${esc(ok?"mid":r.status==="stopped"||r.status==="blocked"?"amb":"red")}">${esc(T("runEnded"))} · ${esc(String(r.status).toUpperCase())}</span> <span class="sec">· ${esc(r.id)}${when(atMs(r.endedAt)," · "+esc(clock(atMs(r.endedAt))))} · ${esc(k(r.spent))} ${esc(T("tokens"))}</span></div>${when(r.reason,`<div class="q">${esc(r.reason)}</div>`)}${when(r.summary,`<div class="body pre sec" style="font-size:12px;max-height:84px;overflow:auto">${esc(r.summary)}</div>`)}</div>`:"";
+  const f=DATA.flow,pkg=running()&&f&&f.mode==="package"&&r.followUp?`<div class="card" data-key="pkg"><span class="ac">▸</span> <span class="body">${esc(T("pkgW").replace("{d}",r.followUp))}</span></div>`:"";
+  const n=w.n+(ended&&!ok?1:0);
+  return {id:"wait",t:T("waiting"),cls:n?"need":"",tag:tag(n+" "+T("pending"),n?"amb":"dim"),b:pkg+stop+w.h||`<div class="sec body">${esc(T("nothingWaits"))}</div>`};
 }
 function nextPanel(){
   if(running())return null;
@@ -743,7 +746,7 @@ function renderTasks(){
   const panel=(b,narrow)=>pn({key:"tasks",id:"tlist",x:32,y:84,w:narrow?880:1376,h:788,t:T("tasksP"),tag:chips,b,d:.1});
   if(!ph){patch(vb("tasks"),panel(`<div class="body sec" style="font-size:14px">${esc(T("noPhase"))}</div><div class="cmd">/darkforge:plan-phase</div>`,false));return;}
   const tasks=(ph.tasks||[]).filter(t=>t&&t.id),sts=new Map(tasks.map(t=>[t.id,taskState(t,w)]));
-  const head=`<div class="body mid" style="font-size:13px;margin-bottom:8px">${esc(T("phase"))} ${esc(ph.n)} · ${esc(ph.title||"")} · <span class="${esc(ph.status==="active"?"ac":"sec")}">${esc(ph.status==="done"?T("phDone"):ph.status==="active"?T("phActive"):T("phPlanned"))}</span> · ${esc(T("phaseReview"))} <span class="${esc(ph.review==="changes required"?"red":"sec")}">${esc(ph.review==="done"?T("stDone"):ph.review==="changes required"?T("stChanges"):"—")}</span> <span class="sec">· ${esc(ph.file||"")}</span></div>`;
+  const head=`<div class="body mid" style="font-size:13px;margin-bottom:8px">${esc(T("phase"))} ${esc(ph.n)} · ${esc(ph.title||"")} · <span class="${esc(ph.status==="active"?"ac":"sec")}">${esc(ph.status==="done"?T("phDone"):ph.status==="active"?T("phActive"):T("phPlanned"))}</span> · ${esc(T("phaseReview"))} <span class="${esc(ph.review==="changes required"?"red":"sec")}">${esc(ph.review==="done"?T("stDone"):ph.review==="changes required"?T("stChanges"):"—")}</span>${when(!ph.reviewed,` <span class="sec">· /darkforge:phase-review</span>`)} <span class="sec">· ${esc(ph.file||"")}</span></div>`;
   if(!tasks.length){patch(vb("tasks"),panel(head+`<div class="body sec" style="font-size:14px;padding:60px 20px;text-align:center">${esc(T("noTasksYet").replace("{n}",ph.n))}</div>`,false));return;}
   if(!FILTERS.includes(selF))selF="all";
   if(!selT||!tasks.some(t=>t.id===selT))selT=null;
@@ -1055,7 +1058,10 @@ function paintFrame(){
   document.querySelectorAll("[data-tt]").forEach(el=>{el.title=T(el.dataset.tt);});
   $("lang").textContent=lang==="vi"?"VI":"EN";
   $("proj").textContent=String(DATA.project??"");
-  const r=DATA.run;$("runid").textContent=r&&r.id?T("run")+" "+r.id:T("noRun");
+  /* the run id, with a warning when the run is stalled or waits for its usage window */
+  const r=DATA.run,ri=$("runid"),rw=!!r&&running()&&r.status==="waiting",rs=!!r&&running()&&!rw&&r.stalled===true;
+  ri.textContent=r&&r.id?[T("run")+" "+r.id,rw?T("waitUntil").replace("{t}",waitAt()||"—"):rs?T("stalledT"):""].filter(Boolean).join(" · "):T("noRun");
+  ri.classList.toggle("amb",rw||rs);
   $("online").textContent=(DATA.runSessions||[]).filter(s=>s&&s.live).length+" "+T("liveN");
   const n=waitCards("nb").n,nb=$("nb");nb.textContent=String(n);nb.hidden=n===0;
   $("footL").textContent=["DARKFORGE",T("plugin")+" "+String(DATA.plugin??"?"),T("generated")+" "+String(DATA.generatedAt??"").slice(0,19).replace("T"," ")+" UTC"].join(" · ");

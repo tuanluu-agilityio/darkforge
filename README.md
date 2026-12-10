@@ -132,9 +132,11 @@ flowchart LR
 ```
 
 - The model and its effort come from `routing.<risk>` in `.darkforge/config.json`; a task that touches a `riskAreas` path is always `high`. Banned models are blocked by a hook.
+- Default effort (implementer/reviewer): `low` risk medium/medium, `medium` risk medium/high, `high` risk high/high. Configs written by 0.11.0 get these on their own; entries you changed are kept. See [docs/config.md](docs/config.md).
 - The gate runs once after each implementer round, before the review: a failing gate goes straight to a fix round, and the reviewer gets the result instead of running it. `task finish` still gates the merge commit.
 - After `escalation.raiseAfterFixRounds` fix rounds the implementer's effort is raised one level, one round later its model one tier; after `escalation.askOwnerAfterFixRounds` (default 4) the owner is asked.
-- Each unattended session is told its start time, deadline and dollar cap, so it can commit working code in time.
+- Each unattended session is told its start time, deadline and dollar cap, so it can commit working code in time; a read-only reviewer is told to report in time.
+- A run session's first answer is its report. A session still running a minute after it is stopped, so a late background task can no longer replace the report.
 - Decide runs only in unattended runs with `run.autonomy` `"decide-safe"`. Its decisions are recorded as `D-NNN (auto, pending owner)`, and you approve or reject them on the dashboard. A question that is not safe to decide, or that touches the spec's "Never decide alone" list, becomes `Q-NN`, and the task waits for you.
 - When the reviewer flags a security risk the task's risk level did not predict (`ESCALATE: security`), a `security-reviewer` session reviews the task once before the merge, in every run mode. Its blocking defects go through the fix rounds.
 - `should-fix` review items do not block; they go to `memory-bank/backlog.md`.

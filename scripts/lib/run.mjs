@@ -27,7 +27,7 @@ import {
 } from "./runmemory.mjs";
 import { pruneRuns, runSession as realRunSession } from "./session.mjs";
 import { readState, writeState } from "./state.mjs";
-import { DIRTY_PATHSPEC, gateNotConfigured, runGate } from "./gate.mjs";
+import { DIRTY_PATHSPEC, gateNotConfigured, runGateAsync } from "./gate.mjs";
 import { sweepTemp } from "./atomic.mjs";
 import { HEARTBEAT_MS, isActive, localTime, pidAlive, readRun, restartPending, runLock, runView, writeRun } from "./runfile.mjs";
 
@@ -812,18 +812,22 @@ export async function runEngine(root, opts = {}, deps = {}) {
 
     /**
      * Node runs the gate on the implementer's work before any review, once per round; reviewers no longer run it.
-     * Not recorded in gate.json: task finish runs its own gate on the merge commit. The note travels in run.current so
-     * a review continued after a stop still has it.
+     * Not recorded in gate.json: task finish runs its own gate on the merge commit. Async, with the session timeout, so
+     * the heartbeat and the owner's requests go on during a slow gate. The note travels in run.current with the commit
+     * it was made on, so a review continued after a stop still has it, and never for code the gate has not seen.
      */
     const passMarker = config.gate.successMarker.trim();
-    const nodeGate = () => {
-      const g = runGate(root, { record: false });
+    const headNow = () => git1(["rev-parse", "HEAD"]).stdout.trim();
+    const nodeGate = async () => {
+      cur({ gateNote: null, gateHead: null });
+      const g = await runGateAsync(root, { record: false, timeoutMs: config.run.sessionTimeoutMinutes * 60_000 });
       if (!g.ok) return { ok: false, lines: g.output.split(/\r?\n/).filter((l) => l.trim()).slice(-20) };
-      const note = `The gate passed on ${git1(["rev-parse", "--short", "HEAD"]).stdout.trim()}: ${passMarker}.`;
-      cur({ gateNote: note });
+      const head = headNow();
+      const note = `The gate passed on ${head.slice(0, 7)}: ${passMarker}.`;
+      cur({ gateNote: note, gateHead: head });
       return { ok: true, note };
     };
-    const gateNote = () => run.current?.gateNote ?? "";
+    const gateNote = () => (run.current?.gateNote && run.current.gateHead === headNow() ? run.current.gateNote : "");
     /** A whole review's prompt: the dispatch, then the gate result it must not repeat. */
     const fullPrompt = (by) => (gateNote() ? `${by.prompt} ${gateNote()} Do not run it again.` : by.prompt);
 
@@ -996,7 +1000,7 @@ ${NEVER}` : DECIDER,
       if (notes.length) save({ rejectNotes: { ...run.rejectNotes, [id]: run.rejectNotes[id].filter((n) => !notes.includes(n)) } });
       const since = carry?.since ?? prevHead;
       const defects = carry ? carry.defects : lines;
-      const g = nodeGate();
+      const g = await nodeGate();
       if (!g.ok) return fixRound(g.lines, by, [], { since, defects });
       const last = run.current?.[by.key] ?? null;
       if (!last || !defects.length) return review(by, last);
@@ -1005,7 +1009,7 @@ ${NEVER}` : DECIDER,
 
     /** The first review of the implementer's work, once Node's gate passed; a failing gate is a fix round instead. */
     async function firstReview() {
-      const g = nodeGate();
+      const g = await nodeGate();
       return g.ok ? review() : fixRound(g.lines, general, [], { since: null, defects: [] });
     }
 

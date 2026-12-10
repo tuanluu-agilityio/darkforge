@@ -395,6 +395,33 @@ test("a fix whose gate fails is checked by the gate again, and the review re-che
   assert.match(s.calls[4].prompt, /src\/one\.js:3/, "the review defects are re-checked after the gate fix");
 });
 
+test("a run stopped during a fix session gates the fix before its review", async (t) => {
+  const root = project(t);
+  fs.writeFileSync(path.join(root, "check.js"), 'const fs=require("fs"); if (fs.existsSync(".darkforge/offsets/gate-fail")) { console.log("CHECK FAILED: lint"); process.exit(1) } console.log("ALL CHECKS PASSED")\n');
+  git(root, "commit", "-qam", "gate script");
+  let reviews = 0;
+  const flag = path.join(root, ".darkforge", "offsets", "gate-fail");
+  const s = sessions((o, n, r) => {
+    if (o.step === "review") return { reportText: ++reviews === 1 ? CHANGES : APPROVED };
+    if (o.step === "fix") {
+      // The fix breaks the gate with a new commit, then the session hits the usage limit.
+      git(r, "commit", "-q", "--allow-empty", "-m", "fix that breaks the gate");
+      fs.mkdirSync(path.dirname(flag), { recursive: true });
+      fs.writeFileSync(flag, "");
+      return { limitHit: true };
+    }
+    return {};
+  });
+  assert.equal((await runEngine(root, { once: true }, deps(s))).reason, "usage limit");
+  const s2 = sessions((o) => {
+    if (o.step === "fix") fs.rmSync(flag, { force: true });
+    return {};
+  });
+  await runEngine(root, { once: true }, deps(s2));
+  assert.equal(s2.lines()[0], "fix 001", "the resumed fix went to review without Node's gate");
+  assert.match(s2.calls[0].prompt, /CHECK FAILED: lint/);
+});
+
 test("review prompts carry the gate result and never ask for the gate", async (t) => {
   const root = project(t);
   let reviews = 0;

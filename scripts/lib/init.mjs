@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_CONFIG, validateConfig } from "./config.mjs";
+import { DEFAULT_CONFIG, legacyEffort, validateConfig } from "./config.mjs";
 
 const TEMPLATES = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "templates");
 const BEGIN = "<!-- darkforge:begin -->";
@@ -94,8 +94,23 @@ export function applyInit(root, answers = {}) {
     return true;
   };
 
-  const base = readConfigFile(root) ?? clone(DEFAULT_CONFIG);
-  const valid = validateConfig(deepMerge(base, answers.config ?? {}));
+  const fromFile = readConfigFile(root);
+  const base = fromFile ?? clone(DEFAULT_CONFIG);
+  const answered = deepMerge(base, answers.config ?? {});
+  // A new project's base carries the default efforts: a routing entry given without one (saved defaults from 0.11.0)
+  // must not inherit them unless it still is the 0.11.0 default, as validateConfig rules for a config file.
+  if (!fromFile) {
+    for (const [risk, roles] of Object.entries(isObj(answers.config?.routing) ? answers.config.routing : {})) {
+      for (const [role, entry] of Object.entries(isObj(roles) ? roles : {})) {
+        const target = answered.routing?.[risk]?.[role];
+        if (!isObj(entry) || Object.hasOwn(entry, "effort") || !isObj(target)) continue;
+        const effort = legacyEffort(risk, role, target);
+        if (effort) target.effort = effort;
+        else delete target.effort;
+      }
+    }
+  }
+  const valid = validateConfig(answered);
   if (!valid.ok) throw new Error(`${valid.error}. Nothing was written`);
   const config = valid.config;
   const createGate = answers.createGate === true;

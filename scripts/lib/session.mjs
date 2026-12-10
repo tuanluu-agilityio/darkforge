@@ -75,12 +75,14 @@ function clock(d) {
  * The real limits a session runs under, for its system prompt; "" when there are none. Node still enforces them:
  * this only lets the session plan its work around them instead of being cut off unawares.
  */
-export function limitsText({ start, timeoutMinutes = 0, maxUsd = 0 }) {
+export function limitsText({ start, timeoutMinutes = 0, maxUsd = 0, readOnly = false }) {
   if (!(timeoutMinutes > 0) && !(maxUsd > 0)) return "";
   const parts = [`Started: ${clock(start)}.`];
   if (timeoutMinutes > 0) parts.push(`Deadline: ${clock(new Date(start.getTime() + timeoutMinutes * 60_000))}.`);
   if (maxUsd > 0) parts.push(`Budget: $${maxUsd}.`);
-  return ["## Limits of this session", parts.join(" "), "Use what the task needs. Commit work that passes its tests before the deadline."].join("\n");
+  // A read-only session must change nothing: told to commit, a reviewer's commit is undone and its review does not count.
+  const last = readOnly ? "Use what the task needs. Report before the deadline." : "Use what the task needs. Commit work that passes its tests before the deadline.";
+  return ["## Limits of this session", parts.join(" "), last].join("\n");
 }
 
 /**
@@ -226,7 +228,7 @@ export async function runSession(root, opts, deps = {}) {
   const policy = fs.readFileSync(path.join(PLUGIN_ROOT, "templates", "run-policy.md"), "utf8");
   const body = opts.agent ? agentBody(opts.agent) : String(opts.systemText ?? "");
   const timeoutMs = opts.timeoutMs ?? config.run.sessionTimeoutMinutes * 60_000;
-  const limits = limitsText({ start: now(), timeoutMinutes: timeoutMs / 60_000, maxUsd: config.run.sessionMaxUsd });
+  const limits = limitsText({ start: now(), timeoutMinutes: timeoutMs / 60_000, maxUsd: config.run.sessionMaxUsd, readOnly: !!opts.readOnly });
   fs.writeFileSync(systemFile, `${body}\n\n${policy}${limits ? `\n\n${limits}` : ""}`);
   const userPlugins = deps.userPlugins ?? readEnabledPlugins(root);
   fs.writeFileSync(settingsFile, JSON.stringify(runSettings(config, { userPlugins }), null, 2));

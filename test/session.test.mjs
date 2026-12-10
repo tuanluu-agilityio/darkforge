@@ -53,6 +53,12 @@ test("limitsText names start, deadline and budget in local time", () => {
   assert.equal(limitsText({ start, timeoutMinutes: 0, maxUsd: 0 }), "");
 });
 
+test("a read-only session is never told to commit", () => {
+  const text = limitsText({ start: new Date(), timeoutMinutes: 45, maxUsd: 0, readOnly: true });
+  assert.doesNotMatch(text, /[Cc]ommit/);
+  assert.match(text, /Report before the deadline\./);
+});
+
 test("readOnly disallows edit tools, as the last flag", () => {
   const a = sessionArgs({ prompt: "p", model: "m", systemFile: "s", settingsFile: "t", readOnly: true });
   assert.deepEqual(a.slice(-5), ["--disallowedTools", "Edit", "Write", "NotebookEdit", "MultiEdit"]);

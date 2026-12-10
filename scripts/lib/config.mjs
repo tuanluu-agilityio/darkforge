@@ -153,6 +153,16 @@ function checkElements(config, errors) {
   }
 }
 
+/**
+ * The effort an override's routing entry should get when it names none: the new default when it equals the 0.11.0
+ * default for its risk, else undefined (the model's default). For init, whose base already carries default efforts.
+ */
+export function legacyEffort(risk, role, entry) {
+  const old = OLD_ROUTING[risk]?.[role];
+  if (!old || !isObj(entry)) return undefined;
+  return entry.agent === old[0] && entry.model === old[1] ? DEFAULT_CONFIG.routing[risk][role].effort : undefined;
+}
+
 /** Bring a config written by 0.11.0 to the new defaults; leave what its owner chose alone. */
 function migrateLegacy(parsed, config) {
   for (const risk of RISKS) {

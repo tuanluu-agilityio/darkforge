@@ -421,6 +421,8 @@ function greeting(){
 }
 /* ---------- Overview: greeting, core ring with live handoff beams, side panels ---------- */
 /* the phase with n === current (current is a phase number) */
+/* run.skipped holds {task, reason, q} */
+const skippedOf=id=>((DATA.run&&DATA.run.skipped)||[]).find(x=>x&&(x.task??x)===id)||null;
 const curPhase=()=>(DATA.phases||[]).find(p=>p&&p.n===DATA.current)||null;
 const stepLabel=(step,round)=>{const s=String(step??"").toUpperCase();return s&&(s==="REVIEW"||s==="FIX")&&round>0?s+" r"+round:s;};
 const atMs=a=>{const t=Date.parse(a??"");return isFinite(t)?t:null;};
@@ -438,8 +440,7 @@ const MAX_FEED=10;
 let OV=null;const drawn=new Set();let drawnInit=false;
 function ovRing(sect,ph,w,need){
   const tasks=ph?ph.tasks||[]:[],merged=tasks.filter(t=>t.status==="done").length;
-  const skipped=(DATA.run&&DATA.run.skipped)||[];
-  const outer=tasks.map(t=>({id:t.id,l:t.id,st:t.status==="done"||t.status==="pending"?"d":w&&w.task===t.id||t.status==="run"?"n":t.status==="blocked"||skipped.includes(t.id)?"b":"q"}));
+  const outer=tasks.map(t=>({id:t.id,l:t.id,st:t.status==="done"||t.status==="pending"?"d":w&&w.task===t.id||t.status==="run"?"n":t.status==="blocked"||skippedOf(t.id)?"b":"q"}));
   const ag=DATA.run&&DATA.run.current&&DATA.run.current.agent;
   const act=w?w.step==="review"?"reviewer":w.step==="decide"?"decider":w.step==="package"?"manager":w.step==="finish"?"memory":"implementer":null;
   const nodes=[["chief",DRACO],["manager","MANAGER"],["implementer",ag?String(ag).toUpperCase():"IMPLEMENTER"],["gate","GATE"],["reviewer","REVIEWER"],["decider","DECIDER"],["owner","OWNER"],["memory","MEMORY"]]
@@ -491,11 +492,11 @@ function limitsPanel(){
 }
 function chainPanel(ph,w){
   if(!ph)return null;
-  const raises=DATA.effortRaises||[],skipped=(DATA.run&&DATA.run.skipped)||[],it=DATA.flow&&DATA.flow.items&&DATA.flow.items[0]&&DATA.flow.items[0].who;
+  const raises=DATA.effortRaises||[],it=DATA.flow&&DATA.flow.items&&DATA.flow.items[0]&&DATA.flow.items[0].who;
   const rows=(ph.tasks||[]).map(t=>{
     const now=w&&w.task===t.id,st=t.status;
-    const s=now?"n":st==="done"||st==="pending"?"d":st==="blocked"||skipped.includes(t.id)?"b":"q";
-    const label=now?w.label:st==="done"?T("stMerged"):st==="pending"?T("stPending"):st==="blocked"?T("stBlocked"):skipped.includes(t.id)?T("stSkipped"):T("stQueued");
+    const s=now?"n":st==="done"||st==="pending"?"d":st==="blocked"||skippedOf(t.id)?"b":"q";
+    const label=now?w.label:st==="done"?T("stMerged"):st==="pending"?T("stPending"):st==="blocked"?T("stBlocked"):skippedOf(t.id)?T("stSkipped"):T("stQueued");
     const model=now&&it&&it.model?me(it.model,it.effort):esc(t.implementer||"");
     const up=raises.find(x=>x&&x.task===t.id);
     return `<div class="r" data-key="t:${esc(t.id)}" style="grid-template-columns:44px 1fr auto"><span class="${esc(s==="n"?"ac":s==="q"?"sec":s==="b"?"amb":"mid")}"><span class="led ${esc(s==="q"?"off":s==="b"?"amb":s==="n"?"pulse":"")}"></span>${esc(t.id)}</span><span class="body" style="font-size:12px${when(s==="q",";color:var(--sec)")}">${esc(t.title)} <span class="sec" style="font-size:9px;font-family:var(--mono)">${raw(model)}</span>${when(up,` <span class="amb" style="font-size:9px">effort↑${when(up&&up.to," "+esc(up&&up.to))}</span>`)}</span><span class="${esc(s==="n"?"ac":s==="b"?"amb":"sec")}">${esc(label)}</span></div>`;
@@ -627,8 +628,6 @@ const FILTERS=["all","run","done","pending","todo","blocked","skipped"];
 const ST_T={run:"stRun",done:"stMerged",pending:"stPending",todo:"stQueued",blocked:"stBlocked",skipped:"stSkipped"};
 const ST_C={run:"ac",done:"mid",pending:"mid",todo:"sec",blocked:"amb",skipped:"amb"};
 const riskC=r=>r==="high"?"red":r==="medium"?"amb":"sec";
-/* run.skipped holds {task, reason, q} */
-const skippedOf=id=>((DATA.run&&DATA.run.skipped)||[]).find(x=>x&&(x.task??x)===id)||null;
 const runTask=id=>((DATA.run&&DATA.run.tasks)||[]).find(x=>x&&x.id===id)||null;
 const curRun=id=>{const c=DATA.run&&DATA.run.current;return c&&c.task===id?c:null;};
 const fixesOf=id=>{const c=curRun(id),r=runTask(id);return (c&&c.fixes&&c.fixes.length?c.fixes:r&&r.fixes)||[];};
@@ -737,7 +736,7 @@ function renderApprovals(){
   const wb=(w.h||`<div class="sec body">${esc(T("nothingWaits"))}</div>`)+when(answered.length,`<div class="h3" data-key="ath">${esc(T("answeredToday"))}</div>`+
     each(answered,x=>`<div class="r" data-key="at:${esc(x.id)}" style="grid-template-columns:44px 1fr"><span class="mid">${esc(x.id)}</span><span class="body" style="font-size:12.5px">${esc(x.text)}</span></div>`));
   const list=r?((r.autoDecisions)||[]).filter(d=>d&&d.state!=="pending"):null;
-  const dec=list&&{key:"apdec",id:"apdec",t:T("runDecs"),tag:tag(list.length+"",list.length?"":"dim"),b:list.length?each(list,d=>`<div class="card" data-key="ad:${esc(d.id)}"><div><span class="ac">${esc(d.id)}</span> <span class="sec">· ${esc(d.task)}</span> ${tag(d.state==="confirmed"?T("kept"):d.state==="rejected"?T("rejectedT"):String(d.state??"").toUpperCase(),d.state==="rejected"?"red":"dim")}</div><div class="q" style="font-size:13.5px">${esc(d.choice)}</div>${when(LIVE&&d.state==="confirmed",`<div class="acts"><button class="btn" data-dv="reject" data-d="${esc(d.id)}">${esc(T("reject"))}</button></div>`)}</div>`):`<div class="sec body">${esc(T("noRunDecs"))}</div>`};
+  const dec=list&&{key:"apdec",id:"apdec",t:T("runDecs"),tag:tag(list.length+"",list.length?"":"dim"),b:list.length?each(list,d=>`<div class="card" data-key="ad:${esc(d.id)}"><div><span class="ac">${esc(d.id)}</span> <span class="sec">· ${esc(d.task)}</span> ${tag(d.state==="confirmed"?T("kept"):d.state==="rejected"?T("rejectedT"):String(d.state??"").toUpperCase(),d.state==="rejected"?"red":"dim")}</div><div class="q" style="font-size:13.5px">${esc(d.choice)}</div></div>`):`<div class="sec body">${esc(T("noRunDecs"))}</div>`};
   const log=decs&&{key:"aplog",id:"aplog",t:T("decLog"),tag:tag("decisions.md","dim"),b:decs.length?each(decs,(x,i)=>`<div class="r" data-key="dl:${esc(x.id)}" style="grid-template-columns:44px 1fr auto${when(i===decs.length-1,";border:0")}"><span class="mid">${esc(x.id)}</span><span class="body" style="font-size:12.5px">${esc(x.text)}</span><span class="sec">${esc(x.date)}</span></div>`):`<div class="sec body">${esc(T("noDecs"))}</div>`};
   const bk=back&&{key:"apback",id:"apback",t:T("backlog"),tag:tag("backlog.md","dim"),b:back.length?each(back,(x,i)=>`<div class="r" style="grid-template-columns:10px 1fr${when(i===back.length-1,";border:0")}"><span class="sec">·</span><span class="body" style="font-size:12.5px">${esc(x)}</span></div>`):`<div class="sec body">${esc(T("noBacklog"))}</div>`};
   /* the change-request panel waits for a data source; the columns close the gap of a hidden panel */

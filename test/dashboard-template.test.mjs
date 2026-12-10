@@ -434,8 +434,8 @@ test("approvals: answer posts {q, text}; reject posts {id, verdict, note}; decis
 
   const rd = A.querySelector("#apdec");
   assert.ok(rd.textContent.includes("Cap 500") && rd.textContent.includes("No lodash") && !rd.textContent.includes("Keep both"), "run decisions after the fact");
-  assert.ok(rd.querySelector('[data-dv="reject"][data-d="D-002"]'), "a kept decision can still be rejected");
-  assert.equal(rd.querySelector('[data-d="D-003"]'), null, "a rejected one cannot");
+  assert.equal(rd.querySelectorAll("[data-dv],textarea").length, 0, "settled decisions are read-only");
+  assert.equal(A.querySelectorAll("[data-dv]").map((b) => b.dataset.d).filter((x) => x !== "D-001").length, 0, "approve/reject only on the pending D-001");
   assert.ok(A.querySelector("#aplog").textContent.includes("Use <b>IndexedDB</b>"));
   assert.ok(A.querySelector("#apback").textContent.includes("Sanitise pasted HTML"));
   assert.ok(A.textContent.includes("CSV only"), "answered today");
@@ -448,4 +448,16 @@ test("approvals: answer posts {q, text}; reject posts {id, verdict, note}; decis
   assert.equal(B.querySelector("#apdec"), null, "no run: no run decisions panel");
   assert.ok(B.querySelector("#aplog").textContent.includes("No decisions recorded."));
   assert.ok(B.querySelector("#apback").textContent.includes("Backlog is empty."));
+});
+
+test("overview: a task in run.skipped ({task, reason, q}) shows as skipped on the ring and in the chain", (t) => {
+  const data = collect(project(t));
+  data.run = { ...runFixture(), active: false, status: "done", current: null, skipped: [{ task: "002", reason: "needs Q-01", q: "Q-01" }] };
+  const d = loadPage(render(data)).document;
+  const row = d.querySelector('#chain [data-key="t:002"]');
+  assert.ok(row.textContent.includes("SKIPPED"), row.textContent);
+  assert.ok(row.querySelector(".led.amb"), "amber like a blocked task");
+  assert.ok(!d.querySelector('#chain [data-key="t:001"]').textContent.includes("SKIPPED"));
+  const arc = d.querySelectorAll("#v-overview svg.ring text").find((x) => x.textContent === "002").previousElementSibling;
+  assert.equal(arc.getAttribute("stroke"), "var(--amb)", "the outer arc of a skipped task is amber");
 });

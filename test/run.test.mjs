@@ -111,7 +111,7 @@ test("implement session gets the package prompt, review is read-only", async (t)
   assert.equal(s.calls[0].agent, "builder");
   assert.equal(s.calls[1].readOnly, true);
   assert.equal(s.calls[1].model, "opus");
-  assert.equal(s.calls[1].prompt, "Review branch task/001-one against docs/tasks/001-one.md. Base ref: main.");
+  assert.match(s.calls[1].prompt, /^Review branch task\/001-one against docs\/tasks\/001-one\.md\. Base ref: main\. The gate passed on [0-9a-f]{7,}: ALL CHECKS PASSED\. Do not run it again\.$/);
 });
 
 test("live pid refuses", async (t) => {
@@ -247,7 +247,7 @@ test("one fix round then approved", async (t) => {
   assert.equal(s.calls[2].resume, "s-implement-001-1");
   assert.match(s.calls[2].prompt, /^Fix these blocking defects:\n- src\/one\.js:3/);
   assert.equal(s.calls[3].resume, "s-review-001-2");
-  assert.match(s.calls[3].prompt, /^Re-check only these defects and the commits after [0-9a-f]{7,}; run the gate once\./);
+  assert.match(s.calls[3].prompt, /^Re-check only these defects and the commits after [0-9a-f]{7,}\. The gate passed on [0-9a-f]{7,}: ALL CHECKS PASSED\./);
   assert.equal(readRun(root).tasks[0].rounds, 1);
 });
 
@@ -338,20 +338,79 @@ test("fix rounds exhausted skips the task", async (t) => {
   assert.match(mbText(root, "activeContext.md"), /\| Q-01 \| .*fix rounds exhausted.* \| 001 \|/);
 });
 
-test("gate failure in finish runs one fix round", async (t) => {
-  const root = project(t);
-  fs.writeFileSync(path.join(root, "check.js"), 'const fs=require("fs"); if (fs.existsSync(".darkforge/offsets/gate-fail")) { console.log("CHECK FAILED: lint"); process.exit(1) } console.log("ALL CHECKS PASSED")\n');
+/**
+ * A gate that fails while .darkforge/offsets/gate-fail exists; with atFinish, only on the memory-bank commit task finish
+ * makes, so Node's gate before the review passes and the one in finish fails. A fix session removes the marker.
+ */
+function gateScript(root, { atFinish = false } = {}) {
+  const when = atFinish ? ' && /memory bank$/.test(require("child_process").execSync("git log -1 --format=%s").toString().trim())' : "";
+  fs.writeFileSync(path.join(root, "check.js"), `const fs=require("fs"); if (fs.existsSync(".darkforge/offsets/gate-fail")${when}) { console.log("CHECK FAILED: lint"); process.exit(1) } console.log("ALL CHECKS PASSED")\n`);
   git(root, "commit", "-qam", "gate script");
   fs.mkdirSync(path.join(root, ".darkforge", "offsets"), { recursive: true });
   fs.writeFileSync(path.join(root, ".darkforge", "offsets", "gate-fail"), "");
-  const s = sessions((o) => {
+  return (o) => {
     if (o.step === "fix") fs.rmSync(path.join(root, ".darkforge", "offsets", "gate-fail"), { force: true });
     return {};
-  });
+  };
+}
+
+test("gate failure in finish runs one fix round", async (t) => {
+  const root = project(t);
+  const s = sessions(gateScript(root, { atFinish: true }));
   const r = await runEngine(root, { once: true }, deps(s));
   assert.equal(r.reason, "task done (once)", JSON.stringify(readRun(root).skipped));
   assert.deepEqual(s.lines(), ["implement 001", "review 001", "fix 001", "review 001"]);
   assert.match(s.calls[2].prompt, /CHECK FAILED: lint/);
+});
+
+test("gate failure before review goes straight to a fix round", async (t) => {
+  const root = project(t);
+  const s = sessions(gateScript(root));
+  const r = await runEngine(root, { once: true }, deps(s));
+  assert.equal(r.reason, "task done (once)", JSON.stringify(readRun(root).skipped));
+  assert.deepEqual(s.lines(), ["implement 001", "fix 001", "review 001"]);
+  assert.match(s.calls[1].prompt, /CHECK FAILED: lint/);
+  assert.match(s.calls[2].prompt, /^Review branch task\/001-one against docs\/tasks\/001-one\.md\. Base ref: main\. The gate passed on [0-9a-f]{7,}: ALL CHECKS PASSED\. Do not run it again\.$/);
+  assert.equal(s.calls[2].resume, null);
+  assert.equal(readRun(root).tasks[0].rounds, 1);
+});
+
+test("a fix whose gate fails is checked by the gate again, and the review re-checks the first defects", async (t) => {
+  const root = project(t);
+  let reviews = 0;
+  let fixes = 0;
+  const s = sessions((o) => {
+    if (o.step === "fix" && ++fixes === 1) {
+      fs.mkdirSync(path.join(root, ".darkforge", "offsets"), { recursive: true });
+      fs.writeFileSync(path.join(root, ".darkforge", "offsets", "gate-fail"), "");
+    }
+    if (o.step === "fix" && fixes === 2) fs.rmSync(path.join(root, ".darkforge", "offsets", "gate-fail"), { force: true });
+    return o.step === "review" ? { reportText: ++reviews === 1 ? CHANGES : APPROVED } : {};
+  });
+  fs.writeFileSync(path.join(root, "check.js"), 'const fs=require("fs"); if (fs.existsSync(".darkforge/offsets/gate-fail")) { console.log("CHECK FAILED: lint"); process.exit(1) } console.log("ALL CHECKS PASSED")\n');
+  git(root, "commit", "-qam", "gate script");
+  await runEngine(root, { once: true }, deps(s));
+  assert.deepEqual(s.lines(), ["implement 001", "review 001", "fix 001", "fix 001", "review 001"]);
+  assert.match(s.calls[3].prompt, /CHECK FAILED: lint/);
+  assert.match(s.calls[4].prompt, /src\/one\.js:3/, "the review defects are re-checked after the gate fix");
+});
+
+test("review prompts carry the gate result and never ask for the gate", async (t) => {
+  const root = project(t);
+  let reviews = 0;
+  const s = sessions((o) => (o.step === "review" ? { reportText: ++reviews === 1 ? CHANGES : APPROVED } : {}));
+  await runEngine(root, { once: true }, deps(s));
+  const prompts = s.calls.filter((c) => c.step === "review").map((c) => c.prompt);
+  assert.match(prompts[0], /The gate passed on [0-9a-f]{7,}: ALL CHECKS PASSED\. Do not run it again\./);
+  assert.match(prompts[1], /^Re-check only these defects and the commits after [0-9a-f]{7,}\. The gate passed on [0-9a-f]{7,}: ALL CHECKS PASSED\./);
+  for (const p of prompts) assert.doesNotMatch(p, /run the gate once/);
+});
+
+test("finish still records the task after Node's gate", async (t) => {
+  const root = project(t);
+  await runEngine(root, { once: true }, deps(sessions()));
+  assert.match(onMain(root, "progress.md"), /\| 001 \| task\/001-one \|.*\| done \|/);
+  assert.equal(fs.existsSync(path.join(root, ".darkforge", "gate.json")) && JSON.parse(fs.readFileSync(path.join(root, ".darkforge", "gate.json"), "utf8")).ok, true);
 });
 
 test("question decided continues the task", async (t) => {
@@ -873,16 +932,8 @@ const reviewers = (general, security = [], other = () => ({})) => {
 const who = (s) => s.calls.map((c) => (isSecurity(c) ? "security" : c.step));
 const once = (root, s) => runEngine(root, { once: true }, deps(s, { warn: () => {} }));
 /** A gate that fails until a fix session removes the marker file. */
-function failingGate(root) {
-  fs.writeFileSync(path.join(root, "check.js"), 'const fs=require("fs"); if (fs.existsSync(".darkforge/offsets/gate-fail")) { console.log("CHECK FAILED: lint"); process.exit(1) } console.log("ALL CHECKS PASSED")\n');
-  git(root, "commit", "-qam", "gate script");
-  fs.mkdirSync(path.join(root, ".darkforge", "offsets"), { recursive: true });
-  fs.writeFileSync(path.join(root, ".darkforge", "offsets", "gate-fail"), "");
-  return (o) => {
-    if (o.step === "fix") fs.rmSync(path.join(root, ".darkforge", "offsets", "gate-fail"), { force: true });
-    return {};
-  };
-}
+/** A gate that fails in task finish until a fix session removes the marker file (Node's gate before a review passes). */
+const failingGate = (root) => gateScript(root, { atFinish: true });
 
 test("security: an escalated task gets one read-only security review before the merge, and no backlog line", async (t) => {
   const root = project(t);
@@ -892,7 +943,7 @@ test("security: an escalated task gets one read-only security review before the 
   assert.doesNotMatch(s.calls[2].prompt, /ESCALATE/);
   const c = s.calls[4];
   assert.deepEqual([c.step, c.role, c.model, c.readOnly, c.allow, c.resume], ["review", "security-reviewer", "opus", true, [], null]);
-  assert.equal(c.prompt, "Security-only review of branch task/001-one against docs/tasks/001-one.md. Base ref: main. The general review is done: apply only your Security additions and run the gate once.");
+  assert.match(c.prompt, /^Security-only review of branch task\/001-one against docs\/tasks\/001-one\.md\. Base ref: main\. The general review is done: apply only your Security additions\. The gate passed on [0-9a-f]{7,}: ALL CHECKS PASSED\. Do not run it again\.$/);
   assert.equal(s.calls[3].allow, null);
   assert.doesNotMatch(mbText(root, "backlog.md"), /security review|task 001/);
 });
@@ -904,7 +955,7 @@ test("security: a blocking defect goes to a fix round, the security session re-c
   assert.deepEqual(who(s), ["implement", "review", "security", "fix", "security"]);
   assert.match(s.calls[3].prompt, /^Fix these blocking defects:\n- src\/one\.js:9/);
   assert.equal(s.calls[4].resume, "s-review-001-3");
-  assert.match(s.calls[4].prompt, /^Re-check only these defects and the commits after [0-9a-f]{7,}; run the gate once\.\n- src\/one\.js:9/);
+  assert.match(s.calls[4].prompt, /^Re-check only these defects and the commits after [0-9a-f]{7,}\. The gate passed on [0-9a-f]{7,}: ALL CHECKS PASSED\.\n- src\/one\.js:9/);
   const backlog = mbText(root, "backlog.md");
   for (const l of ["the log names the user", "src/one.js:1 - long"]) assert.equal(backlog.split(l).length, 2, l);
   assert.equal(git(root, "status", "--porcelain"), "");

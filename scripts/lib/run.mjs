@@ -27,7 +27,7 @@ import {
 } from "./runmemory.mjs";
 import { pruneRuns, runSession as realRunSession } from "./session.mjs";
 import { readState, writeState } from "./state.mjs";
-import { DIRTY_PATHSPEC, gateNotConfigured } from "./gate.mjs";
+import { DIRTY_PATHSPEC, gateNotConfigured, runGate } from "./gate.mjs";
 import { sweepTemp } from "./atomic.mjs";
 import { HEARTBEAT_MS, isActive, localTime, pidAlive, readRun, restartPending, runLock, runView, writeRun } from "./runfile.mjs";
 
@@ -807,8 +807,25 @@ export async function runEngine(root, opts = {}, deps = {}) {
       effort: config.routing.high.reviewer.effort,
       key: "securitySession",
       limits: { allow: [] },
-      prompt: `Security-only review of branch ${branch} against ${pkg.rel}. Base ref: ${base}. The general review is done: apply only your Security additions and run the gate once.`,
+      prompt: `Security-only review of branch ${branch} against ${pkg.rel}. Base ref: ${base}. The general review is done: apply only your Security additions.`,
     };
+
+    /**
+     * Node runs the gate on the implementer's work before any review, once per round; reviewers no longer run it.
+     * Not recorded in gate.json: task finish runs its own gate on the merge commit. The note travels in run.current so
+     * a review continued after a stop still has it.
+     */
+    const passMarker = config.gate.successMarker.trim();
+    const nodeGate = () => {
+      const g = runGate(root, { record: false });
+      if (!g.ok) return { ok: false, lines: g.output.split(/\r?\n/).filter((l) => l.trim()).slice(-20) };
+      const note = `The gate passed on ${git1(["rev-parse", "--short", "HEAD"]).stdout.trim()}: ${passMarker}.`;
+      cur({ gateNote: note });
+      return { ok: true, note };
+    };
+    const gateNote = () => run.current?.gateNote ?? "";
+    /** A whole review's prompt: the dispatch, then the gate result it must not repeat. */
+    const fullPrompt = (by) => (gateNote() ? `${by.prompt} ${gateNote()} Do not run it again.` : by.prompt);
 
     /** Turn a builder report into DONE, deciding questions when allowed; null when the task was skipped. */
     async function settle(r) {
@@ -867,7 +884,7 @@ ${NEVER}` : DECIDER,
       checkpoint();
       const cleaned = run.cleaned.length;
       const r = await session({
-        task: id, step: "review", phase: "review", role: by.agent, agent: by.agent, model: by.model, effort: by.effort, readOnly: true, ...by.limits, resume: resume ?? undefined, prompt, fresh: by.prompt,
+        task: id, step: "review", phase: "review", role: by.agent, agent: by.agent, model: by.model, effort: by.effort, readOnly: true, ...by.limits, resume: resume ?? undefined, prompt, fresh: fullPrompt(by),
       });
       cur({ [by.key]: r.sessionId ?? run.current?.[by.key] });
       return { ...r, failed: r.timedOut || (by === security && (r.code !== 0 || changedCode(run.cleaned.slice(cleaned)))) };
@@ -880,13 +897,13 @@ ${NEVER}` : DECIDER,
       return undone.some((c) => c.commits.length || c.paths.some((p) => tracked.has(p)));
     }
 
-    async function review(by = general, resume = null, prompt = by.prompt) {
+    async function review(by = general, resume = null, prompt = fullPrompt(by)) {
       // The step first: a stop at this checkpoint (budget, owner, full drive) must continue with the review, not implement again.
       cur({ step: "review" });
       models.add(label(by));
       let r = await reviewSession(by, prompt, resume);
       if (r.failed && (!resume || by === security)) {
-        r = await reviewSession(by, by === security ? by.prompt : prompt);
+        r = await reviewSession(by, by === security ? fullPrompt(by) : prompt);
         if (r.failed) return { approved: false, blocking: [], shouldFix: [], gateLine: "", timedOut: true };
       }
       return verdict(r, by);
@@ -925,8 +942,12 @@ ${NEVER}` : DECIDER,
       return loose.length ? { ...rv, approved: false, conflict: true, blocking: loose } : rv;
     }
 
-    /** One fix round with these lines, then a re-review by the same reviewer. `notes`, those of the owner's rejections, count as handled once the fix is done. Returns the review, or null when the task was skipped. */
-    async function fixRound(lines, by = general, notes = []) {
+    /**
+     * One fix round with these lines, then Node's gate, then a re-review by the same reviewer. `notes`, those of the
+     * owner's rejections, count as handled once the fix is done. `carry`, after a round whose gate failed: the review
+     * defects still to re-check and the commit they date from. Returns the review, or null when the task was skipped.
+     */
+    async function fixRound(lines, by = general, notes = [], carry = null) {
       const round = cRound() + 1;
       if (round > config.escalation.askOwnerAfterFixRounds) {
         askOwner(id, `fix rounds exhausted: ${lines[0]}`, `the owner decides how to fix: ${lines[0]}`);
@@ -973,9 +994,19 @@ ${NEVER}` : DECIDER,
       cur({ implementerSession: r.sessionId ?? run.current?.implementerSession, model: impl.model, effort: impl.effort ?? null });
       if (!(await settle(r))) return null;
       if (notes.length) save({ rejectNotes: { ...run.rejectNotes, [id]: run.rejectNotes[id].filter((n) => !notes.includes(n)) } });
+      const since = carry?.since ?? prevHead;
+      const defects = carry ? carry.defects : lines;
+      const g = nodeGate();
+      if (!g.ok) return fixRound(g.lines, by, [], { since, defects });
       const last = run.current?.[by.key] ?? null;
-      if (by === security && !last) return review(security);
-      return review(by, last, `Re-check only these defects and the commits after ${prevHead}; run the gate once.\n${lines.join("\n")}`);
+      if (!last || !defects.length) return review(by, last);
+      return review(by, last, `Re-check only these defects and the commits after ${since}. ${g.note}\n${defects.join("\n")}`);
+    }
+
+    /** The first review of the implementer's work, once Node's gate passed; a failing gate is a fix round instead. */
+    async function firstReview() {
+      const g = nodeGate();
+      return g.ok ? review() : fixRound(g.lines, general, [], { since: null, defects: [] });
     }
 
     /** Review until approved (and no owner rejection pending: those are for the general reviewer). Null when the task was skipped. */
@@ -1006,7 +1037,7 @@ ${NEVER}` : DECIDER,
         }
         cur({ security: "open", shouldFix: rv.shouldFix });
         const resume = seen ? run.current.securitySession ?? null : null;
-        const first = resume ? await review(security, resume, `Re-check only the commits after ${seen}, a change the owner asked for; run the gate once.`) : await review(security);
+        const first = resume ? await review(security, resume, `Re-check only the commits after ${seen}, a change the owner asked for. ${gateNote()}`) : await review(security);
         if (!(await reviewLoop(first, security))) return null;
         seen = git1(["rev-parse", "HEAD"]).stdout.trim();
         // A decision the owner rejected meanwhile belongs to this pass: its fix is a fix round, then both reviewers check it.
@@ -1042,7 +1073,12 @@ ${NEVER}` : DECIDER,
     let rv = null;
     if (from !== "finish") {
       // Stopped during the security review: the general one is not repeated.
-      rv = await approval(run.current.security === "open" ? { approved: true, blocking: [], shouldFix: run.current.shouldFix ?? [] } : await review());
+      // A review continued after a stop goes on with the gate result it had; new work is gated first.
+      const reviewNow = () => (from === "review" && gateNote() ? review() : firstReview());
+      const first = run.current.security === "open" ? { approved: true, blocking: [], shouldFix: run.current.shouldFix ?? [] } : await reviewNow();
+      // Null: a failing gate's fix rounds set the task aside.
+      if (!first) return;
+      rv = await approval(first);
       if (!rv) return;
     }
 

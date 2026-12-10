@@ -76,7 +76,10 @@ function quietFailure(stdout, stderr, marker) {
   return shown.join("\n");
 }
 
-/** Run the project's gate command. Returns { ok, output, code }. Writes .darkforge/gate.json. */
+/**
+ * Run the project's gate command. Returns { ok, output, code }. Writes .darkforge/gate.json, unless opts.record is
+ * false: a check before a review must not let task finish take it for its own gate and skip the memory-bank commit.
+ */
 export function runGate(root, opts = {}) {
   const loaded = loadConfig(root);
   if (!loaded.ok) return { ok: false, output: loaded.error, code: 1 };
@@ -104,6 +107,7 @@ export function runGate(root, opts = {}) {
   const head = currentHead(root);
   const dirty = head !== null && treeDirty(root);
   if (dirty) output += `${output ? "\n" : ""}gate: tree has uncommitted changes; commit before merge`;
+  if (opts.record === false) return { ok, output, code: r.code };
   try {
     fs.mkdirSync(path.join(root, ".darkforge"), { recursive: true });
     fs.writeFileSync(gateFile(root), JSON.stringify({ head, ok, dirty, at: new Date().toISOString() }, null, 2) + "\n");

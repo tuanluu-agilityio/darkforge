@@ -94,6 +94,19 @@ test("gateFresh is false after a new commit, true before", () => {
   assert.equal(gateFresh(root), false);
 });
 
+test("record: false leaves gate.json alone", () => {
+  const root = project(js("console.log('ALL CHECKS PASSED')"));
+  git(root, "init");
+  git(root, "config", "user.name", "t");
+  git(root, "config", "user.email", "t@example.com");
+  git(root, "config", "commit.gpgsign", "false");
+  git(root, "add", "-A");
+  git(root, "commit", "-m", "one");
+  assert.equal(runGate(root, { record: false }).ok, true);
+  assert.equal(fs.existsSync(path.join(root, ".darkforge", "gate.json")), false);
+  assert.equal(gateFresh(root), false);
+});
+
 test("outside git: head null, gate.json written, gateFresh false", () => {
   const root = project(js("console.log('ALL CHECKS PASSED')"));
   runGate(root);

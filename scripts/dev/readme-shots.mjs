@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// Retake the README dashboard screenshots from the made-up demo project (scripts/dev/demo-project.mjs).
+// Retake the dashboard screenshots from the made-up demo project (scripts/dev/demo-project.mjs).
 // Development only: not used by the plugin. Needs Node 22+ (global WebSocket) and Chrome or Edge.
 //
-//   node scripts/dev/readme-shots.mjs            writes docs/images/dashboard.png and dashboard-drawer.png
+//   node scripts/dev/readme-shots.mjs            one PNG per tab at 1440x900 and the Overview at 1000x800 (stacked)
+//                                                into a new temp folder (printed); docs/images/dashboard.png = Overview
 //   node scripts/dev/readme-shots.mjs --serve    serves the demo live instead and prints its URL (Ctrl+C stops)
 //
-// Set CHROME_PATH if the browser is not found.
+// Set CHROME_PATH if the browser is not found; BROWSER_FLAGS adds flags (e.g. "--no-sandbox").
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,6 +17,7 @@ import { buildDemo } from "./demo-project.mjs";
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const serveOnly = process.argv.includes("--serve");
 const outDir = path.join(repo, "docs", "images");
+const TABS = ["overview", "tasks", "approvals", "sessions", "tokens", "project"];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function findBrowser() {
@@ -73,7 +75,9 @@ if (serveOnly) {
   }
   const port = 9300 + Math.floor(Math.random() * 600);
   const profile = path.join(tmp, "browser");
-  const browser = spawn(browserPath, ["--headless=new", "--hide-scrollbars", "--force-prefers-reduced-motion", `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, "about:blank"], { stdio: "ignore" });
+  const extra = (process.env.BROWSER_FLAGS ?? "").split(/\s+/).filter(Boolean);
+  const browser = spawn(browserPath, ["--headless=new", "--disable-gpu", "--hide-scrollbars", "--force-prefers-reduced-motion", ...extra, `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, "about:blank"], { stdio: "ignore" });
+  const shotDir = fs.mkdtempSync(path.join(os.tmpdir(), "darkforge-shots-"));
   try {
     let page;
     for (let i = 0; i < 75 && !page; i++) {
@@ -105,20 +109,32 @@ if (serveOnly) {
       });
     const shot = async (file) => {
       const r = await send("Page.captureScreenshot", { format: "png" });
-      fs.writeFileSync(path.join(outDir, file), Buffer.from(r.result.data, "base64"));
-      console.log(`wrote ${path.relative(repo, path.join(outDir, file))}`);
+      fs.writeFileSync(path.join(shotDir, file), Buffer.from(r.result.data, "base64"));
+      console.log(`wrote ${path.join(shotDir, file)}`);
+    };
+    const size = (width, height) => send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    const tab = async (name) => {
+      await send("Runtime.evaluate", { expression: `location.hash=${JSON.stringify("#" + name)}` });
+      await sleep(900);
+      const r = await send("Runtime.evaluate", { expression: `!!document.querySelector("#v-${name}.view.on")` });
+      if (r.result?.result?.value !== true) throw new Error(`tab ${name} is not shown: has the page markup changed?`);
     };
 
-    fs.mkdirSync(outDir, { recursive: true });
-    await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await size(1440, 900);
     await send("Page.enable");
     await send("Page.navigate", { url });
     await sleep(2500);
-    await shot("dashboard.png");
-    const r = await send("Runtime.evaluate", { expression: `(()=>{const el=document.querySelector('#rail [data-node="T23"]');if(!el)return false;el.click();return true})()` });
-    if (r.result?.result?.value !== true) throw new Error("rail node T23 not found: has the page markup changed?");
-    await sleep(800);
-    await shot("dashboard-drawer.png");
+    for (const name of TABS) {
+      await tab(name);
+      await shot(`${TABS.indexOf(name) + 1}-${name}-1440.png`);
+    }
+    await size(1000, 800);
+    await tab("overview");
+    await sleep(600);
+    await shot("1-overview-1000.png");
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.copyFileSync(path.join(shotDir, "1-overview-1440.png"), path.join(outDir, "dashboard.png"));
+    console.log(`wrote ${path.relative(repo, path.join(outDir, "dashboard.png"))}`);
     ws.close();
   } finally {
     browser.kill();

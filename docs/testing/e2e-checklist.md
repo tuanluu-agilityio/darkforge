@@ -43,6 +43,15 @@ A small project, planned and approved as in run A2: two phases, one requirement 
 - [ ] The run summary has a section per phase with the manual checks "for you to check".
 - [ ] Record the time, the tokens per role (`darkforge ledger report`) and every deviation in the spec's live findings.
 
+## Run D: dashboard
+
+On the demo project (`node scripts/dev/readme-shots.mjs --serve` prints its live URL) and, where it says so, on the project of run C. Look at every tab at a window width of 1440px and below 1100px (stacked): no overlap, no clipped label, amber only on what needs the owner or is near a limit.
+
+- [ ] Live run: during `darkforge run` (run C, or a phase of run A) the Overview's ring draws a beam for each new handoff (implementer to gate, gate to reviewer, reviewer back with findings); old beams are not replayed after a reload or after the tab was hidden; Activity and the Sessions tab gain lines within about a second; a typed answer, an open task detail and a selected session survive the updates.
+- [ ] Approvals: answer a `Q-NN` and approve or reject a `D-NN` with a note on the Approvals tab; each shows the server's reply; the answer lands in `memory-bank/decisions.md`, and an approved decision leaves "Waiting on you".
+- [ ] Whole project: with an approved spec, **▶▶▶ Project** is shown in the top bar and the Project tab; pressing it starts `darkforge run --all` with the gear's budget and allow-push. After an edit to `docs/spec.md` the button is hidden and the Project tab says the spec changed since approval; with a run going it is hidden too.
+- [ ] Static snapshot: `dashboard --open` (no `--watch`) shows the same six tabs with no controls, no motion and no network request (browser devtools), and "READ-ONLY SNAPSHOT" in the footer.
+
 ## Run B: with superpowers
 
 Install superpowers; write a two-task plan with its planning skill into `docs/superpowers/plans/` and leave it uncommitted.

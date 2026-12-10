@@ -12,6 +12,7 @@ import { stopRun, writeRequest } from "./run.mjs";
 import { killPid } from "./exec.mjs";
 import { answerQuestion, setDecisionVerdict } from "./runmemory.mjs";
 import { readState } from "./state.mjs";
+import { approvalStatus } from "./project.mjs";
 
 const DARKFORGE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "darkforge.mjs");
 const MAX_BODY = 16384;
@@ -30,6 +31,7 @@ const optBudget = (v) => v === undefined || (Number.isInteger(v) && v > 0 && v <
 const ACTIONS = {
   "run-next": { keys: ["budget", "allowPush"], ok: (b) => optBudget(b.budget) && optBool(b.allowPush) },
   "run-phase": { keys: ["budget", "allowPush"], ok: (b) => optBudget(b.budget) && optBool(b.allowPush) },
+  "run-project": { keys: ["budget", "allowPush"], ok: (b) => optBudget(b.budget) && optBool(b.allowPush) },
   stop: { keys: ["now"], ok: (b) => optBool(b.now) },
   answer: { keys: ["q", "text"], ok: (b) => typeof b.q === "string" && /^Q-\d{1,4}$/.test(b.q) && isStr(b.text) },
   decision: {
@@ -48,11 +50,13 @@ function commitMemory(root, message) {
 }
 
 const CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 const BASE_HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" };
 
-const WATCHED = [[".darkforge"], [".darkforge", "runs"], ["memory-bank"], ["docs", "plans"]];
+const WATCHED = [[".darkforge"], [".darkforge", "runs"], ["memory-bank"], ["docs", "plans"], ["docs"]];
+/** In docs/ only these files matter; other edits there do not trigger an update. */
+const DOCS_FILES = new Set(["spec.md", "roadmap.md"]);
 
 /** size:mtime of every file collect() reads, as one string; changes when any of them changes. */
 function signature(root) {
@@ -72,7 +76,8 @@ function signature(root) {
       return [];
     }
   };
-  for (const f of ["config.json", "state.json", "ledger.jsonl", "run.json"]) stat(path.join(root, ".darkforge", f));
+  for (const f of ["config.json", "state.json", "ledger.jsonl", "run.json", "approval.json"]) stat(path.join(root, ".darkforge", f));
+  for (const f of DOCS_FILES) stat(path.join(root, "docs", f));
   try {
     const id = JSON.parse(fs.readFileSync(path.join(root, ".darkforge", "run.json"), "utf8")).id;
     if (typeof id === "string" && /^[A-Za-z0-9-]+$/.test(id)) stat(path.join(root, ".darkforge", "runs", `${id}.jsonl`));
@@ -158,7 +163,11 @@ export function startLiveServer(
       const dir = path.join(root, ...parts);
       if (watchers.has(dir)) continue;
       try {
-        const w = fs.watch(dir, { persistent: false }, schedule);
+        const onlyDocs = parts.length === 1 && parts[0] === "docs";
+        const w = fs.watch(dir, { persistent: false }, (_type, name) => {
+          if (onlyDocs && !DOCS_FILES.has(String(name ?? ""))) return;
+          schedule();
+        });
         w.on("error", () => {
           w.close();
           watchers.delete(dir); // retried on the next poll
@@ -256,10 +265,15 @@ export function startLiveServer(
     const lock = runLock(root);
     const active = lock.held;
     const start = (args) => (startEngine ? startEngine(args) : defaultStartEngine(root, args));
-    if (action === "run-next" || action === "run-phase") {
+    if (action === "run-next" || action === "run-phase" || action === "run-project") {
+      if (action === "run-project") {
+        const { state } = approvalStatus(root);
+        if (state === "none") return [409, false, "the spec is not approved; run /darkforge:plan-project"];
+        if (state === "changed") return [409, false, "the spec changed since its approval; approve it again"];
+      }
       if (active) return [409, false, "a run is already active"];
       if (restartPending(readRun(root))) return [409, false, "a crashed run is waiting to restart; stop it first"];
-      const args = ["run", ...(action === "run-next" ? ["--once"] : []), ...(b.budget ? ["--budget", String(b.budget)] : []), ...(b.allowPush ? ["--allow-push"] : [])];
+      const args = ["run", ...(action === "run-next" ? ["--once"] : action === "run-project" ? ["--all"] : []), ...(b.budget ? ["--budget", String(b.budget)] : []), ...(b.allowPush ? ["--allow-push"] : [])];
       start(args);
       return [202, true, "run started"];
     }

@@ -11,6 +11,7 @@ import { nextTask } from "../scripts/lib/next.mjs";
 import { addQuestion } from "../scripts/lib/runmemory.mjs";
 import { appendRecord } from "../scripts/lib/ledger.mjs";
 import { readRun, runEngine, runLock, writeRun } from "../scripts/lib/run.mjs";
+import { readRunEvents } from "../scripts/lib/runevents.mjs";
 import { main } from "../scripts/darkforge.mjs";
 
 afterEach(() => resetRunner());
@@ -1233,4 +1234,87 @@ test("a plain run, task next and task begin: the Blocks cell blocks its task, a 
   };
   const r = await runEngine(root, {}, { runSession, notify: () => {}, warn: () => {}, pid: process.pid });
   assert.deepEqual([r.reason, steps], ["nothing runnable", ["implement 002", "review 002"]]);
+});
+
+// ---------- gate and handoff events ----------
+
+const events = (root) => readRunEvents(root, readRun(root).id);
+const hand = (root) => events(root).filter((e) => e.kind === "handoff").map((e) => `${e.from}>${e.to} ${e.hk} ${e.label}`);
+const gates = (root) => events(root).filter((e) => e.kind === "gate").map((e) => e.state);
+
+test("events: a task approved first time logs its gate and handoffs in order", async (t) => {
+  const root = project(t);
+  await runEngine(root, { once: true }, deps(sessions()));
+  assert.deepEqual(gates(root), ["start", "pass"]);
+  const h = hand(root);
+  assert.match(h[0], /^implementer>gate code commit [0-9a-f]{7}$/);
+  assert.deepEqual(h.slice(1), ["gate>reviewer gate PASS", "reviewer>task:001 code approved", "implementer>memory chief memory", "task:001>task:002 handoff merged"]);
+  const g = events(root).find((e) => e.kind === "gate");
+  assert.match(g.head, /^[0-9a-f]{7}$/);
+  assert.equal(g.task, "001");
+  assert.ok(events(root).every((e) => e.at));
+});
+
+test("events: a review that blocks sends the findings back, and the fix gets its own gate", async (t) => {
+  const root = project(t);
+  let reviews = 0;
+  const two = "CHANGES REQUIRED\n- src/one.js:3 — a — blocking\n- src/one.js:9 — b — blocking";
+  await runEngine(root, { once: true }, deps(sessions((o) => (o.step === "review" ? { reportText: ++reviews === 1 ? two : APPROVED } : {}))));
+  assert.deepEqual(gates(root), ["start", "pass", "start", "pass"]);
+  const h = hand(root).map((x) => x.replace(/commit [0-9a-f]{7}/, "commit X"));
+  assert.deepEqual(h.slice(0, 5), ["implementer>gate code commit X", "gate>reviewer gate PASS", "reviewer>implementer fix 2 findings", "implementer>gate code commit X", "gate>reviewer gate PASS"]);
+  assert.equal(h[5], "reviewer>task:001 code approved");
+});
+
+test("events: a failing gate logs gate fail and a handoff back to the implementer", async (t) => {
+  const root = project(t);
+  await runEngine(root, { once: true }, deps(sessions(gateScript(root))));
+  assert.deepEqual(gates(root), ["start", "fail", "start", "pass"]);
+  assert.ok(hand(root).includes("gate>implementer fix gate failed"));
+});
+
+test("events: a question goes to the decider and back, or on to the owner", async (t) => {
+  const root = project(t);
+  let impl = 0;
+  await runEngine(root, { once: true }, deps(sessions((o) => {
+    if (o.step === "implement") return { reportText: ++impl === 1 ? "QUESTION: A or B" : DONE };
+    if (o.step === "decide") return { reportText: "DECIDED: A\nReason: r\nAlternatives: B\nAssumptions: none" };
+    return {};
+  })));
+  assert.deepEqual(hand(root).slice(0, 2), ["implementer>decider chief question", "decider>implementer chief decided D-001"]);
+
+  const root2 = project(t);
+  await runEngine(root2, { once: true }, deps(sessions((o) => {
+    if (o.step === "implement") return { reportText: "QUESTION: A or B" };
+    if (o.step === "decide") return { reportText: "NEEDS OWNER: yours" };
+    return {};
+  })));
+  assert.deepEqual(hand(root2).slice(0, 2), ["implementer>decider chief question", "decider>owner owner Q-01"]);
+});
+
+test("events: a security escalation logs the handoff to the security reviewer", async (t) => {
+  const root = project(t);
+  let reviews = 0;
+  await runEngine(root, { once: true }, deps(sessions((o) => (o.step === "review" ? { reportText: ++reviews === 1 ? ESCALATED : APPROVED } : {}))));
+  const h = hand(root);
+  assert.ok(h.includes("reviewer>security-reviewer code security review"), h.join(" | "));
+});
+
+test("events: a run goes on when the event log cannot be written", async (t) => {
+  const root = project(t);
+  const s = sessions();
+  // A directory where the log file belongs: every append fails.
+  const d = deps(async (r, o) => {
+    const dir = path.join(r, ".darkforge", "runs");
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of fs.readdirSync(dir)) {
+      if (!/^[A-Za-z0-9-]+$/.test(f) || !fs.statSync(path.join(dir, f)).isDirectory()) continue;
+      fs.rmSync(path.join(dir, `${f}.jsonl`), { recursive: true, force: true });
+      fs.mkdirSync(path.join(dir, `${f}.jsonl`));
+    }
+    return s(r, o);
+  });
+  const r = await runEngine(root, { once: true }, d);
+  assert.equal(r.reason, "task done (once)");
+  assert.equal(fs.statSync(path.join(root, ".darkforge", "runs", `${readRun(root).id}.jsonl`)).isDirectory(), true);
 });

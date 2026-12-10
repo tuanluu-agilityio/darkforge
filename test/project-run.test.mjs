@@ -15,6 +15,7 @@ import { lintMemory } from "../scripts/lib/memory.mjs";
 import { planProblems } from "../scripts/lib/plancheck.mjs";
 import { phaseChecks, phaseTokens, projectSteps } from "../scripts/lib/projectrun.mjs";
 import { readRun, runEngine, runLock, writeRequest, writeRun } from "../scripts/lib/run.mjs";
+import { readRunEvents } from "../scripts/lib/runevents.mjs";
 import { allowedPath } from "../scripts/lib/sessionlimits.mjs";
 import { readState, writeState } from "../scripts/lib/state.mjs";
 import { startTask } from "../scripts/lib/task.mjs";
@@ -2576,4 +2577,23 @@ test("project budget: reached by a session that hit the usage limit, the run sto
     return LIMIT;
   });
   assert.deepEqual([(await all(root, deps(s, fakeSteps(), timed(c)))).reason, c.sleeps], ["project budget reached", []]);
+});
+
+// ---------- handoff events ----------
+
+const handoffs = (root) => readRunEvents(root, readRun(root).id).filter((e) => e.kind === "handoff").map((e) => `${e.from}>${e.to} ${e.hk} ${e.label}`);
+
+test("events: the chief's GO and the manager and checker handoffs are logged", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  await plan(root, planners());
+  const h = handoffs(root);
+  assert.equal(h[0], "chief>manager chief GO phase 1");
+  assert.ok(h.includes("manager>plan-checker code plan phase 1"));
+  assert.ok(h.includes("plan-checker>manager gate approved"));
+});
+
+test("events: a chief that needs the owner logs a handoff of kind owner", async (t) => {
+  const root = projectRepo(t, { phases: { 1: "none" }, planned: {} });
+  await plan(root, planners((o) => (o.step === "chief" ? { reportText: "NEEDS OWNER: which format" } : undefined)));
+  assert.ok(handoffs(root).includes("chief>owner owner NEEDS OWNER"));
 });

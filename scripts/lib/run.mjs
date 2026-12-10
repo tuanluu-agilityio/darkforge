@@ -26,6 +26,7 @@ import {
   addAutoDecision, addQuestion, answerQuestion, appendBacklog, appendDecisions, ensureQuestions, openQuestions, recordTaskDone, restoreAnswer, setDecisionVerdict, setNext, withoutQuestionIds,
 } from "./runmemory.mjs";
 import { pruneRuns, runSession as realRunSession } from "./session.mjs";
+import { appendRunEvent, gateEvent, handoffEvent } from "./runevents.mjs";
 import { readState, writeState } from "./state.mjs";
 import { DIRTY_PATHSPEC, gateNotConfigured, runGateAsync } from "./gate.mjs";
 import { sweepTemp } from "./atomic.mjs";
@@ -400,6 +401,15 @@ export async function runEngine(root, opts = {}, deps = {}) {
     if (n !== run.lastD) save({ lastD: n });
     return ids;
   };
+  /** Display events of the run log (handoffs, gates): a failure to write one never stops the run. */
+  const emit = (make) => {
+    try {
+      appendRunEvent(root, run.id, make());
+    } catch {
+      // events are display data
+    }
+  };
+  const handoff = (from, to, kind, label, task) => emit(() => handoffEvent({ from, to, kind, label, task }));
   /** Record a decision the run made for a task or a phase (P2); returns its D id. */
   const autoDecision = (task, dec) => {
     const id = usedD(addAutoDecision(root, { task, ...dec }, now(), run.lastD));
@@ -820,9 +830,18 @@ export async function runEngine(root, opts = {}, deps = {}) {
     const headNow = () => git1(["rev-parse", "HEAD"]).stdout.trim();
     const nodeGate = async () => {
       cur({ gateNote: null, gateHead: null });
+      const sha7 = () => headNow().slice(0, 7);
+      handoff("implementer", "gate", "code", `commit ${sha7()}`, id);
+      emit(() => gateEvent({ task: id, state: "start", head: sha7() }));
       const g = await runGateAsync(root, { record: false, timeoutMs: config.run.sessionTimeoutMinutes * 60_000 });
-      if (!g.ok) return { ok: false, lines: g.output.split(/\r?\n/).filter((l) => l.trim()).slice(-20) };
+      if (!g.ok) {
+        emit(() => gateEvent({ task: id, state: "fail", head: sha7() }));
+        handoff("gate", "implementer", "fix", "gate failed", id);
+        return { ok: false, lines: g.output.split(/\r?\n/).filter((l) => l.trim()).slice(-20) };
+      }
       const head = headNow();
+      emit(() => gateEvent({ task: id, state: "pass", head: head.slice(0, 7) }));
+      handoff("gate", "reviewer", "gate", "PASS", id);
       const note = `The gate passed on ${head.slice(0, 7)}: ${passMarker}.`;
       cur({ gateNote: note, gateHead: head });
       return { ok: true, note };
@@ -839,6 +858,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
         if (b2.status === "question" && config.run.autonomy === "decide-safe" && decisions < 2) {
           cur({ step: "decide", question: b2.detail });
           checkpoint();
+          handoff("implementer", "decider", "chief", "question", id);
           const d = await session({
             task: id,
             step: "decide",
@@ -854,9 +874,11 @@ ${NEVER}` : DECIDER,
           const dec = parseDecision(d.reportText);
           if (dec.kind !== "decided") {
             askOwner(id, `${b2.detail} (${dec.what})`, "the owner answers this question");
+            handoff("decider", "owner", "owner", run.skipped.at(-1)?.q ?? "question", id);
             return null;
           }
           const dId = autoDecision(id, dec);
+          handoff("decider", "implementer", "chief", `decided ${dId}`, id);
           checkpoint();
           cur({ step: "implement" });
           const again = await session({
@@ -1023,7 +1045,11 @@ ${NEVER}` : DECIDER,
         }
         checkpoint();
         const notes = by === general ? run.rejectNotes[id] ?? [] : [];
-        if (rv.approved && !notes.length) return rv;
+        if (rv.approved && !notes.length) {
+          handoff(by === security ? "security-reviewer" : "reviewer", `task:${id}`, "code", "approved", id);
+          return rv;
+        }
+        if (!rv.approved) handoff(by === security ? "security-reviewer" : "reviewer", "implementer", "fix", `${rv.blocking.length} findings`, id);
         rv = await fixRound([...(rv.approved ? [] : rv.blocking), ...notes], by, notes);
         if (!rv) return null;
       }
@@ -1040,6 +1066,7 @@ ${NEVER}` : DECIDER,
           return rv;
         }
         cur({ security: "open", shouldFix: rv.shouldFix });
+        handoff("reviewer", "security-reviewer", "code", "security review", id);
         const resume = seen ? run.current.securitySession ?? null : null;
         const first = resume ? await review(security, resume, `Re-check only the commits after ${seen}, a change the owner asked for. ${gateNote()}`) : await review(security);
         if (!(await reviewLoop(first, security))) return null;
@@ -1105,6 +1132,7 @@ ${NEVER}` : DECIDER,
     usedD(appendDecisions(root, id, builder.decisions.map(withoutQuestionIds), now(), run.lastD));
     appendBacklog(root, (run.current.shouldFix ?? []).map((l) => `${l} (task ${id})`));
     cur({ recorded: true });
+    handoff("implementer", "memory", "chief", "memory", id);
     }
     const marker = config.gate.successMarker;
     const entry = (f) => ({
@@ -1147,7 +1175,23 @@ ${NEVER}` : DECIDER,
     save({ current: null, tasks: [...run.tasks, merged], phases: phaseNotes(merged, run.current), pending: f.pending ? [...otherPending(f.pending), f.pending] : run.pending });
     // Also when gh merged at once: it then has deleted the branch and switched to the base itself.
     if (f.pending) settleBase();
+    else unblocked(id);
     leftNotes();
+  }
+
+  /** A merged task hands over to each task of its phase plan that it was the last open dependency of. */
+  function unblocked(id) {
+    try {
+      const done = new Set([id, ...run.tasks.filter((x) => x.result === "merged").map((x) => x.id)]);
+      const rows = progressRows(root);
+      const isDone = (x) => done.has(x) || rows.get(x)?.status === "done";
+      const plan = planOfTask(id);
+      for (const t of plan?.tasks ?? []) {
+        if (t.id !== id && t.deps.includes(id) && !isDone(t.id) && t.deps.every(isDone)) handoff(`task:${id}`, `task:${t.id}`, "handoff", "merged", id);
+      }
+    } catch {
+      // events are display data
+    }
   }
 
   const taskStep = (c) => (["implement", "review", "finish"].includes(c.step) || (c.step === "decide" && c.question) ? c.step : "review");
@@ -1178,7 +1222,7 @@ ${NEVER}` : DECIDER,
     needApproval();
     if (!Number.isFinite(run.projectSpentStart)) save({ projectSpentStart: ledgerTotal(root) });
     const steps = (deps.projectSteps ?? projectSteps)({
-      root, config, getRun: () => run, save, session, checkpoint, needApproval, openBranch, finishAndWait, askOwner, autoDecision, decider: DECIDER, note, now, git1, base, localMode,
+      root, config, getRun: () => run, save, session, checkpoint, needApproval, openBranch, finishAndWait, askOwner, autoDecision, decider: DECIDER, note, now, git1, base, localMode, handoff,
     });
     if (carry) await doTask(carry.task, taskStep(carry));
     else if (open?.kind === "merge") {

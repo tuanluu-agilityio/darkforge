@@ -95,6 +95,8 @@ export function projectSteps(ctx) {
   const phase = (n) => getRun().phases[n] ?? {};
   const savePhase = (n, patch) => save({ phases: { ...getRun().phases, [n]: { ...phase(n), ...patch } } });
   const cur = (patch) => save({ current: { ...(getRun().current ?? {}), ...patch } });
+  /** A handoff line of the run log for the dashboard; never stops the run. */
+  const handoff = (from, to, kind, label, task) => ctx.handoff?.(from, to, kind, label, task);
   const head = () => git1(["rev-parse", "HEAD"]).stdout.trim();
   const dirty = (...paths) => git1(["status", "--porcelain", "--", ...paths]).stdout.trim() !== "";
 
@@ -362,6 +364,9 @@ export function projectSteps(ctx) {
       format,
     );
 
+    if (report?.kind === "GO") handoff("chief", "manager", "chief", `GO phase ${n}`, `P${n}`);
+    else if (report?.kind === "RESTRUCTURE") handoff("chief", "memory", "chief", "RESTRUCTURE", `P${n}`);
+    else if (report?.kind === "NEEDS OWNER") handoff("chief", "owner", "owner", "NEEDS OWNER", `P${n}`);
     const problems = [];
     if (report?.kind === "RESTRUCTURE") {
       const after = readText(root, ROADMAP_PATH);
@@ -471,6 +476,7 @@ export function projectSteps(ctx) {
     const { checked } = getRun().current;
     if (checked && !dirty(...PLAN_PATHS) && git1(["diff", "--quiet", checked.at, "HEAD", "--", ...PLAN_PATHS]).code === 0) return checked.result;
     const assumptions = getRun().current.assumptions ?? [];
+    handoff("manager", "plan-checker", "code", `plan phase ${n}`, `P${n}`);
     const report = await ask(
       {
         task: `P${n}`, step: "plan-check", phase: "review", role: "plan-checker", systemText: PLAN_CHECKER, model: managerModel, readOnly: true,
@@ -491,6 +497,8 @@ export function projectSteps(ctx) {
       askPhase(n, `the plan checker of phase ${n} gave no readable report`, "the owner checks why the session cannot finish");
       return null;
     }
+    if (report.approved) handoff("plan-checker", "manager", "gate", "approved", `P${n}`);
+    else handoff("plan-checker", "manager", "fix", `${report.blocking.length} problems`, `P${n}`);
     const result = report.approved ? { ok: true } : { first: report.blocking[0], text: report.text.trim() };
     cur({ checked: { at: head(), result } });
     return result;

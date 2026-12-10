@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 import { findProjectRoot, loadConfig } from "./config.mjs";
 import { blockingQuestions } from "./flow.mjs";
 import { readRecords } from "./ledger.mjs";
+import { effortRaisesFrom, handoffsFrom, projectBudget, projectPlanInfo, runSessionsFrom } from "./dashboard-hud.mjs";
+import { readRunEvents } from "./runevents.mjs";
 import { PRICES_AS_OF, costOf, modelKey, priceFor, resolvePrices } from "./prices.mjs";
 import { nextTask, progressRows } from "./next.mjs";
 import { fixHistory, flowModel } from "./dashboard-flow.mjs";
@@ -84,11 +86,11 @@ export function phasePlans(root) {
     .sort((a, b) => a.n - b.n);
 }
 
-function ledgerSummary(root) {
-  const recs = readRecords(root);
+function ledgerSummary(recs) {
   // Maps: a task or model named "__proto__" is just a key, never the prototype.
   const byTask = new Map();
   const byModel = new Map();
+  const byTaskKind = new Map(); // task -> token kinds summed over its records
   const kinds = { orchestrator: 0, subagent: 0 };
   let total = 0;
   let cacheRead = 0;
@@ -109,6 +111,9 @@ function ledgerSummary(root) {
     kinds[r.kind === "orchestrator" ? "orchestrator" : "subagent"] += r.tokens;
     total += r.tokens;
     if (Number.isFinite(r.usage?.cacheRead)) cacheRead += r.usage.cacheRead;
+    if (!byTaskKind.has(t)) byTaskKind.set(t, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+    const kindSums = byTaskKind.get(t);
+    for (const k of Object.keys(kindSums)) if (Number.isFinite(r.usage?.[k])) kindSums[k] += r.usage[k];
     if (r.kind === "orchestrator" && typeof r.session === "string" && t !== "(no task)") {
       row.session = r.session;
       if (!sessions.has(r.session)) sessions.set(r.session, []);
@@ -120,6 +125,7 @@ function ledgerSummary(root) {
     // fromEntries defines own properties, so a "__proto__" key stays a plain key.
     byTask: Object.fromEntries(byTask),
     byModel: Object.fromEntries(byModel),
+    byTaskKind: Object.fromEntries(byTaskKind),
     kinds,
     total,
     cacheRead,
@@ -206,7 +212,7 @@ function runningStep(state) {
 
 /** Everything the page shows, read from the project's files. Pure data: strings and numbers only. */
 /** The current or last df run (.darkforge/run.json) with its recent activity; null when there is none. */
-function runInfo(root, config, now) {
+function readRun(root, now) {
   let r;
   try {
     r = JSON.parse(read(path.join(root, ".darkforge", "run.json")) ?? "null");
@@ -217,17 +223,13 @@ function runInfo(root, config, now) {
   // A run whose engine is gone reads `stale` with the reason; a crashed run that waits to restart says so.
   const waitingRestart = restartPending(r);
   r = runView(root, now.getTime(), r);
-  const events = (read(path.join(root, ".darkforge", "runs", `${r.id}.jsonl`)) ?? "")
-    .split(/\r?\n/)
-    .filter(Boolean)
-    .map((l) => {
-      try {
-        return JSON.parse(l);
-      } catch {
-        return null;
-      }
-    })
-    .filter((e) => e && typeof e === "object");
+  // The event log is read once; the run view and the HUD data share the same lines.
+  return { r, waitingRestart, events: readRunEvents(root, r.id) };
+}
+
+function runInfo(root, config, now, loaded) {
+  if (!loaded) return null;
+  const { r, waitingRestart, events } = loaded;
   const shown = events.filter((e) => e.kind === "tool" || e.kind === "result" || e.kind === "status");
   const lastQuota = [...events].reverse().find((e) => e.kind === "quota");
   const last = events.at(-1);
@@ -333,8 +335,11 @@ export function collect(root, now = new Date()) {
     version = "";
   }
 
-  const run = runInfo(root, config, now);
-  const ledger = ledgerSummary(root);
+  const loadedRun = readRun(root, now);
+  const run = runInfo(root, config, now, loadedRun);
+  const records = readRecords(root);
+  const events = loadedRun?.events ?? [];
+  const ledger = ledgerSummary(records);
   const nextT = (() => {
     try {
       return nextTask(root);
@@ -361,6 +366,12 @@ export function collect(root, now = new Date()) {
     run,
     nextTask: nextT,
     flow: flowModel({ state: stateOut, run, nextTask: nextT, lastPhase: ledger.lastPhase }),
+    handoffs: handoffsFrom(events, records, stateOut),
+    runSessions: runSessionsFrom(events, records, now, { active: run?.active === true, prices: config.prices }),
+    effortRaises: effortRaisesFrom(loadedRun?.r ?? null),
+    projectBudget: projectBudget(config, records),
+    projectPlan: projectPlanInfo(root),
+    dashboard: { address: typeof config.dashboard?.address === "string" ? config.dashboard.address : "" },
   };
 }
 

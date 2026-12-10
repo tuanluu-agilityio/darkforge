@@ -551,3 +551,16 @@ test("collect: a reviewed phase stays done when its task rows are archived", (t)
   const p = collect(root).phases[0];
   assert.deepEqual([p.status, ...p.tasks.map((x) => x.status)], ["done", ...ids.map(() => "done")]);
 });
+
+test("collect: ledger.byTaskKind sums the token kinds of each task, finite numbers only", (t) => {
+  const root = project(t);
+  const rec = (task, usage) => JSON.stringify({ at: "2026-12-10T09:00:00Z", task, phase: "implement", kind: "subagent", model: "x", tokens: 10, usage });
+  fs.writeFileSync(
+    path.join(root, ".darkforge", "ledger.jsonl"),
+    [rec("T1", { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 }), rec("T1", { input: 10, output: "x", cacheRead: null }), rec("__proto__", { input: 5 })].join("\n") + "\n",
+  );
+  const k = collect(root, new Date("2026-12-10T10:00:00Z")).ledger.byTaskKind;
+  assert.deepEqual(k.T1, { input: 11, output: 2, cacheRead: 3, cacheWrite: 4 });
+  assert.equal(k.__proto__ === Object.prototype, false);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(k, "__proto__").value, { input: 5, output: 0, cacheRead: 0, cacheWrite: 0 });
+});

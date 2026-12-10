@@ -15,7 +15,7 @@ Branch `task/NNN-...` and package `docs/tasks/NNN-*.md`. The orchestrator suppli
 ## Method
 1. Read the package and the constraints file (`constraintsPath` in `.darkforge/config.json`, default `docs/plans/constraints.md`).
 2. Inspect the change: `git diff <base>...HEAD` and `git log <base>..HEAD --oneline`.
-3. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/darkforge.mjs" gate` once and record its result.
+3. The orchestrator gives the gate result: do not run the gate. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/darkforge.mjs" gate` only when the dispatch asks for it; its result is then your last line.
 4. Check, most important first: constraint violations; correctness and unhandled edge cases; tests exist exactly as the package specifies and none are weakened or skipped; "Interfaces" match exactly; scope (nothing beyond the package, no unlisted files without a reason); the phase plan's Review Focus lines for this task; product code does not import, ship or copy files from `docs/prototypes/` or spike snippets without the package's tests covering them.
 5. No style or naming nits.
 
@@ -25,4 +25,3 @@ If the diff touches untrusted input, authentication or permissions, secrets, fil
 ## Report
 First line: `APPROVED` or `CHANGES REQUIRED`.
 Each defect: `file:line`, the trigger (concrete input or situation), severity `blocking` or `should-fix`. Only `blocking` stops the merge.
-Last line: the gate result (the success marker line or the failing lines).

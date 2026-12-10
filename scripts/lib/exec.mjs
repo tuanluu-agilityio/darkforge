@@ -85,6 +85,37 @@ const realStream = (cmd, args = [], { cwd, env, onLine = () => {}, onSpawn = () 
     });
   });
 
+/**
+ * A shell command without blocking the event loop (timers, heartbeats and requests keep running). Kills the whole tree
+ * after timeoutMs (0 = no limit). Resolves { code, stdout, stderr, timedOut }.
+ */
+export function runShellAsync(command, { cwd, timeoutMs = 0 } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(command, { cwd, shell: true, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+    const out = [];
+    const err = [];
+    let timedOut = false;
+    let timer = null;
+    child.stdout.on("data", (d) => out.push(d));
+    child.stderr.on("data", (d) => err.push(d));
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        killTree(child);
+      }, timeoutMs);
+    }
+    const done = (code) => {
+      clearTimeout(timer);
+      resolve({ code: code ?? 1, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8"), timedOut });
+    };
+    child.once("error", (e) => {
+      err.push(Buffer.from(String(e.message)));
+      done(1);
+    });
+    child.once("close", done);
+  });
+}
+
 let streamRunner = null;
 
 /** Replace the streaming runner (tests). fake(cmd, args, opts) => Promise<{code, timedOut}>. */

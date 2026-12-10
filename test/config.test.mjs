@@ -109,7 +109,7 @@ test("a __proto__ key in the file never changes an object's prototype", () => {
 });
 
 test("high risk defaults to a Sonnet implementer and an Opus reviewer", () => {
-  const want = { implementer: { agent: "specialist", model: "sonnet" }, reviewer: { agent: "security-reviewer", model: "opus" } };
+  const want = { implementer: { agent: "specialist", model: "sonnet", effort: "high" }, reviewer: { agent: "security-reviewer", model: "opus", effort: "high" } };
   assert.deepEqual(DEFAULT_CONFIG.routing.high, want);
   const vr = validateConfig({ schemaVersion: 1 });
   assert.equal(vr.ok, true);
@@ -159,4 +159,62 @@ test("run.chiefModel, waitOnLimit, mergeWaitMinutes, maxPhaseReviews: defaults a
   assert.equal(bad.ok, false);
   for (const f of ["chiefModel", "waitOnLimit", "mergeWaitMinutes", "maxPhaseReviews"]) assert.match(bad.error, new RegExp(`run\\.${f} must be`));
   assert.equal(load({ chiefModel: "opus", waitOnLimit: false, mergeWaitMinutes: 5, maxPhaseReviews: 1 }).config.run.chiefModel, "opus");
+});
+
+// ---- effort (0.12.0) ----
+
+const OLD_ROUTING = {
+  low: { implementer: { agent: "builder", model: "sonnet" }, reviewer: { agent: "reviewer", model: "sonnet" } },
+  medium: { implementer: { agent: "builder", model: "sonnet" }, reviewer: { agent: "reviewer", model: "opus" } },
+  high: { implementer: { agent: "specialist", model: "sonnet" }, reviewer: { agent: "security-reviewer", model: "opus" } },
+};
+
+test("defaults carry effort and ask after 4", () => {
+  assert.equal(DEFAULT_CONFIG.routing.low.implementer.effort, "medium");
+  assert.equal(DEFAULT_CONFIG.routing.low.reviewer.effort, "medium");
+  assert.equal(DEFAULT_CONFIG.routing.medium.reviewer.effort, "high");
+  // Owner decision after the measurement: start medium-risk work at medium; escalation raises it to high.
+  assert.equal(DEFAULT_CONFIG.routing.medium.implementer.effort, "medium");
+  assert.equal(DEFAULT_CONFIG.routing.high.implementer.effort, "high");
+  assert.equal(DEFAULT_CONFIG.escalation.askOwnerAfterFixRounds, 4);
+});
+
+test("a 0.11.0 config gains the new defaults", () => {
+  const r = validateConfig({ schemaVersion: 1, routing: structuredClone(OLD_ROUTING), escalation: { raiseAfterFixRounds: 2, askOwnerAfterFixRounds: 3 } });
+  assert.equal(r.ok, true);
+  assert.equal(r.config.routing.low.implementer.effort, "medium");
+  assert.equal(r.config.routing.high.reviewer.effort, "high");
+  assert.equal(r.config.escalation.askOwnerAfterFixRounds, 4);
+});
+
+test("an owner's own entry gets no effort", () => {
+  const routing = structuredClone(OLD_ROUTING);
+  routing.low.implementer = { agent: "builder", model: "opus" };
+  const r = validateConfig({ schemaVersion: 1, routing });
+  assert.equal(r.ok, true);
+  assert.equal("effort" in r.config.routing.low.implementer, false);
+  assert.equal(r.config.routing.low.reviewer.effort, "medium");
+  const partial = validateConfig({ schemaVersion: 1, routing: { high: { implementer: { model: "opus" } } } });
+  assert.equal("effort" in partial.config.routing.high.implementer, false);
+});
+
+test("an own effort is kept", () => {
+  const r = validateConfig({ schemaVersion: 1, routing: { low: { implementer: { agent: "builder", model: "opus", effort: "low" } } } });
+  assert.equal(r.config.routing.low.implementer.effort, "low");
+});
+
+test("a bad effort is refused", () => {
+  const r = validateConfig({ schemaVersion: 1, routing: { low: { implementer: { agent: "builder", model: "sonnet", effort: "huge" } } } });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /routing\.low\.implementer\.effort must be one of "low", "medium", "high", "xhigh", "max"/);
+});
+
+test("ask after 5 stays 5", () => {
+  const r = validateConfig({ schemaVersion: 1, escalation: { askOwnerAfterFixRounds: 5 } });
+  assert.equal(r.config.escalation.askOwnerAfterFixRounds, 5);
+});
+
+test("ask after 3 is the owner's choice once the config names an effort", () => {
+  const r = validateConfig({ schemaVersion: 1, routing: { low: { implementer: { agent: "builder", model: "sonnet", effort: "medium" } } }, escalation: { askOwnerAfterFixRounds: 3 } });
+  assert.equal(r.config.escalation.askOwnerAfterFixRounds, 3);
 });

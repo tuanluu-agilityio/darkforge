@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { runGate, gateFresh } from "../scripts/lib/gate.mjs";
+import { runGate, runGateAsync, gateFresh } from "../scripts/lib/gate.mjs";
 import { setRunner, resetRunner } from "../scripts/lib/exec.mjs";
 import { main } from "../scripts/darkforge.mjs";
 
@@ -91,6 +91,19 @@ test("gateFresh is false after a new commit, true before", () => {
   assert.equal(runGate(root).ok, true);
   assert.equal(gateFresh(root), true);
   git(root, "commit", "--allow-empty", "-m", "two");
+  assert.equal(gateFresh(root), false);
+});
+
+test("record: false leaves gate.json alone", () => {
+  const root = project(js("console.log('ALL CHECKS PASSED')"));
+  git(root, "init");
+  git(root, "config", "user.name", "t");
+  git(root, "config", "user.email", "t@example.com");
+  git(root, "config", "commit.gpgsign", "false");
+  git(root, "add", "-A");
+  git(root, "commit", "-m", "one");
+  assert.equal(runGate(root, { record: false }).ok, true);
+  assert.equal(fs.existsSync(path.join(root, ".darkforge", "gate.json")), false);
   assert.equal(gateFresh(root), false);
 });
 
@@ -187,4 +200,29 @@ test("gate.json write failure returns ok:false", () => {
   const r = runGate(root);
   assert.equal(r.ok, false);
   assert.match(r.output, /gate: cannot write \.darkforge\/gate\.json/);
+});
+
+test("runGateAsync leaves the event loop free and gives the same result", async () => {
+  const root = project(js("setTimeout(() => console.log('ALL CHECKS PASSED'), 600)"));
+  let ticks = 0;
+  const iv = setInterval(() => ticks++, 50);
+  const r = await runGateAsync(root, { record: false });
+  clearInterval(iv);
+  assert.equal(r.ok, true);
+  assert.equal(r.output, "ALL CHECKS PASSED");
+  assert.ok(ticks >= 5, `timers ran ${ticks} times during the gate`);
+});
+
+test("runGateAsync stops a gate that runs past its timeout", async () => {
+  const root = project(js("setTimeout(() => console.log('ALL CHECKS PASSED'), 20000)"));
+  const r = await runGateAsync(root, { record: false, timeoutMs: 500 });
+  assert.equal(r.ok, false);
+  assert.match(r.output, /gate: timed out after/);
+});
+
+test("runGateAsync reports failing lines like runGate", async () => {
+  const root = project(js("console.log('ok 1'); console.log('CHECK FAILED: lint'); process.exit(1)"));
+  const r = await runGateAsync(root, { record: false });
+  assert.equal(r.ok, false);
+  assert.match(r.output, /CHECK FAILED: lint\ngate: FAILED \(exit 1\)/);
 });

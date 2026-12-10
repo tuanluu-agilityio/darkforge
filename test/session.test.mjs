@@ -8,7 +8,7 @@ import { DEFAULT_CONFIG } from "../scripts/lib/config.mjs";
 import { spawnStream } from "../scripts/lib/exec.mjs";
 import { limitWait } from "../scripts/lib/limitwait.mjs";
 import { applyInit } from "../scripts/lib/init.mjs";
-import { commandTooLong, pruneRuns, readEnabledPlugins, redact, runSession, runSettings, sessionArgs, toEvents } from "../scripts/lib/session.mjs";
+import { commandTooLong, limitsText, pruneRuns, readEnabledPlugins, redact, runSession, runSettings, sessionArgs, toEvents } from "../scripts/lib/session.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = fs.readFileSync(path.join(here, "fixtures", "stream", "approved.jsonl"), "utf8");
@@ -29,6 +29,34 @@ test("sessionArgs builds the documented flags", () => {
     "--append-system-prompt-file", "/s.md", "--settings", "/s.json",
     "--permission-mode", "acceptEdits", "--permission-prompts", "none", "--strict-mcp-config",
   ]);
+});
+
+test("sessionArgs passes the effort right after the model", () => {
+  const a = sessionArgs({ prompt: "p", model: "sonnet", effort: "high", systemFile: "s", settingsFile: "t", readOnly: true });
+  const i = a.indexOf("--model");
+  assert.deepEqual(a.slice(i, i + 4), ["--model", "sonnet", "--effort", "high"]);
+  assert.equal(a.at(-5), "--disallowedTools");
+});
+
+test("limitsText names start, deadline and budget in local time", () => {
+  const start = new Date("2026-12-10T07:00:00Z");
+  const text = limitsText({ start, timeoutMinutes: 45, maxUsd: 8 });
+  const stamp = /\d{4}-\d{2}-\d{2} \d{2}:\d{2} [+-]\d{2}:\d{2}/g;
+  const [started, deadline] = text.match(stamp);
+  assert.match(text, /^## Limits of this session$/m);
+  assert.match(text, /Budget: \$8\./);
+  assert.match(text, /Use what the task needs\. Commit work that passes its tests before the deadline\./);
+  const toDate = (s) => new Date(s.replace(" ", "T").replace(" ", ""));
+  assert.equal(toDate(started).getTime(), start.getTime());
+  assert.equal(toDate(deadline).getTime() - toDate(started).getTime(), 45 * 60_000);
+  assert.doesNotMatch(limitsText({ start, timeoutMinutes: 45, maxUsd: 0 }), /Budget/);
+  assert.equal(limitsText({ start, timeoutMinutes: 0, maxUsd: 0 }), "");
+});
+
+test("a read-only session is never told to commit", () => {
+  const text = limitsText({ start: new Date(), timeoutMinutes: 45, maxUsd: 0, readOnly: true });
+  assert.doesNotMatch(text, /[Cc]ommit/);
+  assert.match(text, /Report before the deadline\./);
 });
 
 test("readOnly disallows edit tools, as the last flag", () => {
@@ -240,9 +268,32 @@ test("runSession replays approved.jsonl", async (t) => {
   assert.match(sys, /You implement one task package/);
   assert.match(sys, /Run policy/);
   assert.doesNotMatch(sys, /^---/);
+  assert.match(sys, /## Limits of this session\nStarted: .+\. Deadline: .+\.\nUse what the task needs/);
   const log = fs.readFileSync(path.join(root, ".darkforge", "runs", "r1.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(log.filter((e) => e.kind === "tool").length, 2);
   assert.ok(!JSON.stringify(log).includes("SECRET-FILE-CONTENT"));
+});
+
+test("the first result is the report; a session that stays alive after it is stopped", async (t) => {
+  const root = project(t);
+  const killed = [];
+  let release;
+  const fakeSpawn = (cmd, args, opts) =>
+    new Promise((resolve) => {
+      release = () => resolve({ code: 0, timedOut: false });
+      opts.onSpawn?.(4242);
+      opts.onLine(JSON.stringify({ type: "system", subtype: "init", session_id: "s1" }));
+      opts.onLine(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "DONE\nGate: ALL CHECKS PASSED", session_id: "s1" }));
+      // A background task of the session ends later and starts one more turn: its text is not the report.
+      setTimeout(() => opts.onLine(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "That notification is about the first attempt.", session_id: "s1" })), 20);
+    });
+  const r = await runSession(
+    root,
+    { runId: "r1", task: "001", step: "fix", phase: "fix", role: "builder", agent: "builder", model: "m", prompt: "p" },
+    { spawnStream: fakeSpawn, userPlugins: {}, killPid: (pid) => (killed.push(pid), release()), afterResultMs: 100 },
+  );
+  assert.match(r.reportText, /^DONE/);
+  assert.deepEqual(killed, [4242]);
 });
 
 test("live D1: every session knows the plugin root the engine runs from, in its environment and in the agent body", async (t) => {
@@ -256,6 +307,11 @@ test("live D1: every session knows the plugin root the engine runs from, in its 
   const before = process.env.CLAUDE_PLUGIN_ROOT;
   process.env.CLAUDE_PLUGIN_ROOT = path.join(os.tmpdir(), "some-other-plugin");
   t.after(() => (before === undefined ? delete process.env.CLAUDE_PLUGIN_ROOT : (process.env.CLAUDE_PLUGIN_ROOT = before)));
+  await runSession(root, { runId: "r1", task: "001", step: "s", phase: "implement", role: "builder", agent: "builder", model: "m", effort: "xhigh", prompt: "p" }, { spawnStream: async (cmd, args, opts) => {
+    assert.deepEqual(args.slice(args.indexOf("--model"), args.indexOf("--model") + 4), ["--model", "m", "--effort", "xhigh"]);
+    assert.equal(opts.env.DARKFORGE_RUN_EFFORT, "xhigh");
+    return { code: 0, timedOut: false };
+  }, userPlugins: {} });
   for (const agent of ["builder", "reviewer", "security-reviewer", "verifier"]) {
     await runSession(root, { runId: "r1", task: "001", step: "s", phase: "review", role: agent, agent, model: "m", prompt: "p" }, { spawnStream: fakeSpawn, userPlugins: {} });
   }

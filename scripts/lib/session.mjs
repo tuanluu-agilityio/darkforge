@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.mjs";
-import { spawnStream as realSpawnStream } from "./exec.mjs";
+import { killPid as realKillPid, spawnStream as realSpawnStream } from "./exec.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const NAME_RE = /^[a-z][a-z0-9-]*$/;
@@ -54,14 +54,35 @@ export function runSettings(config, { userPlugins = {} } = {}) {
 }
 
 /** Arguments for `claude`. --disallowedTools is variadic, so it always comes last. */
-export function sessionArgs({ prompt, model, systemFile, settingsFile, resume, readOnly = false, maxUsd = 0, pluginDir = "" }) {
-  const a = ["-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose", "--append-system-prompt-file", systemFile, "--settings", settingsFile];
+export function sessionArgs({ prompt, model, effort = "", systemFile, settingsFile, resume, readOnly = false, maxUsd = 0, pluginDir = "" }) {
+  const a = ["-p", prompt, "--model", model, ...(effort ? ["--effort", effort] : []), "--output-format", "stream-json", "--verbose", "--append-system-prompt-file", systemFile, "--settings", settingsFile];
   a.push("--permission-mode", "acceptEdits", "--permission-prompts", "none", "--strict-mcp-config");
   if (resume) a.push("--resume", resume);
   if (maxUsd > 0) a.push("--max-budget-usd", String(maxUsd));
   if (pluginDir) a.push("--plugin-dir", pluginDir);
   if (readOnly) a.push("--disallowedTools", "Edit", "Write", "NotebookEdit", "MultiEdit");
   return a;
+}
+
+/** Local clock time with its offset: 2026-12-10 14:05 +07:00. */
+function clock(d) {
+  const p = (n) => String(Math.abs(n)).padStart(2, "0");
+  const off = -d.getTimezoneOffset();
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())} ${off < 0 ? "-" : "+"}${p(Math.trunc(off / 60))}:${p(off % 60)}`;
+}
+
+/**
+ * The real limits a session runs under, for its system prompt; "" when there are none. Node still enforces them:
+ * this only lets the session plan its work around them instead of being cut off unawares.
+ */
+export function limitsText({ start, timeoutMinutes = 0, maxUsd = 0, readOnly = false }) {
+  if (!(timeoutMinutes > 0) && !(maxUsd > 0)) return "";
+  const parts = [`Started: ${clock(start)}.`];
+  if (timeoutMinutes > 0) parts.push(`Deadline: ${clock(new Date(start.getTime() + timeoutMinutes * 60_000))}.`);
+  if (maxUsd > 0) parts.push(`Budget: $${maxUsd}.`);
+  // A read-only session must change nothing: told to commit, a reviewer's commit is undone and its review does not count.
+  const last = readOnly ? "Use what the task needs. Report before the deadline." : "Use what the task needs. Commit work that passes its tests before the deadline.";
+  return ["## Limits of this session", parts.join(" "), last].join("\n");
 }
 
 /**
@@ -186,12 +207,18 @@ function agentBody(agent) {
 }
 
 /**
- * Run one session. opts: { runId, task, step, phase, role, agent?, systemText?, model, prompt, resume?, readOnly?, timeoutMs? }.
+ * Run one session. opts: { runId, task, step, phase, role, agent?, systemText?, model, effort?, prompt, resume?, readOnly?, timeoutMs? }.
  * In the result, finished: the session ended with a result that is no error.
  * agent names an agents/<agent>.md body; roles without an agent file pass systemText. The run policy is always appended.
  */
 export async function runSession(root, opts, deps = {}) {
   const spawn = deps.spawnStream ?? realSpawnStream;
+  const killPid = deps.killPid ?? realKillPid;
+  const afterResultMs = deps.afterResultMs ?? 60_000;
+  let gotResult = false;
+  let pid = null;
+  let lingerTimer = null;
+  let lingered = false;
   const now = deps.now ?? (() => new Date());
   const loaded = loadConfig(root);
   if (!loaded.ok) throw new Error(loaded.error);
@@ -206,13 +233,16 @@ export async function runSession(root, opts, deps = {}) {
   const settingsFile = path.join(dir, `${name}.settings.json`);
   const policy = fs.readFileSync(path.join(PLUGIN_ROOT, "templates", "run-policy.md"), "utf8");
   const body = opts.agent ? agentBody(opts.agent) : String(opts.systemText ?? "");
-  fs.writeFileSync(systemFile, `${body}\n\n${policy}`);
+  const timeoutMs = opts.timeoutMs ?? config.run.sessionTimeoutMinutes * 60_000;
+  const limits = limitsText({ start: now(), timeoutMinutes: timeoutMs / 60_000, maxUsd: config.run.sessionMaxUsd, readOnly: !!opts.readOnly });
+  fs.writeFileSync(systemFile, `${body}\n\n${policy}${limits ? `\n\n${limits}` : ""}`);
   const userPlugins = deps.userPlugins ?? readEnabledPlugins(root);
   fs.writeFileSync(settingsFile, JSON.stringify(runSettings(config, { userPlugins }), null, 2));
 
   const args = sessionArgs({
     prompt: opts.prompt,
     model: opts.model,
+    effort: opts.effort,
     systemFile,
     settingsFile,
     resume: opts.resume,
@@ -221,7 +251,7 @@ export async function runSession(root, opts, deps = {}) {
     pluginDir: config.run.pluginDir,
   });
   // The gate command of every agent body names ${CLAUDE_PLUGIN_ROOT}: always this engine's own plugin root.
-  const env = { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, DARKFORGE_RUN_ID: opts.runId, DARKFORGE_RUN_PHASE: opts.phase, DARKFORGE_RUN_AGENT: opts.agent ?? opts.role };
+  const env = { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, DARKFORGE_RUN_ID: opts.runId, DARKFORGE_RUN_PHASE: opts.phase, DARKFORGE_RUN_AGENT: opts.agent ?? opts.role, DARKFORGE_RUN_EFFORT: opts.effort ?? "" };
   const log = path.join(runsDir, `${opts.runId}.jsonl`);
   const ctx = { task: opts.task, step: opts.step, role: opts.role };
   const out = { sessionId: opts.resume ?? null, reportText: "", usage: null, limitHit: false, authError: false, finished: false, quota: null, quotaWarning: false };
@@ -246,7 +276,18 @@ export async function runSession(root, opts, deps = {}) {
     // The report text is kept in memory for the engine, never written to the log.
     try {
       const o = JSON.parse(line);
-      if (o?.type === "result" && typeof o.result === "string") out.reportText = o.result;
+      // The first result answers the prompt. A background task of the session that ends later starts one more turn in
+      // the same process; its text is not the report, and the process is stopped once it outlives the report.
+      if (o?.type === "result" && typeof o.result === "string" && !gotResult) {
+        gotResult = true;
+        out.reportText = o.result;
+        if (pid) {
+          lingerTimer = setTimeout(() => {
+            lingered = true;
+            killPid(pid);
+          }, afterResultMs);
+        }
+      }
     } catch {
       // not JSON
     }
@@ -258,15 +299,27 @@ export async function runSession(root, opts, deps = {}) {
   if (commandTooLong(config.run.claudeCommand, args)) throw tooLong();
   let r;
   try {
-    r = await spawn(config.run.claudeCommand, args, { cwd: root, env, onLine, onSpawn: opts.onSpawn, timeoutMs: opts.timeoutMs ?? config.run.sessionTimeoutMinutes * 60_000 });
+    r = await spawn(config.run.claudeCommand, args, {
+      cwd: root,
+      env,
+      onLine,
+      onSpawn: (p) => {
+        pid = p;
+        opts.onSpawn?.(p);
+      },
+      timeoutMs,
+    });
   } catch (e) {
+    clearTimeout(lingerTimer);
     if (e?.code === "ENAMETOOLONG" || e?.code === "E2BIG") throw tooLong();
     if (e?.code === "ENOENT" || e?.code === "EINVAL") {
       throw new Error(`cannot start ${config.run.claudeCommand}; set run.claudeCommand in .darkforge/config.json to the claude executable (${e.code})`);
     }
     throw e;
   }
-  return { code: r.code, timedOut: r.timedOut, ...out };
+  clearTimeout(lingerTimer);
+  // Stopped by us after its report: the session's answer is whole, so its exit counts as a clean one.
+  return { code: lingered ? 0 : r.code, timedOut: r.timedOut, ...out };
 }
 
 /** Keep the newest `keep` runs (log, summary and session files), by run id order. */

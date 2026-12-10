@@ -901,7 +901,7 @@ test("plan: a checker that never approves: the fix rounds, one decision, one las
   const s = planners((o) => (o.step === "plan-check" ? { reportText: "CHANGES REQUIRED\ndocs/plans/phase-1-x.md:3 no test for R1 blocking" } : undefined));
   assert.equal((await plan(root, s)).reason, "waiting on owner: Q-01");
   const round = ["manager", "plan-check"];
-  assert.deepEqual(steps(s), ["chief", ...round, ...round, ...round, ...round, "decide", ...round]);
+  assert.deepEqual(steps(s), ["chief", ...round, ...round, ...round, ...round, ...round, "decide", ...round]);
   assert.match(s.of("manager")[1].prompt, /no test for R1/);
   assert.match(s.of("manager").at(-1).prompt, /^Decision D-001: json[^]*no test for R1/);
   assert.match(questions(root)[0], /no test for R1.*\| P1 \|$/);
@@ -1997,7 +1997,8 @@ const ESCALATED = "APPROVED\nESCALATE: security - paths\nALL CHECKS PASSED";
 test("--all: the security note says when the implementer worked after the approval, also across a park", async (t) => {
   for (const parked of [false, true]) {
     const root = projectRepo(t, { phases: { 1: "none" }, planned: { 1: { "001": "none" } } });
-    put(root, "check.js", 'const bad = require("fs").existsSync(".darkforge/offsets/bad"); console.log(bad ? "CHECK FAILED: lint" : "ALL CHECKS PASSED"); process.exit(bad ? 1 : 0)\n');
+    // Fails only on task finish's memory-bank commit: Node's gate before the review passes, the merge gate does not.
+    put(root, "check.js", 'const bad = require("fs").existsSync(".darkforge/offsets/bad") && /memory bank$/.test(require("child_process").execSync("git log -1 --format=%s").toString().trim()); console.log(bad ? "CHECK FAILED: lint" : "ALL CHECKS PASSED"); process.exit(bad ? 1 : 0)\n');
     commit(root, "gate");
     put(root, ".darkforge/offsets/bad", "");
     const s = sessions((o, r) => {

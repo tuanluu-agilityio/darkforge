@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Added
+
+- Effort in routing: `routing.<risk>.implementer.effort` and `.reviewer.effort` (`low`, `medium`, `high`, `xhigh`, `max`). Defaults (implementer/reviewer): `low` risk `medium`/`medium`, `medium` risk `medium`/`high`, `high` risk `high`/`high`; a failed fix round raises the implementer from there. `darkforge run` passes it as `--effort`, `next-task` as the Agent call's `effort`; `task begin` prints it; the ledger (run sessions), the run summary and the dashboard show `model/effort`. The escalated security review uses `routing.high.reviewer.effort`.
+- Each `darkforge run` session is told its limits in its system prompt: start time, deadline in local clock time, and the dollar cap when `run.sessionMaxUsd` is set. A session that may edit is told to commit tested work before the deadline; a read-only reviewer is told to report before it.
+
+### Changed
+
+- Escalation raises the implementer's effort first, in the same session, after `escalation.raiseAfterFixRounds` failed rounds; one round later it raises the model, keeping the effort. `escalation.askOwnerAfterFixRounds` now defaults to `4` (was `3`), so the model step is kept. The same setting also gives a phase plan one more fix round in `run --all`.
+- The gate runs once per implementer round, before the review: in `darkforge run` Node runs it, in `next-task` the main session runs `df gate`. A failing gate goes straight to a fix round with no review; reviewers get the result and no longer run the gate (a phase review still does). `task finish` still gates the merge commit.
+
+### Fixed
+
+- A `darkforge run` task is no longer set aside with `the implementer report was unreadable` when its session leaves a background command running. When that command ended, Claude started one more turn, and the run took that turn's text as the report. Now the first result is the report, and a session still running a minute after it is stopped; that exit counts as a clean one.
+
+### Migration
+
+- A config written by 0.11.0 has its routing spelled out without `effort`. An entry still equal to the 0.11.0 default (same agent and model) gets the new default effort; an entry you changed gets none. In a config that names no `effort` anywhere, `askOwnerAfterFixRounds: 3` is read as `4`. To keep the old behaviour, write `effort` into your routing entries and `askOwnerAfterFixRounds: 3`: both are then kept.
+
 ## [0.11.0] - 2026-12-09
 
 ### Added

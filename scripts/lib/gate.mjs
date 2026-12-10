@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { findProjectRoot, loadConfig } from "./config.mjs";
-import { run, runShell } from "./exec.mjs";
+import { run, runShell, runShellAsync } from "./exec.mjs";
 
 const FAIL_RE = /FAIL|error|CHECK FAILED/i;
 const NOT_CONFIGURED = "gate command not configured; run /darkforge:init";
@@ -76,15 +76,22 @@ function quietFailure(stdout, stderr, marker) {
   return shown.join("\n");
 }
 
-/** Run the project's gate command. Returns { ok, output, code }. Writes .darkforge/gate.json. */
-export function runGate(root, opts = {}) {
+/** The gate command for this OS, or { error } when there is no config or no command. */
+function gateSetup(root) {
   const loaded = loadConfig(root);
-  if (!loaded.ok) return { ok: false, output: loaded.error, code: 1 };
+  if (!loaded.ok) return { error: { ok: false, output: loaded.error, code: 1 } };
   const { gate } = loaded.config;
   const command = process.platform === "win32" ? gate.command.windows : gate.command.unix;
-  if (!command || !command.trim()) return { ok: false, output: NOT_CONFIGURED, code: 1 };
+  if (!command || !command.trim()) return { error: { ok: false, output: NOT_CONFIGURED, code: 1 } };
+  return { gate, command };
+}
 
-  const r = runShell(command, { cwd: root });
+/**
+ * Judge one finished gate command r ({ code, stdout, stderr }) as runGate does, and write .darkforge/gate.json unless
+ * opts.record is false: a check before a review must not let task finish take it for its own gate and skip the
+ * memory-bank commit.
+ */
+function judge(root, gate, r, opts) {
   const marker = gate.successMarker;
   const markerLine = lines(r.stdout).find((l) => l.trim() === marker.trim());
   const ok = r.code === 0 && markerLine !== undefined;
@@ -104,6 +111,7 @@ export function runGate(root, opts = {}) {
   const head = currentHead(root);
   const dirty = head !== null && treeDirty(root);
   if (dirty) output += `${output ? "\n" : ""}gate: tree has uncommitted changes; commit before merge`;
+  if (opts.record === false) return { ok, output, code: r.code };
   try {
     fs.mkdirSync(path.join(root, ".darkforge"), { recursive: true });
     fs.writeFileSync(gateFile(root), JSON.stringify({ head, ok, dirty, at: new Date().toISOString() }, null, 2) + "\n");
@@ -111,6 +119,25 @@ export function runGate(root, opts = {}) {
     return { ok: false, output: `gate: cannot write .darkforge/gate.json: ${e.message}`, code: r.code };
   }
   return { ok, output, code: r.code };
+}
+
+/** Run the project's gate command. Returns { ok, output, code }. Writes .darkforge/gate.json unless opts.record is false. */
+export function runGate(root, opts = {}) {
+  const g = gateSetup(root);
+  if (g.error) return g.error;
+  return judge(root, g.gate, runShell(g.command, { cwd: root }), opts);
+}
+
+/**
+ * runGate without blocking the event loop, for the run engine: its heartbeat and the owner's requests keep going while a
+ * slow gate runs. opts.timeoutMs (0 = none) stops the gate and fails it.
+ */
+export async function runGateAsync(root, opts = {}) {
+  const g = gateSetup(root);
+  if (g.error) return g.error;
+  const r = await runShellAsync(g.command, { cwd: root, timeoutMs: opts.timeoutMs ?? 0 });
+  if (r.timedOut) return { ok: false, output: `gate: timed out after ${Math.round(opts.timeoutMs / 1000)} s`, code: r.code };
+  return judge(root, g.gate, r, opts);
 }
 
 /** True when the last gate run passed on the current HEAD. */

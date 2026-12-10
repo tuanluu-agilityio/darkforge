@@ -57,7 +57,7 @@ const APPROVED = "APPROVED\nALL CHECKS PASSED";
 function sessions(script = () => ({})) {
   const calls = [];
   const fn = async (root, opts) => {
-    calls.push({ step: opts.step, task: opts.task, model: opts.model, resume: opts.resume ?? null, readOnly: !!opts.readOnly, allow: opts.allow ?? null, prompt: opts.prompt, agent: opts.agent ?? null, role: opts.role, systemText: opts.systemText });
+    calls.push({ step: opts.step, task: opts.task, model: opts.model, effort: opts.effort ?? null, resume: opts.resume ?? null, readOnly: !!opts.readOnly, allow: opts.allow ?? null, prompt: opts.prompt, agent: opts.agent ?? null, role: opts.role, systemText: opts.systemText });
     const base = { code: 0, timedOut: false, sessionId: `s-${opts.step}-${opts.task}-${calls.length}`, usage: null, limitHit: false, authError: false, quota: null };
     const scripted = script(opts, calls.length, root) ?? {};
     const reportText = scripted.reportText ?? (opts.step === "review" ? APPROVED : DONE);
@@ -111,7 +111,7 @@ test("implement session gets the package prompt, review is read-only", async (t)
   assert.equal(s.calls[0].agent, "builder");
   assert.equal(s.calls[1].readOnly, true);
   assert.equal(s.calls[1].model, "opus");
-  assert.equal(s.calls[1].prompt, "Review branch task/001-one against docs/tasks/001-one.md. Base ref: main.");
+  assert.match(s.calls[1].prompt, /^Review branch task\/001-one against docs\/tasks\/001-one\.md\. Base ref: main\. The gate passed on [0-9a-f]{7,}: ALL CHECKS PASSED\. Do not run it again\.$/);
 });
 
 test("live pid refuses", async (t) => {
@@ -247,17 +247,83 @@ test("one fix round then approved", async (t) => {
   assert.equal(s.calls[2].resume, "s-implement-001-1");
   assert.match(s.calls[2].prompt, /^Fix these blocking defects:\n- src\/one\.js:3/);
   assert.equal(s.calls[3].resume, "s-review-001-2");
-  assert.match(s.calls[3].prompt, /^Re-check only these defects and the commits after [0-9a-f]{7,}; run the gate once\./);
+  assert.match(s.calls[3].prompt, /^Re-check only these defects and the commits after [0-9a-f]{7,}\. The gate passed on [0-9a-f]{7,}: ALL CHECKS PASSED\./);
   assert.equal(readRun(root).tasks[0].rounds, 1);
 });
 
-test("escalates model after raiseAfterFixRounds", async (t) => {
+test("escalates effort, then model", async (t) => {
   const root = project(t);
   const s = sessions((o) => (o.step === "review" ? { reportText: CHANGES } : {}));
   const r = await runEngine(root, {}, deps(s));
   const fixes = s.calls.filter((c) => c.step === "fix");
-  assert.deepEqual(fixes.map((c) => [c.model, c.resume !== null]), [["sonnet", true], ["sonnet", true], ["opus", false]]);
+  assert.deepEqual(fixes.map((c) => [c.model, c.effort, c.resume !== null]), [
+    ["sonnet", "medium", true], ["sonnet", "medium", true], ["sonnet", "high", true], ["opus", "high", false],
+  ]);
   assert.equal(r.reason, "nothing runnable");
+});
+
+/** The project of project(), with config changes written over .darkforge/config.json and committed. */
+function withConfig(root, change) {
+  const file = path.join(root, ".darkforge", "config.json");
+  const c = JSON.parse(fs.readFileSync(file, "utf8"));
+  change(c);
+  fs.writeFileSync(file, JSON.stringify(c, null, 2) + "\n");
+  git(root, "commit", "-qam", "config");
+  return root;
+}
+
+test("effort at max raises the model at round 3", async (t) => {
+  const root = withConfig(project(t), (c) => (c.routing.low.implementer.effort = "max"));
+  const s = sessions((o) => (o.step === "review" ? { reportText: CHANGES } : {}));
+  await runEngine(root, {}, deps(s));
+  const fixes = s.calls.filter((c) => c.step === "fix").map((c) => [c.model, c.effort, c.resume !== null]);
+  assert.deepEqual(fixes.slice(2), [["opus", "max", false], ["opus", "max", true]]);
+});
+
+test("nothing left to raise: the rounds run as plain fix rounds, then the owner is asked", async (t) => {
+  const root = withConfig(project(t), (c) => {
+    c.routing.low.implementer.effort = "max";
+    c.models.tiers = ["haiku", "sonnet"];
+  });
+  const s = sessions((o) => (o.step === "review" ? { reportText: CHANGES } : {}));
+  await runEngine(root, {}, deps(s));
+  const fixes = s.calls.filter((c) => c.step === "fix" && c.task === "001");
+  assert.deepEqual(fixes.map((c) => [c.model, c.effort, c.resume !== null]), Array(4).fill(["sonnet", "max", true]));
+  assert.equal(readRun(root).skipped[0].q, "Q-01");
+});
+
+test("a resumed run keeps the raised effort", async (t) => {
+  const root = project(t);
+  let fixes = 0;
+  const s = sessions((o) => {
+    if (o.step === "fix" && ++fixes === 3) {
+      fs.mkdirSync(path.join(root, ".darkforge", "run-requests"), { recursive: true });
+      fs.writeFileSync(path.join(root, ".darkforge", "run-requests", `${Date.now()}-aa-stop.json`), JSON.stringify({ action: "stop" }));
+    }
+    return o.step === "review" ? { reportText: CHANGES } : {};
+  });
+  const first = await runEngine(root, {}, deps(s));
+  assert.equal(first.reason, "stopped by owner");
+  assert.equal(readRun(root).current.effort, "high");
+  const s2 = sessions((o) => (o.step === "review" ? { reportText: CHANGES } : {}));
+  await runEngine(root, {}, deps(s2));
+  const next = s2.calls.find((c) => c.step === "fix");
+  assert.deepEqual([next.model, next.effort], ["opus", "high"]);
+});
+
+test("reviewers get their effort; the security review gets routing.high.reviewer.effort", async (t) => {
+  const root = withConfig(project(t), (c) => (c.routing.high.reviewer.effort = "xhigh"));
+  const s = sessions((o) => (o.step === "review" && o.agent === "reviewer" ? { reportText: "APPROVED\nESCALATE: security - paths\nALL CHECKS PASSED" } : {}));
+  await runEngine(root, { once: true }, deps(s, { warn: () => {} }));
+  const reviews = s.calls.filter((c) => c.step === "review");
+  assert.deepEqual(reviews.map((c) => [c.agent, c.effort]), [["reviewer", "medium"], ["security-reviewer", "xhigh"]]);
+  assert.equal(s.calls[0].effort, "medium");
+});
+
+test("the summary names models as model/effort", async (t) => {
+  const root = project(t);
+  await runEngine(root, { once: true }, deps(sessions()));
+  assert.ok(readRun(root).tasks[0].models.includes("sonnet/medium"), readRun(root).tasks[0].models.join(", "));
 });
 
 test("fix rounds exhausted skips the task", async (t) => {
@@ -272,20 +338,106 @@ test("fix rounds exhausted skips the task", async (t) => {
   assert.match(mbText(root, "activeContext.md"), /\| Q-01 \| .*fix rounds exhausted.* \| 001 \|/);
 });
 
-test("gate failure in finish runs one fix round", async (t) => {
-  const root = project(t);
-  fs.writeFileSync(path.join(root, "check.js"), 'const fs=require("fs"); if (fs.existsSync(".darkforge/offsets/gate-fail")) { console.log("CHECK FAILED: lint"); process.exit(1) } console.log("ALL CHECKS PASSED")\n');
+/**
+ * A gate that fails while .darkforge/offsets/gate-fail exists; with atFinish, only on the memory-bank commit task finish
+ * makes, so Node's gate before the review passes and the one in finish fails. A fix session removes the marker.
+ */
+function gateScript(root, { atFinish = false } = {}) {
+  const when = atFinish ? ' && /memory bank$/.test(require("child_process").execSync("git log -1 --format=%s").toString().trim())' : "";
+  fs.writeFileSync(path.join(root, "check.js"), `const fs=require("fs"); if (fs.existsSync(".darkforge/offsets/gate-fail")${when}) { console.log("CHECK FAILED: lint"); process.exit(1) } console.log("ALL CHECKS PASSED")\n`);
   git(root, "commit", "-qam", "gate script");
   fs.mkdirSync(path.join(root, ".darkforge", "offsets"), { recursive: true });
   fs.writeFileSync(path.join(root, ".darkforge", "offsets", "gate-fail"), "");
-  const s = sessions((o) => {
+  return (o) => {
     if (o.step === "fix") fs.rmSync(path.join(root, ".darkforge", "offsets", "gate-fail"), { force: true });
     return {};
-  });
+  };
+}
+
+test("gate failure in finish runs one fix round", async (t) => {
+  const root = project(t);
+  const s = sessions(gateScript(root, { atFinish: true }));
   const r = await runEngine(root, { once: true }, deps(s));
   assert.equal(r.reason, "task done (once)", JSON.stringify(readRun(root).skipped));
   assert.deepEqual(s.lines(), ["implement 001", "review 001", "fix 001", "review 001"]);
   assert.match(s.calls[2].prompt, /CHECK FAILED: lint/);
+});
+
+test("gate failure before review goes straight to a fix round", async (t) => {
+  const root = project(t);
+  const s = sessions(gateScript(root));
+  const r = await runEngine(root, { once: true }, deps(s));
+  assert.equal(r.reason, "task done (once)", JSON.stringify(readRun(root).skipped));
+  assert.deepEqual(s.lines(), ["implement 001", "fix 001", "review 001"]);
+  assert.match(s.calls[1].prompt, /CHECK FAILED: lint/);
+  assert.match(s.calls[2].prompt, /^Review branch task\/001-one against docs\/tasks\/001-one\.md\. Base ref: main\. The gate passed on [0-9a-f]{7,}: ALL CHECKS PASSED\. Do not run it again\.$/);
+  assert.equal(s.calls[2].resume, null);
+  assert.equal(readRun(root).tasks[0].rounds, 1);
+});
+
+test("a fix whose gate fails is checked by the gate again, and the review re-checks the first defects", async (t) => {
+  const root = project(t);
+  let reviews = 0;
+  let fixes = 0;
+  const s = sessions((o) => {
+    if (o.step === "fix" && ++fixes === 1) {
+      fs.mkdirSync(path.join(root, ".darkforge", "offsets"), { recursive: true });
+      fs.writeFileSync(path.join(root, ".darkforge", "offsets", "gate-fail"), "");
+    }
+    if (o.step === "fix" && fixes === 2) fs.rmSync(path.join(root, ".darkforge", "offsets", "gate-fail"), { force: true });
+    return o.step === "review" ? { reportText: ++reviews === 1 ? CHANGES : APPROVED } : {};
+  });
+  fs.writeFileSync(path.join(root, "check.js"), 'const fs=require("fs"); if (fs.existsSync(".darkforge/offsets/gate-fail")) { console.log("CHECK FAILED: lint"); process.exit(1) } console.log("ALL CHECKS PASSED")\n');
+  git(root, "commit", "-qam", "gate script");
+  await runEngine(root, { once: true }, deps(s));
+  assert.deepEqual(s.lines(), ["implement 001", "review 001", "fix 001", "fix 001", "review 001"]);
+  assert.match(s.calls[3].prompt, /CHECK FAILED: lint/);
+  assert.match(s.calls[4].prompt, /src\/one\.js:3/, "the review defects are re-checked after the gate fix");
+});
+
+test("a run stopped during a fix session gates the fix before its review", async (t) => {
+  const root = project(t);
+  fs.writeFileSync(path.join(root, "check.js"), 'const fs=require("fs"); if (fs.existsSync(".darkforge/offsets/gate-fail")) { console.log("CHECK FAILED: lint"); process.exit(1) } console.log("ALL CHECKS PASSED")\n');
+  git(root, "commit", "-qam", "gate script");
+  let reviews = 0;
+  const flag = path.join(root, ".darkforge", "offsets", "gate-fail");
+  const s = sessions((o, n, r) => {
+    if (o.step === "review") return { reportText: ++reviews === 1 ? CHANGES : APPROVED };
+    if (o.step === "fix") {
+      // The fix breaks the gate with a new commit, then the session hits the usage limit.
+      git(r, "commit", "-q", "--allow-empty", "-m", "fix that breaks the gate");
+      fs.mkdirSync(path.dirname(flag), { recursive: true });
+      fs.writeFileSync(flag, "");
+      return { limitHit: true };
+    }
+    return {};
+  });
+  assert.equal((await runEngine(root, { once: true }, deps(s))).reason, "usage limit");
+  const s2 = sessions((o) => {
+    if (o.step === "fix") fs.rmSync(flag, { force: true });
+    return {};
+  });
+  await runEngine(root, { once: true }, deps(s2));
+  assert.equal(s2.lines()[0], "fix 001", "the resumed fix went to review without Node's gate");
+  assert.match(s2.calls[0].prompt, /CHECK FAILED: lint/);
+});
+
+test("review prompts carry the gate result and never ask for the gate", async (t) => {
+  const root = project(t);
+  let reviews = 0;
+  const s = sessions((o) => (o.step === "review" ? { reportText: ++reviews === 1 ? CHANGES : APPROVED } : {}));
+  await runEngine(root, { once: true }, deps(s));
+  const prompts = s.calls.filter((c) => c.step === "review").map((c) => c.prompt);
+  assert.match(prompts[0], /The gate passed on [0-9a-f]{7,}: ALL CHECKS PASSED\. Do not run it again\./);
+  assert.match(prompts[1], /^Re-check only these defects and the commits after [0-9a-f]{7,}\. The gate passed on [0-9a-f]{7,}: ALL CHECKS PASSED\./);
+  for (const p of prompts) assert.doesNotMatch(p, /run the gate once/);
+});
+
+test("finish still records the task after Node's gate", async (t) => {
+  const root = project(t);
+  await runEngine(root, { once: true }, deps(sessions()));
+  assert.match(onMain(root, "progress.md"), /\| 001 \| task\/001-one \|.*\| done \|/);
+  assert.equal(fs.existsSync(path.join(root, ".darkforge", "gate.json")) && JSON.parse(fs.readFileSync(path.join(root, ".darkforge", "gate.json"), "utf8")).ok, true);
 });
 
 test("question decided continues the task", async (t) => {
@@ -766,7 +918,7 @@ test("each fix round is recorded with its reason and model, and kept with the me
   await runEngine(root, { once: true }, deps(s));
   assert.equal(seen.length, 1);
   assert.equal(seen[0].length, 1);
-  assert.deepEqual({ ...seen[0][0], why: undefined }, { round: 1, why: undefined, model: "sonnet", raised: false });
+  assert.deepEqual({ ...seen[0][0], why: undefined }, { round: 1, why: undefined, model: "sonnet", effort: "medium", raised: false });
   assert.match(seen[0][0].why, /src\/one\.js:3/);
   assert.deepEqual(readRun(root).tasks[0].fixes, seen[0]);
 });
@@ -779,7 +931,9 @@ test("a raised model is marked on its fix round", async (t) => {
     return o.step === "review" ? { reportText: CHANGES } : {};
   });
   await runEngine(root, {}, deps(s));
-  assert.deepEqual(last.map((f) => [f.round, f.model, f.raised]), [[1, "sonnet", false], [2, "sonnet", false], [3, "opus", true]]);
+  assert.deepEqual(last.map((f) => [f.round, f.model, f.effort, f.raised]), [
+    [1, "sonnet", "medium", false], [2, "sonnet", "medium", false], [3, "sonnet", "high", "effort"], [4, "opus", "high", "model"],
+  ]);
 });
 
 test("no ESCALATE line, no security entry in the backlog", async (t) => {
@@ -805,16 +959,8 @@ const reviewers = (general, security = [], other = () => ({})) => {
 const who = (s) => s.calls.map((c) => (isSecurity(c) ? "security" : c.step));
 const once = (root, s) => runEngine(root, { once: true }, deps(s, { warn: () => {} }));
 /** A gate that fails until a fix session removes the marker file. */
-function failingGate(root) {
-  fs.writeFileSync(path.join(root, "check.js"), 'const fs=require("fs"); if (fs.existsSync(".darkforge/offsets/gate-fail")) { console.log("CHECK FAILED: lint"); process.exit(1) } console.log("ALL CHECKS PASSED")\n');
-  git(root, "commit", "-qam", "gate script");
-  fs.mkdirSync(path.join(root, ".darkforge", "offsets"), { recursive: true });
-  fs.writeFileSync(path.join(root, ".darkforge", "offsets", "gate-fail"), "");
-  return (o) => {
-    if (o.step === "fix") fs.rmSync(path.join(root, ".darkforge", "offsets", "gate-fail"), { force: true });
-    return {};
-  };
-}
+/** A gate that fails in task finish until a fix session removes the marker file (Node's gate before a review passes). */
+const failingGate = (root) => gateScript(root, { atFinish: true });
 
 test("security: an escalated task gets one read-only security review before the merge, and no backlog line", async (t) => {
   const root = project(t);
@@ -824,7 +970,7 @@ test("security: an escalated task gets one read-only security review before the 
   assert.doesNotMatch(s.calls[2].prompt, /ESCALATE/);
   const c = s.calls[4];
   assert.deepEqual([c.step, c.role, c.model, c.readOnly, c.allow, c.resume], ["review", "security-reviewer", "opus", true, [], null]);
-  assert.equal(c.prompt, "Security-only review of branch task/001-one against docs/tasks/001-one.md. Base ref: main. The general review is done: apply only your Security additions and run the gate once.");
+  assert.match(c.prompt, /^Security-only review of branch task\/001-one against docs\/tasks\/001-one\.md\. Base ref: main\. The general review is done: apply only your Security additions\. The gate passed on [0-9a-f]{7,}: ALL CHECKS PASSED\. Do not run it again\.$/);
   assert.equal(s.calls[3].allow, null);
   assert.doesNotMatch(mbText(root, "backlog.md"), /security review|task 001/);
 });
@@ -836,7 +982,7 @@ test("security: a blocking defect goes to a fix round, the security session re-c
   assert.deepEqual(who(s), ["implement", "review", "security", "fix", "security"]);
   assert.match(s.calls[3].prompt, /^Fix these blocking defects:\n- src\/one\.js:9/);
   assert.equal(s.calls[4].resume, "s-review-001-3");
-  assert.match(s.calls[4].prompt, /^Re-check only these defects and the commits after [0-9a-f]{7,}; run the gate once\.\n- src\/one\.js:9/);
+  assert.match(s.calls[4].prompt, /^Re-check only these defects and the commits after [0-9a-f]{7,}\. The gate passed on [0-9a-f]{7,}: ALL CHECKS PASSED\.\n- src\/one\.js:9/);
   const backlog = mbText(root, "backlog.md");
   for (const l of ["the log names the user", "src/one.js:1 - long"]) assert.equal(backlog.split(l).length, 2, l);
   assert.equal(git(root, "status", "--porcelain"), "");
@@ -953,7 +1099,7 @@ test("security: APPROVED with something under a Blocking heading is asked about"
 
 test("security: defects left after the fix rounds set the task aside; after the answer both reviews are still due", async (t) => {
   const root = project(t);
-  const s = reviewers([ESCALATED], [UNSAFE, UNSAFE, UNSAFE, UNSAFE]);
+  const s = reviewers([ESCALATED], [UNSAFE, UNSAFE, UNSAFE, UNSAFE, UNSAFE]);
   assert.equal((await once(root, s)).reason, "nothing runnable");
   assert.match(readRun(root).skipped[0].reason, /fix rounds exhausted: - src\/one\.js:9/);
   request(root, { action: "answer", q: "Q-01", text: "use basename" });
@@ -1026,9 +1172,9 @@ test("security: a decision rejected during the pass is fixed, re-checked by the 
 
 test("security: the re-check of a rejected decision's fix shares the limit of fix rounds", async (t) => {
   const root = project(t);
-  const s = rejecting(root, [APPROVED, UNSAFE, UNSAFE]);
+  const s = rejecting(root, [APPROVED, UNSAFE, UNSAFE, UNSAFE]);
   assert.equal((await once(root, s)).reason, "nothing runnable");
-  assert.deepEqual(who(s), [...UNTIL_REJECTED, "review", "security", "fix", "security"]);
+  assert.deepEqual(who(s), [...UNTIL_REJECTED, "review", "security", "fix", "security", "fix", "security"]);
   assert.match(readRun(root).skipped[0].reason, /fix rounds exhausted/);
 });
 

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_CONFIG } from "../scripts/lib/config.mjs";
-import { TIERS, tierIndex, isBelowFloor, route, raiseTier } from "../scripts/lib/models.mjs";
+import { TIERS, tierIndex, isBelowFloor, route, raiseTier, raiseEffort, label } from "../scripts/lib/models.mjs";
 
 const cfg = () => structuredClone(DEFAULT_CONFIG);
 
@@ -28,9 +28,9 @@ test("isBelowFloor ignores unknown models and floors", () => {
 
 test("route", () => {
   const r = route("high", cfg());
-  assert.deepEqual(r.implementer, { agent: "specialist", model: "sonnet" });
-  assert.deepEqual(r.reviewer, { agent: "security-reviewer", model: "opus" });
-  assert.deepEqual(route("low", cfg()).reviewer, { agent: "reviewer", model: "sonnet" });
+  assert.deepEqual(r.implementer, { agent: "specialist", model: "sonnet", effort: "high" });
+  assert.deepEqual(r.reviewer, { agent: "security-reviewer", model: "opus", effort: "high" });
+  assert.deepEqual(route("low", cfg()).reviewer, { agent: "reviewer", model: "sonnet", effort: "medium" });
 });
 
 test("raiseTier", () => {
@@ -46,4 +46,17 @@ test("floors and routing ignore inherited properties", () => {
   assert.equal(isBelowFloor("toString", "haiku", cfg()), false);
   assert.throws(() => route("constructor", cfg()), /unknown risk level/);
   assert.throws(() => route("__proto__", cfg()), /unknown risk level/);
+});
+
+test("raiseEffort steps one level and stops at max", () => {
+  assert.equal(raiseEffort("medium"), "high");
+  assert.equal(raiseEffort("xhigh"), "max");
+  assert.equal(raiseEffort("max"), null);
+  assert.equal(raiseEffort(undefined), null);
+  assert.equal(raiseEffort("huge"), null);
+});
+
+test("label shows model/effort, or the model alone", () => {
+  assert.equal(label({ model: "opus", effort: "xhigh" }), "opus/xhigh");
+  assert.equal(label({ model: "opus" }), "opus");
 });

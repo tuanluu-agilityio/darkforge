@@ -168,6 +168,19 @@ test("engine-shaped run: fix shows current model and agent, review stays the rev
   assert.deepEqual(f.items[1].who, REV);
 });
 
+test("engine-shaped run: a fix shows current effort with the model", () => {
+  const f = engine({ task: "T1", step: "fix", round: 3, model: "opus", effort: "high", agent: "builder", steps: stepsOf("implement", "review", "fix") }, { phase: "fix" });
+  assert.deepEqual(f.fix.who, { agent: "builder", model: "opus", effort: "high" });
+});
+
+test("fix history shows model/effort and marks either raise", (t) => {
+  const f = flowOf(t, "run-review2", withFixes([
+    { round: 3, why: "a", model: "sonnet", effort: "high", raised: "effort" },
+    { round: 4, why: "b", model: "opus", effort: "high", raised: "model" },
+  ]));
+  assert.deepEqual(f.fix.history.map((x) => [x.model, x.raised]), [["sonnet/high", true], ["opus/high", true]]);
+});
+
 test("engine-shaped run: a fix without an agent in current falls back to the implementer's agent", () => {
   const f = engine({ task: "T1", step: "fix", round: 1, model: "sonnet", steps: stepsOf("implement", "review", "fix") });
   assert.deepEqual(f.fix.who, IMPL);

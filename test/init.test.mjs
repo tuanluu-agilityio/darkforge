@@ -254,3 +254,17 @@ test("check.ps1 skeleton: failing native step -> no marker, non-zero", { skip: !
   assert.equal(good.status, 0);
   assert.equal(hasMarker(good), true);
 });
+
+test("saved defaults: an own routing entry gets no effort, a 0.11.0 default one gets the new effort", () => {
+  const root = tmp();
+  applyInit(root, {
+    config: {
+      project: { name: "x" },
+      routing: { low: { implementer: { agent: "builder", model: "opus" }, reviewer: { agent: "reviewer", model: "sonnet" } } },
+    },
+  });
+  const c = loadConfig(root).config;
+  assert.equal("effort" in c.routing.low.implementer, false);
+  assert.equal(c.routing.low.reviewer.effort, "medium");
+  fs.rmSync(root, { recursive: true, force: true });
+});

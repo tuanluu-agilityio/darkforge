@@ -10,7 +10,7 @@ import { carryLocal, mergeMemory, updateResumed } from "./basesync.mjs";
 import { findProjectRoot, loadConfig } from "./config.mjs";
 import { killPid, run as exec } from "./exec.mjs";
 import { beginTask, findPackage, finishTask, taskTokens } from "./flow.mjs";
-import { raiseTier } from "./models.mjs";
+import { label, raiseEffort, raiseTier } from "./models.mjs";
 import { parkTask, startTask } from "./task.mjs";
 import { backToBranch, prLanding } from "./prland.mjs";
 import { oneLine, openLimits, sessionLimits } from "./sessionlimits.mjs";
@@ -27,7 +27,7 @@ import {
 } from "./runmemory.mjs";
 import { pruneRuns, runSession as realRunSession } from "./session.mjs";
 import { readState, writeState } from "./state.mjs";
-import { DIRTY_PATHSPEC, gateNotConfigured } from "./gate.mjs";
+import { DIRTY_PATHSPEC, gateNotConfigured, runGateAsync } from "./gate.mjs";
 import { sweepTemp } from "./atomic.mjs";
 import { HEARTBEAT_MS, isActive, localTime, pidAlive, readRun, restartPending, runLock, runView, writeRun } from "./runfile.mjs";
 
@@ -772,10 +772,11 @@ export async function runEngine(root, opts = {}, deps = {}) {
     const st = readState(root);
     const rev = st.reviewer;
     let impl = { ...st.implementer };
-    if (from && run.current?.model) impl = { agent: run.current.agent ?? impl.agent, model: run.current.model };
-    const models = new Set([impl.model]);
+    // A resumed task goes on with what it had raised to; a run.json from before effort keeps the routed effort.
+    if (from && run.current?.model) impl = { agent: run.current.agent ?? impl.agent, model: run.current.model, effort: run.current.effort ?? impl.effort };
+    const models = new Set([label(impl)]);
     const cur = (patch) => save({ current: { ...(run.current ?? {}), task: id, ...patch } });
-    cur({ step: from ?? "implement", round: run.current?.round ?? 0, model: impl.model, ...(phase ? { phase } : {}) });
+    cur({ step: from ?? "implement", round: run.current?.round ?? 0, model: impl.model, effort: impl.effort ?? null, ...(phase ? { phase } : {}) });
     const cRound = () => run.current?.round ?? 0;
     const keepSecurity = (patch) => save({ security: { ...run.security, [id]: { ...run.security[id], ...patch } } });
     const was = from ? null : run.security[id];
@@ -803,10 +804,32 @@ export async function runEngine(root, opts = {}, deps = {}) {
     const security = {
       agent: "security-reviewer",
       model: config.routing.high.reviewer.model,
+      effort: config.routing.high.reviewer.effort,
       key: "securitySession",
       limits: { allow: [] },
-      prompt: `Security-only review of branch ${branch} against ${pkg.rel}. Base ref: ${base}. The general review is done: apply only your Security additions and run the gate once.`,
+      prompt: `Security-only review of branch ${branch} against ${pkg.rel}. Base ref: ${base}. The general review is done: apply only your Security additions.`,
     };
+
+    /**
+     * Node runs the gate on the implementer's work before any review, once per round; reviewers no longer run it.
+     * Not recorded in gate.json: task finish runs its own gate on the merge commit. Async, with the session timeout, so
+     * the heartbeat and the owner's requests go on during a slow gate. The note travels in run.current with the commit
+     * it was made on, so a review continued after a stop still has it, and never for code the gate has not seen.
+     */
+    const passMarker = config.gate.successMarker.trim();
+    const headNow = () => git1(["rev-parse", "HEAD"]).stdout.trim();
+    const nodeGate = async () => {
+      cur({ gateNote: null, gateHead: null });
+      const g = await runGateAsync(root, { record: false, timeoutMs: config.run.sessionTimeoutMinutes * 60_000 });
+      if (!g.ok) return { ok: false, lines: g.output.split(/\r?\n/).filter((l) => l.trim()).slice(-20) };
+      const head = headNow();
+      const note = `The gate passed on ${head.slice(0, 7)}: ${passMarker}.`;
+      cur({ gateNote: note, gateHead: head });
+      return { ok: true, note };
+    };
+    const gateNote = () => (run.current?.gateNote && run.current.gateHead === headNow() ? run.current.gateNote : "");
+    /** A whole review's prompt: the dispatch, then the gate result it must not repeat. */
+    const fullPrompt = (by) => (gateNote() ? `${by.prompt} ${gateNote()} Do not run it again.` : by.prompt);
 
     /** Turn a builder report into DONE, deciding questions when allowed; null when the task was skipped. */
     async function settle(r) {
@@ -843,6 +866,7 @@ ${NEVER}` : DECIDER,
             role: impl.agent,
             agent: impl.agent,
             model: impl.model,
+            effort: impl.effort,
             resume: run.current?.implementerSession ?? undefined,
             prompt: `Owner policy decision ${dId}: ${dec.choice}. Continue.`,
             fresh: `Owner policy decision ${dId}: ${dec.choice}. Continue ${pkg.rel} on branch ${branch}.`,
@@ -864,7 +888,7 @@ ${NEVER}` : DECIDER,
       checkpoint();
       const cleaned = run.cleaned.length;
       const r = await session({
-        task: id, step: "review", phase: "review", role: by.agent, agent: by.agent, model: by.model, readOnly: true, ...by.limits, resume: resume ?? undefined, prompt, fresh: by.prompt,
+        task: id, step: "review", phase: "review", role: by.agent, agent: by.agent, model: by.model, effort: by.effort, readOnly: true, ...by.limits, resume: resume ?? undefined, prompt, fresh: fullPrompt(by),
       });
       cur({ [by.key]: r.sessionId ?? run.current?.[by.key] });
       return { ...r, failed: r.timedOut || (by === security && (r.code !== 0 || changedCode(run.cleaned.slice(cleaned)))) };
@@ -877,13 +901,13 @@ ${NEVER}` : DECIDER,
       return undone.some((c) => c.commits.length || c.paths.some((p) => tracked.has(p)));
     }
 
-    async function review(by = general, resume = null, prompt = by.prompt) {
+    async function review(by = general, resume = null, prompt = fullPrompt(by)) {
       // The step first: a stop at this checkpoint (budget, owner, full drive) must continue with the review, not implement again.
       cur({ step: "review" });
-      models.add(by.model);
+      models.add(label(by));
       let r = await reviewSession(by, prompt, resume);
       if (r.failed && (!resume || by === security)) {
-        r = await reviewSession(by, by === security ? by.prompt : prompt);
+        r = await reviewSession(by, by === security ? fullPrompt(by) : prompt);
         if (r.failed) return { approved: false, blocking: [], shouldFix: [], gateLine: "", timedOut: true };
       }
       return verdict(r, by);
@@ -922,8 +946,12 @@ ${NEVER}` : DECIDER,
       return loose.length ? { ...rv, approved: false, conflict: true, blocking: loose } : rv;
     }
 
-    /** One fix round with these lines, then a re-review by the same reviewer. `notes`, those of the owner's rejections, count as handled once the fix is done. Returns the review, or null when the task was skipped. */
-    async function fixRound(lines, by = general, notes = []) {
+    /**
+     * One fix round with these lines, then Node's gate, then a re-review by the same reviewer. `notes`, those of the
+     * owner's rejections, count as handled once the fix is done. `carry`, after a round whose gate failed: the review
+     * defects still to re-check and the commit they date from. Returns the review, or null when the task was skipped.
+     */
+    async function fixRound(lines, by = general, notes = [], carry = null) {
       const round = cRound() + 1;
       if (round > config.escalation.askOwnerAfterFixRounds) {
         askOwner(id, `fix rounds exhausted: ${lines[0]}`, `the owner decides how to fix: ${lines[0]}`);
@@ -936,29 +964,53 @@ ${NEVER}` : DECIDER,
       const raise = config.escalation.raiseAfterFixRounds;
       let resume = run.current?.implementerSession ?? null;
       let raisedNow = false;
-      if (round > raise && !run.current?.raised) {
-        impl = { ...impl, model: raiseTier(impl.model, config) };
-        resume = null;
-        raisedNow = true;
+      /** One model tier up, in a fresh session (a running session cannot change model); nothing when no tier is left. */
+      const raiseModel = () => {
         cur({ raised: true });
-      } else if (round > raise + 1 && impl.agent !== "specialist" && !run.current?.specialist) {
-        impl = { agent: "specialist", model: impl.model };
+        const up = raiseTier(impl.model, config);
+        if (up === impl.model) return;
+        impl = { ...impl, model: up };
+        resume = null;
+        raisedNow = "model";
+      };
+      // model-routing § Escalate: the effort first, in the same session, then the model, then the specialist.
+      if (round > raise && !run.current?.raisedEffort && !run.current?.raised) {
+        const up = raiseEffort(impl.effort);
+        if (up) {
+          impl = { ...impl, effort: up };
+          raisedNow = "effort";
+          cur({ raisedEffort: true });
+        } else raiseModel();
+      } else if (round > raise + 1 && !run.current?.raised) {
+        raiseModel();
+      } else if (round > raise + 2 && impl.agent !== "specialist" && !run.current?.specialist) {
+        impl = { ...impl, agent: "specialist" };
         resume = null;
         cur({ specialist: true });
       }
-      models.add(impl.model);
+      models.add(label(impl));
       // Why each round happened and who fixed it, for the dashboard and the merged task's record.
-      const fixes = [...(run.current?.fixes ?? []), { round, why: oneLine(lines[0] ?? ""), model: impl.model, raised: raisedNow }];
-      cur({ model: impl.model, agent: impl.agent, fixes });
+      const fixes = [...(run.current?.fixes ?? []), { round, why: oneLine(lines[0] ?? ""), model: impl.model, effort: impl.effort ?? null, raised: raisedNow }];
+      cur({ model: impl.model, effort: impl.effort ?? null, agent: impl.agent, fixes });
       const order = `Fix these blocking defects:\n${lines.join("\n")}`;
       const fresh = `${order}\nPackage: ${pkg.rel} on branch ${branch}.`;
-      const r = await session({ task: id, step: "fix", phase: "fix", role: impl.agent, agent: impl.agent, model: impl.model, resume: resume ?? undefined, prompt: resume ? order : fresh, fresh });
-      cur({ implementerSession: r.sessionId ?? run.current?.implementerSession, model: impl.model });
+      const r = await session({ task: id, step: "fix", phase: "fix", role: impl.agent, agent: impl.agent, model: impl.model, effort: impl.effort, resume: resume ?? undefined, prompt: resume ? order : fresh, fresh });
+      cur({ implementerSession: r.sessionId ?? run.current?.implementerSession, model: impl.model, effort: impl.effort ?? null });
       if (!(await settle(r))) return null;
       if (notes.length) save({ rejectNotes: { ...run.rejectNotes, [id]: run.rejectNotes[id].filter((n) => !notes.includes(n)) } });
+      const since = carry?.since ?? prevHead;
+      const defects = carry ? carry.defects : lines;
+      const g = await nodeGate();
+      if (!g.ok) return fixRound(g.lines, by, [], { since, defects });
       const last = run.current?.[by.key] ?? null;
-      if (by === security && !last) return review(security);
-      return review(by, last, `Re-check only these defects and the commits after ${prevHead}; run the gate once.\n${lines.join("\n")}`);
+      if (!last || !defects.length) return review(by, last);
+      return review(by, last, `Re-check only these defects and the commits after ${since}. ${g.note}\n${defects.join("\n")}`);
+    }
+
+    /** The first review of the implementer's work, once Node's gate passed; a failing gate is a fix round instead. */
+    async function firstReview() {
+      const g = await nodeGate();
+      return g.ok ? review() : fixRound(g.lines, general, [], { since: null, defects: [] });
     }
 
     /** Review until approved (and no owner rejection pending: those are for the general reviewer). Null when the task was skipped. */
@@ -989,7 +1041,7 @@ ${NEVER}` : DECIDER,
         }
         cur({ security: "open", shouldFix: rv.shouldFix });
         const resume = seen ? run.current.securitySession ?? null : null;
-        const first = resume ? await review(security, resume, `Re-check only the commits after ${seen}, a change the owner asked for; run the gate once.`) : await review(security);
+        const first = resume ? await review(security, resume, `Re-check only the commits after ${seen}, a change the owner asked for. ${gateNote()}`) : await review(security);
         if (!(await reviewLoop(first, security))) return null;
         seen = git1(["rev-parse", "HEAD"]).stdout.trim();
         // A decision the owner rejected meanwhile belongs to this pass: its fix is a fix round, then both reviewers check it.
@@ -1010,7 +1062,7 @@ ${NEVER}` : DECIDER,
       const prompt = answer
         ? `Owner answer to ${answer}. The branch already has your earlier commits; continue from them. Package: ${pkg.rel} on branch ${branch}.`
         : `Implement ${pkg.rel} on branch ${branch}.`;
-      const r = await session({ task: id, step: "implement", phase: "implement", role: impl.agent, agent: impl.agent, model: impl.model, prompt });
+      const r = await session({ task: id, step: "implement", phase: "implement", role: impl.agent, agent: impl.agent, model: impl.model, effort: impl.effort, prompt });
       cur({ implementerSession: r.sessionId });
       builder = await settle(r);
       if (!builder) return;
@@ -1025,7 +1077,12 @@ ${NEVER}` : DECIDER,
     let rv = null;
     if (from !== "finish") {
       // Stopped during the security review: the general one is not repeated.
-      rv = await approval(run.current.security === "open" ? { approved: true, blocking: [], shouldFix: run.current.shouldFix ?? [] } : await review());
+      // A review continued after a stop goes on with the gate result it had; new work is gated first.
+      const reviewNow = () => (from === "review" && gateNote() ? review() : firstReview());
+      const first = run.current.security === "open" ? { approved: true, blocking: [], shouldFix: run.current.shouldFix ?? [] } : await reviewNow();
+      // Null: a failing gate's fix rounds set the task aside.
+      if (!first) return;
+      rv = await approval(first);
       if (!rv) return;
     }
 

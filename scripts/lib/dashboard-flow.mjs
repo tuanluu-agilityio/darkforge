@@ -1,6 +1,7 @@
 // The task pipeline's state for the dashboard flow page: which step glows, what is done, which detours happened.
 // Pure function over already-collected data; every input is untrusted-shaped, so every access is guarded.
 import { isActive } from "./runfile.mjs";
+import { EFFORTS } from "./config.mjs";
 
 const MAIN = ["implement", "review", "finish"];
 const STEPS = ["implement", "decide", "review", "fix", "finish"];
@@ -10,8 +11,12 @@ const str = (v) => (typeof v === "string" && v !== "" ? v : null);
 const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : null);
 const who = (v) => {
   const o = obj(v);
-  return o ? { agent: str(o.agent), model: str(o.model) } : null;
+  if (!o) return null;
+  const effort = EFFORTS.includes(o.effort) ? o.effort : null;
+  return { agent: str(o.agent), model: str(o.model), ...(effort ? { effort } : {}) };
 };
+/** model/effort, or the model alone. */
+const shown = (model, effort) => (model && EFFORTS.includes(effort) ? `${model}/${effort}` : model);
 const int = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
 
 /** Fix rounds as run.json records them ({ round, why, model, raised }); untrusted, so junk entries are dropped. */
@@ -19,7 +24,7 @@ export function fixHistory(v) {
   if (!Array.isArray(v)) return [];
   return v
     .filter((x) => obj(x) && Number.isInteger(x.round) && x.round > 0 && typeof x.why === "string")
-    .map((x) => ({ round: x.round, why: x.why.slice(0, 200), model: str(x.model), raised: x.raised === true }));
+    .map((x) => ({ round: x.round, why: x.why.slice(0, 200), model: shown(str(x.model), x.effort), raised: x.raised === true || x.raised === "effort" || x.raised === "model" }));
 }
 
 export function flowModel(d = {}) {
@@ -79,7 +84,8 @@ export function flowModel(d = {}) {
   // The engine writes only the implementer's model into current.model (and current.agent from a fix round on), so in run
   // mode current speaks for implement and fix only; review and decide are always the reviewer task begin wrote to state.
   const impl = who(state.implementer);
-  const runImpl = { agent: str(cur.agent) ?? impl?.agent ?? null, model: str(cur.model) ?? impl?.model ?? null };
+  const runEffort = (EFFORTS.includes(cur.effort) ? cur.effort : null) ?? impl?.effort ?? null;
+  const runImpl = { agent: str(cur.agent) ?? impl?.agent ?? null, model: str(cur.model) ?? impl?.model ?? null, ...(runEffort ? { effort: runEffort } : {}) };
   const roleOf = (k) =>
     k === "implement" || k === "fix" ? (mode === "run" && (runImpl.agent || runImpl.model) ? runImpl : impl) : k === "review" || k === "decide" ? who(state.reviewer) : null;
   const items = MAIN.map((key, i) => {

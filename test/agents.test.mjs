@@ -111,3 +111,13 @@ test('security-reviewer: wider checklist and a security-only pass', () => {
   }
   assert.ok(!t.includes('ESCALATE: security'), 'the security reviewer does not escalate to itself');
 });
+
+test('reviewers take the gate result from the orchestrator; implementers still run the gate', () => {
+  const read = (n) => readFileSync(join(dir, `${n}.md`), 'utf8');
+  for (const n of ['reviewer', 'security-reviewer']) {
+    assert.ok(read(n).includes('do not run the gate'), `${n} does not say the gate result is given`);
+    assert.ok(read(n).includes('only when the dispatch asks for it'), `${n} runs the gate without being asked`);
+    assert.ok(!/^Last line: the gate result/m.test(read(n)), `${n} still ends its report with the gate`);
+  }
+  for (const n of ['builder', 'specialist']) assert.ok(read(n).includes('darkforge.mjs" gate'), `${n} lost its gate step`);
+});

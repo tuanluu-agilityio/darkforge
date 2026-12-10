@@ -339,3 +339,9 @@ test("live D4: only list items and located lines are should-fix items, not a sen
   const c = parseReviewReport("CHANGES REQUIRED\nEverything else is should-fix.\n- naming of x - should-fix\n- src/a.js:1 crash - blocking\nGATE FAILED");
   assert.deepEqual(c.shouldFix, ["- naming of x - should-fix"]);
 });
+
+test("an APPROVED report without a gate line is approved", () => {
+  const r = parseReviewReport("APPROVED\n- src/a.js:3 - name could be clearer - should-fix");
+  assert.equal(r.approved, true);
+  assert.deepEqual(r.blocking, []);
+});

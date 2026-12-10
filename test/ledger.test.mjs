@@ -445,7 +445,20 @@ test("Stop with no waiting leaves state.json untouched; with waiting it clears i
 function runHookEnv(cwd, input, env) {
   return spawnSync(process.execPath, [hook], { cwd, input: JSON.stringify(input), encoding: "utf8", env: { ...process.env, ...env } });
 }
-const clean = { DARKFORGE_RUN_ID: "", DARKFORGE_RUN_PHASE: "", DARKFORGE_RUN_AGENT: "" };
+const clean = { DARKFORGE_RUN_ID: "", DARKFORGE_RUN_PHASE: "", DARKFORGE_RUN_AGENT: "", DARKFORGE_RUN_EFFORT: "" };
+
+test("run env records the session's effort; an unknown one is left out", () => {
+  const dir = tmpProject();
+  writeState(dir, { task: "001", phase: "implement" });
+  const input = hookInput("stop.json", { cwd: dir, transcript_path: path.join(transcripts, "main.jsonl") });
+  runHookEnv(dir, input, { ...clean, DARKFORGE_RUN_PHASE: "implement", DARKFORGE_RUN_AGENT: "builder", DARKFORGE_RUN_EFFORT: "high" });
+  assert.equal(records(dir)[0].effort, "high");
+  const dir2 = tmpProject();
+  writeState(dir2, { task: "001", phase: "implement" });
+  runHookEnv(dir2, hookInput("stop.json", { cwd: dir2, transcript_path: path.join(transcripts, "main.jsonl") }),
+    { ...clean, DARKFORGE_RUN_PHASE: "implement", DARKFORGE_RUN_AGENT: "builder", DARKFORGE_RUN_EFFORT: "bogus" });
+  assert.equal("effort" in records(dir2)[0], false);
+});
 
 test("run env records phase and agent", () => {
   const dir = tmpProject();

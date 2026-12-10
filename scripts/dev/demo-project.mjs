@@ -8,8 +8,8 @@ import { appendRecord } from "../lib/ledger.mjs";
 import { writeState } from "../lib/state.mjs";
 
 const MIN = 60_000;
-const IMPL = { agent: "builder", model: "claude-sonnet-5-5" };
-const REV = { agent: "reviewer", model: "claude-opus-5-5" };
+const IMPL = { agent: "builder", model: "claude-sonnet-5-5", effort: "high" };
+const REV = { agent: "reviewer", model: "claude-opus-5-5", effort: "high" };
 const TASKS = [
   ["T21", "Local store schema", "none", "low", "Notes persist in IndexedDB across reloads"],
   ["T22", "Sync queue", "T21", "medium", "Edits made offline are queued in order"],
@@ -101,7 +101,13 @@ export function buildDemo(dir, now = new Date()) {
       spent: 441000,
       skipped: [],
       autoDecisions: [{ id: "D-014", task: "T23", choice: "Last-writer-wins per paragraph, keep both on same-line conflict", state: "pending" }],
-      current: { task: "T23", step: "review", round: 2, model: IMPL.model, agent: IMPL.agent },
+      current: {
+        task: "T23", step: "review", round: 2, model: IMPL.model, effort: "xhigh", agent: IMPL.agent,
+        fixes: [
+          { round: 1, why: "src/merge.ts:41 - same-line edits drop the second writer - blocking", model: IMPL.model, effort: "high", raised: false },
+          { round: 2, why: "src/merge.ts:58 - conflict marker kept in output - blocking", model: IMPL.model, effort: "xhigh", raised: "effort" },
+        ],
+      },
     }),
   );
   fs.writeFileSync(path.join(dir, ".darkforge", "runs", "r3.jsonl"), events.map((e) => JSON.stringify(e)).join("\n") + "\n");

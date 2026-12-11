@@ -3,11 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { appendRecord } from "../../scripts/lib/ledger.mjs";
 import { writeState } from "../../scripts/lib/state.mjs";
+import { writeApproval } from "../../scripts/lib/project.mjs";
 
 const MIN = 60_000;
 const IMPL = { agent: "builder", model: "sonnet" };
 const REV = { agent: "reviewer", model: "opus" };
-const NAMES = ["idle", "next", "manual-review", "manual-orch", "run-review2", "run-decide", "run-package", "run-stalled", "run-ended", "many"];
+const NAMES = ["idle", "next", "manual-review", "manual-orch", "run-review2", "run-decide", "run-package", "run-stalled", "run-ended", "many", "hud-full"];
 
 function writePlan(root, tasks, doneIds) {
   fs.mkdirSync(path.join(root, "docs", "plans"), { recursive: true });
@@ -73,6 +74,7 @@ function writeRun(root, run, events, summary) {
 export function scenario(root, name, now = new Date()) {
   if (!NAMES.includes(name)) throw new Error(`unknown scenario ${name}`);
   if (name === "idle") return;
+  if (name === "hud-full") return hudFull(root, now);
   const t = now.getTime();
   if (name === "many") {
     const id = (i) => `T${String(i).padStart(2, "0")}`;
@@ -128,4 +130,127 @@ export function scenario(root, name, now = new Date()) {
       "# Run r1\n\nPhase done.\n",
     );
   }
+}
+
+/** Markup in project text: every tab must show it as text. */
+export const MARKUP = "<img src=x onerror=alert(1)>";
+
+/**
+ * Every item of the HUD spec's parity table (§6) at once: a whole-project run (r1) reviewing T32 in round 2 after a
+ * decide and a fix, with keyed sessions, handoffs, gate events and a quota line; a skipped task, a pending and a
+ * confirmed run decision, a question, decisions, backlog, ledger usage, a project budget, an approved spec, a roadmap
+ * and the chief's log. Markup sits in a task title, a question, a roadmap phase name, a chief log line and a tool target.
+ */
+function hudFull(root, now) {
+  const t = now.getTime();
+  const IMPL = { agent: "builder", model: "claude-sonnet-5-5" };
+  const REV = { agent: "reviewer", model: "claude-opus-5-5" };
+  const iso = (min) => new Date(t - min * MIN).toISOString();
+  const cfgFile = path.join(root, ".darkforge", "config.json");
+  const cfg = JSON.parse(fs.readFileSync(cfgFile, "utf8"));
+  cfg.dashboard = { ...cfg.dashboard, address: "sir" };
+  cfg.run = { ...cfg.run, projectBudgetTokens: 12000000 };
+  fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2) + "\n");
+
+  writePlan(
+    root,
+    [
+      { id: "T31", title: "run.json schema", dep: "none", risk: "low" },
+      { id: "T32", title: "Conflict resolution", dep: "T31", risk: "high" },
+      { id: "T33", title: "Stop reasons", dep: "T32", risk: "medium" },
+      { id: "T34", title: `Export ${MARKUP}`, dep: "T31", risk: "low" },
+    ],
+    ["T31"],
+  );
+  const mb = (f) => path.join(root, "memory-bank", f);
+  fs.writeFileSync(
+    mb("activeContext.md"),
+    "# Active context\n\n## Where we are\n\nPhase 3: T31 merged; T32 Conflict resolution in review, round 2.\n\n## Next\n\nT33 Stop reasons once T32 is merged.\n\n" +
+      `## Waiting on owner\n\n| ID | Question | Blocks |\n|---|---|---|\n| Q-01 | Keep ${MARKUP} in exports? | T34 |\n`,
+  );
+  fs.appendFileSync(mb("decisions.md"), `| D-005 | ${iso(0).slice(0, 10)} | Use SSE for live updates | T32 |\n`);
+  fs.appendFileSync(mb("backlog.md"), "\n- Export notes to PDF\n");
+  fs.writeFileSync(mb("chief.md"), `# Chief log\n\n## Phase 3\n\n- GO phase 3: plan checked\n- NOTE phase 3: ${MARKUP} kept as text\n`);
+  writeState(root, { task: "T32", phase: "review", round: 2, implementer: IMPL, reviewer: REV }, now);
+
+  // Project plan: spec, roadmap and an approval that matches the spec.
+  fs.writeFileSync(path.join(root, "docs", "spec.md"), "# Spec\n\n## Requirements\n\n| ID | Requirement | Auto checks | Manual checks |\n|---|---|---|---|\n| R1 | Runs | npm test | - |\n");
+  fs.writeFileSync(
+    path.join(root, "docs", "roadmap.md"),
+    "# Roadmap\n\n## Phase 1: Core\n\nScope: R1\nDepends: none\nEstimate: 150000\n\n## Phase 2: Sync\n\nScope: R2\nDepends: 1\n\n" +
+      `## Phase 3: Run engine ${MARKUP}\n\nScope: R3\nDepends: 2\nBlocked by: none\nEstimate: 400000\n`,
+  );
+  writeApproval(root, new Date(t - 600 * MIN));
+
+  // Ledger: usage per step with session ids; the run's sessions carry the run id.
+  const usage = (n) => ({ input: n * 0.02, output: n * 0.04, cacheWrite: n * 0.08, cacheWrite5m: n * 0.08, cacheRead: n * 0.86 });
+  [
+    ["T31", "implement", IMPL, 200000, 300, "c-T31"],
+    ["T31", "review", REV, 100000, 280, "c-T31r"],
+    ["T32", "implement", IMPL, 240000, 30, "c-s1"],
+    ["T32", "review", REV, 120000, 18, "c-s3"],
+    ["T32", "fix", IMPL, 60000, 9, "c-s4"],
+  ].forEach(([task, phase, who, tokens, min, session]) =>
+    appendRecord(root, { at: iso(min), task, phase, kind: "subagent", ...who, tokens, usage: usage(tokens), session, run: task === "T32" ? "r1" : undefined }),
+  );
+
+  // The run's event log: four keyed sessions (the last one live), gate events, handoffs and a quota line.
+  const ev = [];
+  const session = (key, sid, step, round, role, model, effort, start, end, tools) => {
+    const base = { task: "T32", step, role, sessionKey: key };
+    ev.push({ at: iso(start), ...base, kind: "session-start", round, agent: role, model, effort, startedAt: iso(start), deadline: iso(start - 30), maxUsd: 3 });
+    ev.push({ at: iso(start - 0.1), ...base, kind: "init", sessionId: sid, model });
+    tools.forEach(([tool, target, ok], i) => {
+      ev.push({ at: iso(start - 0.5 - i), ...base, kind: "tool", tool, target, ok: null, firstLine: null });
+      ev.push({ at: iso(start - 0.7 - i), ...base, kind: "result", tool: null, target: null, ok, firstLine: ok ? `${step} ok` : "1 of 12 tests broke" });
+    });
+    if (end !== null) ev.push({ at: iso(end), ...base, kind: "session-end", endedAt: iso(end), exit: "report" });
+  };
+  const hand = (min, from, to, hk, label) => ev.push({ at: iso(min), kind: "handoff", id: `h${ev.length}`, from, to, hk, label, task: "T32" });
+  ev.push({ at: iso(36), kind: "handoff", id: "h-chief", from: "chief", to: "manager", hk: "chief", label: "GO phase 3", task: null });
+  session("k1", "c-s1", "implement", 0, "builder", "claude-sonnet-5-5", "medium", 32, 26, [["Edit", "src/sync/merge.ts", true], ["Bash", "npm test", true]]);
+  hand(25.5, "implementer", "gate", "code", "commit 1a2b3c4");
+  ev.push({ at: iso(25.4), kind: "gate", task: "T32", state: "start", head: "1a2b3c4" });
+  ev.push({ at: iso(25), kind: "gate", task: "T32", state: "pass", head: "1a2b3c4" });
+  hand(24.9, "gate", "reviewer", "gate", "PASS");
+  session("k2", "c-s2", "decide", 0, "decider", "claude-opus-5-5", "high", 24, 22, [["Read", "src/sync/merge.ts", true]]);
+  hand(21.9, "decider", "owner", "owner", "Q-01");
+  session("k3", "c-s3", "review", 1, "reviewer", "claude-opus-5-5", "high", 21, 18, [["Read", "src/sync/merge.test.ts", true]]);
+  hand(17.9, "reviewer", "implementer", "fix", "2 findings");
+  session("k4", "c-s4", "fix", 1, "builder", "claude-sonnet-5-5", "high", 17, 9, [["Edit", "src/sync/merge.ts", false]]);
+  hand(8.9, "implementer", "gate", "code", "commit 5d6e7f8");
+  hand(8.5, "gate", "reviewer", "gate", "PASS");
+  session("k5", "c-s5", "review", 2, "reviewer", "claude-opus-5-5", "high", 8, null, [["Read", `src/${MARKUP}.ts`, true], ["Grep", "conflict marker", true]]);
+  ev.push({ at: iso(1), task: "T32", step: "review", role: "reviewer", sessionKey: "k5", kind: "quota", status: "allowed", fiveHour: 0.54, sevenDay: 0.2, resetsAt: Math.floor((t + 90 * MIN) / 1000) });
+  ev.sort((a, b) => a.at.localeCompare(b.at));
+
+  writeRun(
+    root,
+    {
+      id: "r1",
+      status: "running",
+      mode: "project",
+      pid: process.pid,
+      heartbeat: now.toISOString(),
+      startedAt: iso(40),
+      budget: 2000000,
+      spent: 441000,
+      skipped: [{ task: "T34", reason: "needs Q-01", q: "Q-01" }],
+      autoDecisions: [
+        { id: "D-007", task: "T32", choice: "Last writer wins per paragraph", state: "pending" },
+        { id: "D-006", task: "T32", choice: "Keep both on a same-line conflict", state: "confirmed" },
+      ],
+      followUps: [{ id: "D-006", task: "T32", note: "n", text: "t" }],
+      tasks: [{ id: "T31", title: "run.json schema", result: "merged", rounds: 0, fixes: [] }],
+      current: {
+        task: "T32", step: "review", round: 2, model: IMPL.model, effort: "high", agent: IMPL.agent,
+        fixes: [
+          { round: 1, why: "same-line edits drop the second writer", model: IMPL.model, effort: "medium", raised: false },
+          { round: 2, why: "conflict marker kept in output", model: IMPL.model, effort: "high", raised: "effort" },
+        ],
+      },
+    },
+    ev,
+    "# Run r1\n\nStopped by the owner after T32.\n",
+  );
 }

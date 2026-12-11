@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_CONFIG } from "../scripts/lib/config.mjs";
+import { DEFAULT_CONFIG, loadConfig } from "../scripts/lib/config.mjs";
 import { spawnStream } from "../scripts/lib/exec.mjs";
 import { limitWait } from "../scripts/lib/limitwait.mjs";
 import { applyInit } from "../scripts/lib/init.mjs";
@@ -409,4 +409,89 @@ test("commandTooLong counts the whole quoted command line on Windows, each argum
   assert.ok(!fits(['\\"'.repeat(9_000)], "win32"));
   assert.ok(fits(["x".repeat(120_000), "x".repeat(120_000)], "linux"));
   assert.ok(!fits(["€".repeat(50_000)], "linux"));
+});
+
+// ---- session start and end events ----
+
+const readLog = (root, id = "r1") => fs.readFileSync(path.join(root, ".darkforge", "runs", `${id}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+const SOPTS = { runId: "r1", task: "001", step: "implement", phase: "implement", role: "builder", agent: "builder", model: "m", effort: "high", round: 2, prompt: "p" };
+const resultLine = (o) => JSON.stringify({ type: "result", is_error: false, result: "DONE", session_id: "s1", ...o });
+
+test("a session logs one session-start before its first line and one session-end, all with the same sessionKey", async (t) => {
+  const root = project(t);
+  const spawnStream = async (_c, _a, { onLine }) => {
+    for (const l of FIXTURE.split("\n").filter(Boolean)) onLine(l);
+    return { code: 0, timedOut: false };
+  };
+  await runSession(root, SOPTS, { spawnStream, userPlugins: {} });
+  const log = readLog(root);
+  const starts = log.filter((e) => e.kind === "session-start");
+  const ends = log.filter((e) => e.kind === "session-end");
+  assert.equal(starts.length, 1);
+  assert.equal(ends.length, 1);
+  assert.equal(log[0].kind, "session-start");
+  assert.equal(log.at(-1).kind, "session-end");
+  assert.equal(ends[0].exit, "report");
+  const key = starts[0].sessionKey;
+  assert.match(key, /^implement-builder-\d+$/);
+  assert.ok(log.length > 3);
+  assert.ok(log.every((e) => e.sessionKey === key));
+});
+
+test("session-start carries effort, round, agent, model, deadline and maxUsd", async (t) => {
+  const root = project(t);
+  const start = new Date("2026-12-10T07:00:00Z");
+  const run = loadConfig(root).config.run;
+  const spawnStream = async () => ({ code: 0, timedOut: false });
+  await runSession(root, SOPTS, { spawnStream, userPlugins: {}, now: () => start });
+  const s = readLog(root)[0];
+  assert.equal(s.effort, "high");
+  assert.equal(s.round, 2);
+  assert.equal(s.agent, "builder");
+  assert.equal(s.model, "m");
+  assert.equal(s.startedAt, start.toISOString());
+  assert.equal(s.deadline, new Date(start.getTime() + run.sessionTimeoutMinutes * 60_000).toISOString());
+  assert.equal(s.maxUsd, run.sessionMaxUsd);
+});
+
+test("session-start maxUsd is 0 when unset", async (t) => {
+  const root = project(t);
+  await runSession(root, SOPTS, { spawnStream: async () => ({ code: 0, timedOut: false }), userPlugins: {} });
+  assert.equal(readLog(root)[0].maxUsd, 0);
+});
+
+test("session-end exit: timeout, limit, auth, cap, crashed (nonzero, no result), spawn error", async (t) => {
+  const cases = [
+    ["timeout", async () => ({ code: 1, timedOut: true })],
+    ["limit", async (_c, _a, { onLine }) => (onLine(resultLine({ is_error: true, result: "usage limit" })), { code: 0, timedOut: false })],
+    ["auth", async (_c, _a, { onLine }) => (onLine(resultLine({ is_error: true, result: "Not logged in" })), { code: 0, timedOut: false })],
+    ["cap", async (_c, _a, { onLine }) => (onLine(resultLine({ is_error: true, subtype: "error_max_budget_usd", result: "" })), { code: 1, timedOut: false })],
+    ["crashed", async () => ({ code: 1, timedOut: false })],
+    ["crashed", async () => { throw new Error("boom"); }],
+  ];
+  for (const [exit, spawnStream] of cases) {
+    const root = project(t);
+    await runSession(root, SOPTS, { spawnStream, userPlugins: {} }).catch(() => {});
+    assert.equal(readLog(root).at(-1).exit, exit);
+  }
+});
+
+test("a log that cannot be written never breaks the session", async (t) => {
+  const root = project(t);
+  const log = path.join(root, ".darkforge", "runs", "r1.jsonl");
+  fs.mkdirSync(log, { recursive: true });
+  const r = await runSession(root, SOPTS, { spawnStream: async () => ({ code: 0, timedOut: false }), userPlugins: {} });
+  assert.equal(r.code, 0);
+});
+
+test("stream lines that cannot be logged never break the session", async (t) => {
+  const root = project(t);
+  fs.mkdirSync(path.join(root, ".darkforge", "runs", "r1.jsonl"), { recursive: true });
+  const spawnStream = async (_c, _a, { onLine }) => {
+    for (const l of FIXTURE.split("\n").filter(Boolean)) onLine(l);
+    return { code: 0, timedOut: false };
+  };
+  const r = await runSession(root, SOPTS, { spawnStream, userPlugins: {} });
+  assert.equal(r.code, 0);
+  assert.match(r.reportText, /^DONE/);
 });

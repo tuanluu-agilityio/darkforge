@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 import { findProjectRoot, loadConfig } from "./config.mjs";
 import { blockingQuestions } from "./flow.mjs";
 import { readRecords } from "./ledger.mjs";
+import { effortRaisesFrom, handoffsFrom, projectBudget, projectPlanInfo, runSessionsFrom } from "./dashboard-hud.mjs";
+import { readRunEvents } from "./runevents.mjs";
 import { PRICES_AS_OF, costOf, modelKey, priceFor, resolvePrices } from "./prices.mjs";
 import { nextTask, progressRows } from "./next.mjs";
 import { fixHistory, flowModel } from "./dashboard-flow.mjs";
@@ -84,11 +86,11 @@ export function phasePlans(root) {
     .sort((a, b) => a.n - b.n);
 }
 
-function ledgerSummary(root) {
-  const recs = readRecords(root);
+function ledgerSummary(recs) {
   // Maps: a task or model named "__proto__" is just a key, never the prototype.
   const byTask = new Map();
   const byModel = new Map();
+  const byTaskKind = new Map(); // task -> token kinds summed over its records
   const kinds = { orchestrator: 0, subagent: 0 };
   let total = 0;
   let cacheRead = 0;
@@ -109,6 +111,9 @@ function ledgerSummary(root) {
     kinds[r.kind === "orchestrator" ? "orchestrator" : "subagent"] += r.tokens;
     total += r.tokens;
     if (Number.isFinite(r.usage?.cacheRead)) cacheRead += r.usage.cacheRead;
+    if (!byTaskKind.has(t)) byTaskKind.set(t, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+    const kindSums = byTaskKind.get(t);
+    for (const k of Object.keys(kindSums)) if (Number.isFinite(r.usage?.[k])) kindSums[k] += r.usage[k];
     if (r.kind === "orchestrator" && typeof r.session === "string" && t !== "(no task)") {
       row.session = r.session;
       if (!sessions.has(r.session)) sessions.set(r.session, []);
@@ -120,6 +125,7 @@ function ledgerSummary(root) {
     // fromEntries defines own properties, so a "__proto__" key stays a plain key.
     byTask: Object.fromEntries(byTask),
     byModel: Object.fromEntries(byModel),
+    byTaskKind: Object.fromEntries(byTaskKind),
     kinds,
     total,
     cacheRead,
@@ -206,7 +212,7 @@ function runningStep(state) {
 
 /** Everything the page shows, read from the project's files. Pure data: strings and numbers only. */
 /** The current or last df run (.darkforge/run.json) with its recent activity; null when there is none. */
-function runInfo(root, config, now) {
+function readRun(root, now) {
   let r;
   try {
     r = JSON.parse(read(path.join(root, ".darkforge", "run.json")) ?? "null");
@@ -217,17 +223,13 @@ function runInfo(root, config, now) {
   // A run whose engine is gone reads `stale` with the reason; a crashed run that waits to restart says so.
   const waitingRestart = restartPending(r);
   r = runView(root, now.getTime(), r);
-  const events = (read(path.join(root, ".darkforge", "runs", `${r.id}.jsonl`)) ?? "")
-    .split(/\r?\n/)
-    .filter(Boolean)
-    .map((l) => {
-      try {
-        return JSON.parse(l);
-      } catch {
-        return null;
-      }
-    })
-    .filter((e) => e && typeof e === "object");
+  // The event log is read once; the run view and the HUD data share the same lines.
+  return { r, waitingRestart, events: readRunEvents(root, r.id) };
+}
+
+function runInfo(root, config, now, loaded) {
+  if (!loaded) return null;
+  const { r, waitingRestart, events } = loaded;
   const shown = events.filter((e) => e.kind === "tool" || e.kind === "result" || e.kind === "status");
   const lastQuota = [...events].reverse().find((e) => e.kind === "quota");
   const last = events.at(-1);
@@ -333,8 +335,11 @@ export function collect(root, now = new Date()) {
     version = "";
   }
 
-  const run = runInfo(root, config, now);
-  const ledger = ledgerSummary(root);
+  const loadedRun = readRun(root, now);
+  const run = runInfo(root, config, now, loadedRun);
+  const records = readRecords(root);
+  const events = loadedRun?.events ?? [];
+  const ledger = ledgerSummary(records);
   const nextT = (() => {
     try {
       return nextTask(root);
@@ -361,6 +366,14 @@ export function collect(root, now = new Date()) {
     run,
     nextTask: nextT,
     flow: flowModel({ state: stateOut, run, nextTask: nextT, lastPhase: ledger.lastPhase }),
+    handoffs: handoffsFrom(events, records, stateOut),
+    runSessions: runSessionsFrom(events, records, now, { active: run?.active === true, prices: config.prices }),
+    effortRaises: effortRaisesFrom(loadedRun?.r ?? null),
+    projectBudget: projectBudget(config, records, loadedRun?.r ?? null),
+    projectPlan: projectPlanInfo(root),
+    // The fix rounds a task gets before the owner is asked, for the task pulse's "n / limit".
+    fixLimit: Number.isInteger(config.escalation?.askOwnerAfterFixRounds) ? config.escalation.askOwnerAfterFixRounds : null,
+    dashboard: { address: typeof config.dashboard?.address === "string" ? config.dashboard.address : "" },
   };
 }
 
@@ -377,13 +390,14 @@ const META_STATIC = "img-src data:\">";
 const META_LIVE = "connect-src 'self'; img-src data:\">";
 
 /** The page: the template with the data embedded as JSON that cannot close the script element. */
-export function render(data, { live = false } = {}) {
-  const template = fs.readFileSync(path.join(PLUGIN_ROOT, "templates", "dashboard.html"), "utf8");
+export function render(data, { live = false, template = fs.readFileSync(path.join(PLUGIN_ROOT, "templates", "dashboard.html"), "utf8") } = {}) {
   const json = embedJson(data);
   if (!template.includes("/*DARKFORGE_DATA*/null")) throw new Error("dashboard template has no data placeholder");
   if (!template.includes("/*DARKFORGE_LIVE*/false")) throw new Error("dashboard template has no live placeholder");
-  // The flag first: the data is project text and could itself contain the flag's placeholder.
-  let page = template.replace("/*DARKFORGE_LIVE*/false", live ? "true" : "false");
+  if (!template.includes("/*DARKFORGE_FONTS*/")) throw new Error("dashboard template has no fonts placeholder");
+  // The fonts and the flag first: the data is project text and could itself contain a placeholder.
+  const fonts = fs.readFileSync(path.join(PLUGIN_ROOT, "templates", "dashboard-fonts.css"), "utf8");
+  let page = template.replace("/*DARKFORGE_FONTS*/", () => fonts).replace("/*DARKFORGE_LIVE*/false", live ? "true" : "false");
   if (live) {
     // The static page's meta CSP says connect-src none (file:// stays offline); the live page must also be allowed to open its event stream.
     if (!page.includes(META_STATIC)) throw new Error("dashboard template has no meta CSP to relax");

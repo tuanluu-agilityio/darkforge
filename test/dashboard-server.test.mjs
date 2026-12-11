@@ -6,11 +6,12 @@ import os from "node:os";
 import path from "node:path";
 import { applyInit } from "../scripts/lib/init.mjs";
 import { writeState } from "../scripts/lib/state.mjs";
+import { writeApproval } from "../scripts/lib/project.mjs";
 import { startLiveServer } from "../scripts/lib/dashboard-server.mjs";
 import { main } from "../scripts/darkforge.mjs";
 
 const CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 function project(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "df live "));
@@ -428,4 +429,62 @@ test("stop with now also kills the process that would restart the engine", async
   fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ id: "r1", status: "running", pid: process.pid, supervisorPid: process.ppid, heartbeat: new Date().toISOString() }));
   assert.equal((await post(s, "stop", { now: true })).status, 200);
   assert.deepEqual(killed, [process.ppid, process.pid]);
+});
+
+// ---------- run-project ----------
+
+function approve(root) {
+  fs.mkdirSync(path.join(root, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(root, "docs", "spec.md"), "# Spec\n\nbody\n");
+  writeApproval(root);
+}
+
+test("run-project starts a whole-project run when the spec is approved", async (t) => {
+  const { root, s, started } = await control(t);
+  approve(root);
+  assert.equal((await post(s, "run-project", {})).status, 202);
+  assert.deepEqual(started, [["run", "--all"]]);
+  assert.equal((await post(s, "run-project", { budget: 500000, allowPush: true })).status, 202);
+  assert.deepEqual(started[1], ["run", "--all", "--budget", "500000", "--allow-push"]);
+  assert.equal((await post(s, "run-project", { budget: 10, evil: 1 })).status, 400);
+  assert.equal((await post(s, "run-project", { budget: -5 })).status, 400);
+  assert.equal(started.length, 2);
+});
+
+test("run-project refuses without a valid approval, and while a run is active or waiting", async (t) => {
+  const { root, s, started } = await control(t);
+  let r = await post(s, "run-project", {});
+  assert.equal(r.status, 409);
+  assert.equal(JSON.parse(r.body).message, "the spec is not approved; run /darkforge:plan-project");
+  approve(root);
+  fs.appendFileSync(path.join(root, "docs", "spec.md"), "more\n");
+  r = await post(s, "run-project", {});
+  assert.equal(r.status, 409);
+  assert.equal(JSON.parse(r.body).message, "the spec changed since its approval; approve it again");
+  approve(root);
+  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ id: "r1", status: "running", pid: process.pid, heartbeat: new Date().toISOString() }));
+  r = await post(s, "run-project", {});
+  assert.equal(r.status, 409);
+  assert.equal(JSON.parse(r.body).message, "a run is already active");
+  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ id: "r1", status: "crashed", reason: "error: boom", pid: 999999, supervisorPid: process.pid, restart: { n: 1, max: 5, at: new Date().toISOString() }, heartbeat: new Date().toISOString() }));
+  r = await post(s, "run-project", {});
+  assert.equal(r.status, 409);
+  assert.equal(JSON.parse(r.body).message, "a crashed run is waiting to restart; stop it first");
+  assert.deepEqual(started, []);
+});
+
+test("spec and approval changes reach the stream", async (t) => {
+  const root = project(t);
+  const s = await serve(t, root);
+  const st = stream(t, s);
+  await st.ready;
+  await st.wait(() => st.datas().length >= 1, 3000);
+  const states = () => st.datas().map((d) => JSON.parse(d).projectPlan?.approval ?? null);
+  fs.mkdirSync(path.join(root, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(root, "docs", "spec.md"), "# Spec\n");
+  await st.wait(() => states().at(-1) === "none", 3000);
+  writeApproval(root);
+  await st.wait(() => states().at(-1) === "valid", 3000);
+  fs.appendFileSync(path.join(root, "docs", "spec.md"), "more\n");
+  await st.wait(() => states().at(-1) === "changed", 3000);
 });

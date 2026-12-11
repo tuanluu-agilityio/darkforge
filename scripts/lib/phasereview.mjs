@@ -115,6 +115,7 @@ export function reviewSteps(shared) {
   const { ctx, ask, part, askPhase, decide, settled, finishStep, recordBranch, memoryStop, commit, phase, savePhase, cur, startCommit, managerText, chiefText, managerModel, chiefModel } = shared;
   const { root, config, getRun, save, git1 } = ctx;
   const head = () => git1(["rev-parse", "HEAD"]).stdout.trim();
+  const handoff = (from, to, kind, label, task) => ctx.handoff?.(from, to, kind, label, task);
   const planOf = (n) => phasePlans(root).find((p) => p.n === n);
 
   /** Set the phase aside with a question; after the answer the review goes on from run.current with `patch`. */
@@ -167,6 +168,8 @@ export function reviewSteps(shared) {
       FORMATS.review,
     );
     if (!r) return setAside(n, `the reviewer of phase ${n} timed out or gave no usable report, twice`, LOOK);
+    if (r.blocking.length) handoff("phase-reviewer", "chief", "fix", `${r.blocking.length} blocking`, id);
+    else handoff("phase-reviewer", "chief", "code", `phase ${n} reviewed`, id);
     cur({ step: "verify", base, report: r.text.trim(), blocking: r.blocking, shouldFix: r.shouldFix });
     return null;
   }
@@ -224,6 +227,8 @@ export function reviewSteps(shared) {
     );
     commit([TESTING], `docs: phase ${n} acceptance evidence`);
     if (!r) return setAside(n, `the verifier of phase ${n} timed out or left no usable report and evidence, twice`, LOOK);
+    const total = keys.length;
+    handoff("verifier", "chief", "gate", `${r.changed ? 0 : Math.max(0, total - r.failed.length)}/${total} checks`, id);
     const text = (key) => checks.find((c) => c.key === key).check;
     cur({ step: "end", failed: r.changed ? [r.changed] : r.failed.map((f) => `check ${f.key} (${text(f.key)}) did not pass: ${oneLine(f.why, 300)}`) });
     return null;

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.mjs";
+import { appendRunEvent } from "./runevents.mjs";
 import { killPid as realKillPid, spawnStream as realSpawnStream } from "./exec.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -143,7 +144,7 @@ export function toEvents(line, ctx, now = new Date()) {
     return [];
   }
   if (!isObj(o)) return [];
-  const base = { at: now.toISOString(), task: ctx.task ?? null, step: ctx.step ?? null, role: ctx.role ?? null };
+  const base = { at: now.toISOString(), task: ctx.task ?? null, step: ctx.step ?? null, role: ctx.role ?? null, sessionKey: ctx.sessionKey ?? null };
   if (o.type === "system" && o.subtype === "init") {
     const plugins = Array.isArray(o.plugins) ? o.plugins.map((p) => p?.name).filter((n) => typeof n === "string") : [];
     return [{ ...base, kind: "init", sessionId: o.session_id ?? null, model: o.model ?? null, plugins }];
@@ -253,12 +254,13 @@ export async function runSession(root, opts, deps = {}) {
   // The gate command of every agent body names ${CLAUDE_PLUGIN_ROOT}: always this engine's own plugin root.
   const env = { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, DARKFORGE_RUN_ID: opts.runId, DARKFORGE_RUN_PHASE: opts.phase, DARKFORGE_RUN_AGENT: opts.agent ?? opts.role, DARKFORGE_RUN_EFFORT: opts.effort ?? "" };
   const log = path.join(runsDir, `${opts.runId}.jsonl`);
-  const ctx = { task: opts.task, step: opts.step, role: opts.role };
+  const ctx = { task: opts.task, step: opts.step, role: opts.role, sessionKey: name };
+  let capHit = false;
   const out = { sessionId: opts.resume ?? null, reportText: "", usage: null, limitHit: false, authError: false, finished: false, quota: null, quotaWarning: false };
 
   const onLine = (line) => {
     for (const e of toEvents(line, ctx, now())) {
-      fs.appendFileSync(log, JSON.stringify(e) + "\n");
+      note(e);
       if (e.kind === "init" && e.sessionId) out.sessionId = e.sessionId;
       if (e.kind === "quota") {
         out.quota = { status: e.status, fiveHour: e.fiveHour, sevenDay: e.sevenDay, resetsAt: e.resetsAt, windows: e.windows };
@@ -278,6 +280,7 @@ export async function runSession(root, opts, deps = {}) {
       const o = JSON.parse(line);
       // The first result answers the prompt. A background task of the session that ends later starts one more turn in
       // the same process; its text is not the report, and the process is stopped once it outlives the report.
+      if (o?.type === "result" && o.is_error === true && o.subtype === "error_max_budget_usd") capHit = true;
       if (o?.type === "result" && typeof o.result === "string" && !gotResult) {
         gotResult = true;
         out.reportText = o.result;
@@ -297,6 +300,27 @@ export async function runSession(root, opts, deps = {}) {
   const tooLong = () =>
     Object.assign(new Error(`the prompt is too long to start the ${opts.step} session of ${opts.task ?? "the run"} (${opts.prompt.length} characters on the command line)`), { code: "PROMPT_TOO_LONG" });
   if (commandTooLong(config.run.claudeCommand, args)) throw tooLong();
+  // Event writing never breaks a session.
+  const note = (e) => {
+    try {
+      appendRunEvent(root, opts.runId, { task: opts.task ?? null, step: opts.step ?? null, role: opts.role ?? null, ...e, sessionKey: name });
+    } catch {
+      // the log is a view of the run, not part of it
+    }
+  };
+  const startedAt = now();
+  note({
+    kind: "session-start",
+    round: opts.round ?? null,
+    agent: opts.agent ?? opts.role ?? null,
+    model: opts.model ?? null,
+    effort: opts.effort ?? null,
+    startedAt: startedAt.toISOString(),
+    deadline: new Date(startedAt.getTime() + timeoutMs).toISOString(),
+    maxUsd: config.run.sessionMaxUsd > 0 ? config.run.sessionMaxUsd : 0,
+  });
+  // A stop by the owner kills the engine with the session, so a session cannot tell it apart from a crash: a non-zero exit with no result is `crashed`.
+  let exit = "crashed";
   let r;
   try {
     r = await spawn(config.run.claudeCommand, args, {
@@ -316,8 +340,17 @@ export async function runSession(root, opts, deps = {}) {
       throw new Error(`cannot start ${config.run.claudeCommand}; set run.claudeCommand in .darkforge/config.json to the claude executable (${e.code})`);
     }
     throw e;
+  } finally {
+    clearTimeout(lingerTimer);
+    if (!r) note({ kind: "session-end", endedAt: now().toISOString(), exit });
   }
   clearTimeout(lingerTimer);
+  if (capHit) exit = "cap";
+  else if (out.limitHit) exit = "limit";
+  else if (out.authError) exit = "auth";
+  else if (r.timedOut) exit = "timeout";
+  else if (lingered || out.finished) exit = "report";
+  note({ kind: "session-end", endedAt: now().toISOString(), exit });
   // Stopped by us after its report: the session's answer is whole, so its exit counts as a clean one.
   return { code: lingered ? 0 : r.code, timedOut: r.timedOut, ...out };
 }

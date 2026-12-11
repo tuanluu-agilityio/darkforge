@@ -37,11 +37,11 @@ No npm dependencies, no network access except `git` and `gh` (`dashboard --watch
 2. `/darkforge:plan-phase`: plan the first phase and its task packages. For a larger project, run `/darkforge:plan-project` first: one interview gives a spec, a roadmap and a prototype you approve once.
 3. Build the tasks, in one of two ways:
    - **Step by step:** `/darkforge:next-task` runs one task end to end in this session; then `/clear` and repeat.
-   - **Unattended:** open the live dashboard and press **Next task** or **Whole phase**, or run `darkforge run` in a terminal. Each task runs in fresh `claude -p` sessions per role, and the run ends with a summary.
+   - **Unattended:** open the live dashboard and press **Next** (one task) or **Phase** (the whole phase), or run `darkforge run` in a terminal. Each task runs in fresh `claude -p` sessions per role, and the run ends with a summary. With an approved project plan, **Project** on the dashboard (or `darkforge run --all`) runs every phase.
 4. `/darkforge:phase-review`: close the phase.
 5. `/darkforge:status` at any time: where you are, what is next, and the token ledger.
 
-After `/darkforge:plan-project` and your approval, `darkforge run --all` in a terminal does steps 2 to 4 for every phase of the roadmap: a chief session decides at each phase start and end, a manager session plans the phase from the real code, the tasks run as above, and a phase reviewer and a verifier check the phase before the run goes on. It stops when the roadmap is done or a question needs you, and by default waits when the usage limit is reached. See [Running a whole project](docs/user-guide.md#running-a-whole-project).
+After `/darkforge:plan-project` and your approval, **Project** on the live dashboard, or `darkforge run --all` in a terminal, does steps 2 to 4 for every phase of the roadmap: a chief session decides at each phase start and end, a manager session plans the phase from the real code, the tasks run as above, and a phase reviewer and a verifier check the phase before the run goes on. It stops when the roadmap is done or a question needs you, and by default waits when the usage limit is reached. See [Running a whole project](docs/user-guide.md#running-a-whole-project).
 
 The skills end with the command for the live dashboard, already written out. To open it yourself, run this in a separate terminal in the project folder (Ctrl+C stops it):
 
@@ -71,7 +71,7 @@ flowchart TD
     init["/darkforge:init<br/>interview, config, memory bank"] --> plan
     plan["/darkforge:plan-phase<br/>grill, optional prototype or spike,<br/>phase plan, task packages"] --> build
     build{"build the tasks"} -->|step by step| next["/darkforge:next-task<br/>one task per session"]
-    build -->|unattended| run["dashboard: Next task / Whole phase<br/>or darkforge run"]
+    build -->|unattended| run["dashboard: Next / Phase<br/>or darkforge run"]
     next -->|more tasks| build
     run -->|set aside or stopped| build
     next -->|all tasks merged| review
@@ -81,12 +81,12 @@ flowchart TD
 
 ### Whole project
 
-`/darkforge:plan-project` interviews you once and writes `docs/spec.md` (requirements, acceptance checks and a "Never decide alone" list), `docs/roadmap.md` (phases with their dependencies and token estimates) and an optional prototype. You approve the plan once. After that, `darkforge run --all`, started from a terminal, runs each phase in fresh `claude -p` sessions:
+`/darkforge:plan-project` interviews you once and writes `docs/spec.md` (requirements, acceptance checks and a "Never decide alone" list), `docs/roadmap.md` (phases with their dependencies and token estimates) and an optional prototype. You approve the plan once. After that, `darkforge run --all`, started with **Project** on the live dashboard or from a terminal, runs each phase in fresh `claude -p` sessions (the dashboard shows the chief as D.R.A.C.O.):
 
 ```mermaid
 flowchart TD
     pp["/darkforge:plan-project<br/>spec, roadmap, prototype"] --> approve["you approve once"]
-    approve --> runall["darkforge run --all"]
+    approve --> runall["dashboard: Project<br/>or darkforge run --all"]
     runall --> pick{"next phase<br/>whose Depends are reviewed"}
     pick -->|none left| done["project done"]
     pick --> start["Phase start: chief<br/>GO / RESTRUCTURE / NEEDS OWNER"]
@@ -145,16 +145,16 @@ flowchart LR
 ### The dashboard
 
 <!-- Screenshots: a made-up demo project; retake with `node scripts/dev/readme-shots.mjs` (Node 22+, Chrome or Edge). -->
-The page reads top to bottom, as one flow. Below, a run is reviewing task T23 in round 2, and an automatic decision waits for the owner:
+Six tabs, switched with the keys `1` to `6`. Below, a whole-project run is reviewing task T23 in round 2, and a decision and a question wait for the owner:
 
-![The live dashboard: run controls, phase rail, task pipeline, and the Waiting on you and Next step cards](docs/images/dashboard.png)
+![The live dashboard's Overview: the core ring with the agents and handoff beams, limits, the phase chain, the task pulse, spend, agents, activity and Waiting on you](docs/images/dashboard.png)
 
-- **Phase rail:** the plan, each task and the phase review. The running task glows, and turns amber when it has gone quiet.
-- **Task pipeline:** Implement → Review → Finish for the current task. Decide and Fix appear only when they happen.
-- **Cards:** the questions and automatic decisions waiting on you, which you answer in place, and the next step, with the command to copy.
-- **Details:** hover any node or step for a tooltip, or click it for a drawer with its acceptance, tests, tokens and timeline. Everything else sits in the collapsed sections at the bottom.
-
-![The detail drawer for a task: status, route, acceptance, tests, tokens by step and ledger records](docs/images/dashboard-drawer.png)
+- **Overview:** the core ring (tasks of the phase, the agents with D.R.A.C.O., beams for each handoff), limits, the phase chain, the running task's steps, spend, agents, activity, Waiting on you and the next step.
+- **Tasks:** the phase's tasks with filters, the dependency map, and the detail of a task: steps, fix history, acceptance, tests, tokens and the command to copy.
+- **Approvals:** questions to answer and decisions to approve or reject, run decisions to check, the decision log and the backlog.
+- **Sessions:** every session of the run with its model, effort, limits, tokens, cost and tool calls, and a 60-minute timeline.
+- **Tokens:** totals, budgets, usage windows, and tokens and estimated cost by task, model and kind.
+- **Project:** D.R.A.C.O. (the chief) with the roadmap, its log, the spec's approval and the whole-project run with its **Project** button.
 
 The live server listens on `127.0.0.1` only, and its URL carries a secret token that is new on every start. See [Dashboard](docs/user-guide.md#dashboard) and [Running a phase unattended](docs/user-guide.md#running-a-phase-unattended).
 
@@ -165,6 +165,8 @@ The live server listens on `127.0.0.1` only, and its URL carries a secret token 
 - The process comes from Dark Clipboard, a project by Tuan Luu.
 
 No text from these projects is copied here.
+
+The dashboard bundles the fonts Chakra Petch, JetBrains Mono and Saira Semi Condensed, each under the SIL Open Font License 1.1 (see [templates/fonts/OFL.txt](templates/fonts/OFL.txt)).
 
 ## License
 

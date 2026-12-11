@@ -46,6 +46,7 @@ export const DEFAULT_CONFIG = {
     restartDelaySeconds: 45,
     minFreeMb: 500,
   },
+  dashboard: { address: "" },
 };
 
 const ENUMS = {
@@ -76,6 +77,7 @@ const OLD_ASK_OWNER = 3;
 const NULLABLE = new Set(["git.remote"]);
 const STRING_ARRAYS = ["models.tiers", "models.banned", "riskAreas", "git.requiredChecks", "run.denyRead", "run.keepPlugins"];
 const STRING_MAPS = ["models.floors"];
+const ADDRESS_MAX = 24;
 // JSON.parse makes "__proto__" an own key; copying it with plain assignment would set the prototype.
 const SKIP_KEYS = new Set(["__proto__"]);
 
@@ -153,6 +155,14 @@ function checkElements(config, errors) {
   }
 }
 
+/** dashboard.address greets the owner on the dashboard: at most ADDRESS_MAX characters, no control characters. */
+function checkAddress(config, errors) {
+  const v = at(config, "dashboard.address");
+  if (typeof v !== "string") return;
+  if (v.length > ADDRESS_MAX) errors.push(`dashboard.address must be at most ${ADDRESS_MAX} characters (got ${v.length})`);
+  else if (/\p{Cc}/u.test(v)) errors.push("dashboard.address must not contain control characters");
+}
+
 /**
  * The effort an override's routing entry should get when it names none: the new default when it equals the 0.11.0
  * default for its risk, else undefined (the model's default). For init, whose base already carries default efforts.
@@ -189,6 +199,7 @@ export function validateConfig(parsed) {
   const config = merge(DEFAULT_CONFIG, parsed, "", errors);
   for (const extra of Object.keys(parsed)) if (!Object.hasOwn(DEFAULT_CONFIG, extra) && !SKIP_KEYS.has(extra)) config[extra] = clone(parsed[extra]);
   checkElements(config, errors);
+  checkAddress(config, errors);
   migrateLegacy(parsed, config);
   if (errors.length) return { ok: false, error: `invalid config: ${errors.join("; ")}` };
   return { ok: true, config };

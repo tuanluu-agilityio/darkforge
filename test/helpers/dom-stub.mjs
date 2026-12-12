@@ -296,7 +296,7 @@ class Document extends Node {
  * Returns { window, document, update(data), fail(message), sources, fetches, timers }:
  * `update` sends an SSE message with the data, `fail` a `failed` event (live pages only).
  */
-export function loadPage(html, { hash = "", width = 1440, storage = {}, storageThrows = false } = {}) {
+export function loadPage(html, { hash = "", width = 1440, height = 900, storage = {}, storageThrows = false } = {}) {
   const body = /<body([^>]*)>([\s\S]*?)<script>/.exec(html);
   const script = /<script>([\s\S]*)<\/script>/.exec(html);
   if (!body || !script) throw new Error("dom-stub: no <body> markup or no <script> in the page");
@@ -317,7 +317,7 @@ export function loadPage(html, { hash = "", width = 1440, storage = {}, storageT
   const window = {
     document,
     innerWidth: width,
-    innerHeight: 900,
+    innerHeight: height,
     scrollY: 0,
     _ls: {},
     Event,

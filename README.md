@@ -145,7 +145,7 @@ flowchart LR
 ### The dashboard
 
 <!-- Screenshots: a made-up demo project; retake with `node scripts/dev/readme-shots.mjs` (Node 22+, Chrome or Edge). -->
-Six tabs, switched with the keys `1` to `6`. Below, a whole-project run is reviewing task T23 in round 2, and a decision and a question wait for the owner:
+Six tabs, switched with the keys `1` to `6`; the page fills the window, and `F` (or **⛶**) makes it full screen. Below, a whole-project run is reviewing task T23 in round 2, and a decision and a question wait for the owner:
 
 ![The live dashboard's Overview: the core ring with the agents and handoff beams, limits, the phase chain, the task pulse, spend, agents, activity and Waiting on you](docs/images/dashboard.png)
 

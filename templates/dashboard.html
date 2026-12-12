@@ -15,7 +15,7 @@
  --lab:"Chakra Petch","Segoe UI",sans-serif;--mono:"JetBrains Mono",Consolas,monospace;--body:"Saira Semi Condensed","Segoe UI",sans-serif;color-scheme:dark}
 body.blue{--ac:#2e9bff;--hi:#a9d6ff}body.ember{--ac:#f0a060;--hi:#ffd9b0}body.ice{--ac:#d9e4ec;--hi:#ffffff}
 *{box-sizing:border-box;margin:0;padding:0;min-width:0}
-html,body{background:#020406;overflow-x:clip}
+html,body{background:#020406;overflow-x:clip;margin:0}
 #fit{width:100%;overflow:hidden}
 .stage{position:relative;width:1440px;height:900px;background:var(--bg);color:var(--txt);font:10px/1.45 var(--mono);transform-origin:0 0;overflow:hidden}
 .stage:before{content:"";position:absolute;inset:0;background-image:linear-gradient(var(--fill) 1px,transparent 1px),linear-gradient(90deg,var(--fill) 1px,transparent 1px);background-size:56px 56px;pointer-events:none}
@@ -156,6 +156,7 @@ body.anim.hid *{animation-play-state:paused!important}
     <div class="right">
       <div id="ctl"></div>
       <button class="btn ghost" id="gear" aria-expanded="false" aria-controls="set" aria-haspopup="dialog" data-tt="settings">⚙</button>
+      <button class="btn ghost" id="fs" data-tt="fullscreen" aria-label="Full screen">⛶</button>
       <button class="chip on" id="lang" data-tt="language">EN</button>
       <div class="clock"><b id="clk">--:--:--</b><span id="cst"></span></div>
     </div>
@@ -215,7 +216,7 @@ const TT={
  tOverview:["OVERVIEW","TỔNG QUAN"],tTasks:["TASKS","TASK"],tApprovals:["APPROVALS","CHỜ DUYỆT"],tSessions:["SESSIONS","PHIÊN"],tTokens:["TOKENS","TOKEN"],tProject:["PROJECT","DỰ ÁN"],
  runNext:["NEXT","TIẾP"],runPhase:["PHASE","PHASE"],runProject:["PROJECT","DỰ ÁN"],runStop:["STOP","DỪNG"],
  runNextT:["Run the next task","Chạy task tiếp theo"],runPhaseT:["Run the whole phase","Chạy cả phase"],runProjectT:["Run the whole project","Chạy cả dự án"],runStopT:["Stop after the current step","Dừng sau bước hiện tại"],
- settings:["Run settings","Cài đặt lần chạy"],budget:["Token budget for the next run","Ngân sách token cho lần chạy tới"],allowPush:["Allow push and pull requests","Cho phép push và pull request"],accent:["Accent","Màu nhấn"],language:["Language","Ngôn ngữ"],
+ settings:["Run settings","Cài đặt lần chạy"],budget:["Token budget for the next run","Ngân sách token cho lần chạy tới"],allowPush:["Allow push and pull requests","Cho phép push và pull request"],accent:["Accent","Màu nhấn"],language:["Language","Ngôn ngữ"],fullscreen:["Full screen (F)","Toàn màn hình (F)"],
  g_morning:["Good morning","Chào buổi sáng"],g_afternoon:["Good afternoon","Chào buổi chiều"],g_evening:["Good evening","Chào buổi tối"],
  waiting:["Waiting on you","Đang chờ bạn"],pending:["PENDING","ĐANG CHỜ"],nothingWaits:["Nothing needs you.","Không có gì cần bạn."],askedNow:["asked in Claude Code now","đang hỏi trong Claude Code"],
  blocks:["blocks","chặn"],decision:["run decision","quyết định của run"],yourAnswer:["Your answer","Câu trả lời của bạn"],note:["Note for the fix (optional)","Ghi chú cho việc sửa (không bắt buộc)"],
@@ -1099,6 +1100,7 @@ addEventListener("keydown",e=>{
   if(e.key==="Enter"&&t&&t.closest&&t.closest("#v-tasks tr[data-tk]")){pickTasks(t);return;}
   if(e.key==="Enter"&&t&&t.closest&&t.closest("#v-sessions [data-sk]")){pickSession(t);return;}
   if(/^[1-6]$/.test(e.key))location.hash=VIEWS[+e.key-1];
+  else if(e.key==="f"||e.key==="F")toggleFull();
 });
 
 /* ---------- gear: budget and allow-push (live page), accent palette (kept in this browser only) ---------- */
@@ -1121,14 +1123,21 @@ document.addEventListener("click",e=>{
 });
 $("lang").addEventListener("click",()=>{lang=lang==="vi"?"en":"vi";update(DATA);});
 
-/* ---------- stage: 1440×900 scaled to the window width, never above 1:1; below 1100px one column ---------- */
+/* ---------- stage: 1440×900 scaled to fill the window (width and height), centred; below 1100px one column ---------- */
 function fit(){
-  const w=innerWidth,st=$("st"),stack=w<1100;
+  const w=$("fit").clientWidth||innerWidth,h=innerHeight,st=$("st"),stack=innerWidth<1100;
   st.classList.toggle("stack",stack);
   if(stack){st.style.transform="";$("fit").style.height="";return;}
-  const s=Math.min(1,($("fit").clientWidth||w)/1440);
-  st.style.transform="scale("+s+")";$("fit").style.height=900*s+"px";
+  const s=Math.min(w/1440,h/900),x=Math.max(0,Math.round((w-1440*s)/2));
+  st.style.transform="translate("+x+"px,0) scale("+s+")";$("fit").style.height=Math.max(h,900*s)+"px";
 }
+/* full screen: the button or the key F; the browser's own full screen, so Escape leaves it too */
+function toggleFull(){
+  const d=document;
+  try{if(d.fullscreenElement){if(d.exitFullscreen)d.exitFullscreen();}else if(d.documentElement.requestFullscreen)d.documentElement.requestFullscreen();}catch(_){}
+}
+$("fs").addEventListener("click",toggleFull);
+document.addEventListener("fullscreenchange",()=>{$("fs").classList.toggle("on",!!document.fullscreenElement);fit();});
 addEventListener("resize",fit);
 /* motion only on the live page; a hidden tab pauses it */
 document.body.classList.toggle("anim",LIVE);

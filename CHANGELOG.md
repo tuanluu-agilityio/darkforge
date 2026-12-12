@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The dashboard's 5-hour and 7-day usage windows showed the last reading of this project's own run, however old, so they could differ a lot from the plan's real use (other projects' runs, or a window that had already reset). Every `darkforge run` now also writes its latest reading to `~/.darkforge/quota.json`, and the dashboard of any project shows the newest reading it knows, also with no run in the project. Each window shows its reset time (the 7-day one too), the panel says when and in which project the reading was taken, and a window past its reset shows "waiting for a new reading" instead of its old number.
+
 ## [0.13.0] - 2026-12-12
 
 ### Added

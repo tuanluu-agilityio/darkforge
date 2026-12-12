@@ -1318,3 +1318,13 @@ test("events: a run goes on when the event log cannot be written", async (t) => 
   assert.equal(r.reason, "task done (once)");
   assert.equal(fs.statSync(path.join(root, ".darkforge", "runs", `${readRun(root).id}.jsonl`)).isDirectory(), true);
 });
+
+test("each session's quota goes to the account-wide file with the project name and the time", async (t) => {
+  const root = project(t);
+  const saved = [];
+  const windows = { fiveHour: { used: 0.49, resetsAt: 1797067800 }, sevenDay: { used: 0.08, resetsAt: 1797631200 } };
+  const s = sessions((o) => (o.step === "implement" ? { quota: { status: "allowed", fiveHour: 0.49, sevenDay: 0.08, resetsAt: 1797067800, windows } } : {}));
+  await runEngine(root, { once: true }, deps(s, { saveAccountQuota: (q) => saved.push(q) }));
+  assert.equal(saved.length, 1);
+  assert.deepEqual(saved[0], { at: "2026-12-01T10:00:00.000Z", status: "allowed", project: path.basename(root), ...windows });
+});

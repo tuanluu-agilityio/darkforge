@@ -10,6 +10,7 @@ import { writeState } from "../scripts/lib/state.mjs";
 import { collect, render } from "../scripts/lib/dashboard.mjs";
 import { loadPage } from "./helpers/dom-stub.mjs";
 import { MARKUP, scenario } from "./helpers/dashboard-scenarios.mjs";
+import "./helpers/isolated-home.mjs";
 
 const EVIL = "</script><img src=x onerror=alert(1)>";
 const TPL = () => fs.readFileSync(new URL("../templates/dashboard.html", import.meta.url), "utf8");
@@ -281,6 +282,8 @@ function flush(p) {
   for (const x of p.timers.splice(0)) if (x.kind === "raf") x.f(Date.now() + 1e5);
   for (const x of p.timers.splice(0)) if (x.kind === "timeout") x.f();
 }
+/** An account-wide quota reading taken 2026-12-12 01:30 UTC: the 5h window resets 04:30 UTC, the 7d one on 2026-12-18 22:00 UTC. */
+const QUOTA = { at: "2026-12-12T01:30:00Z", status: "allowed", project: "darkguide", fiveHour: { used: 0.54, resetsAt: 1797049800 }, sevenDay: { used: 0.2, resetsAt: 1797631200 } };
 function runFixture() {
   return {
     id: "r1", status: "running", active: true, mode: "phase", reason: null, spent: 441000, budget: 2000000, elapsedMs: 0,
@@ -348,6 +351,8 @@ test("overview panels: Limits hidden without data; Waiting on you says so when e
   assert.ok(d.querySelector("#limits").textContent.includes("250.0k / 1.00M"));
 
   data.run = runFixture();
+  // Live: the page's clock is the real one, so the 5h window resets an hour from now.
+  data.quota = { ...QUOTA, fiveHour: { used: 0.54, resetsAt: Math.floor(Date.now() / 1000) + 3600 } };
   data.runSessions = [{ key: "s1", role: "reviewer", task: "001", model: "opus", effort: "high", live: true, tools: [{ at: "x", tool: "Read", target: "src/a.js", ok: null }], startedAt: null, deadline: null, maxUsd: null }];
   d = loadPage(render(data, { live: true })).document;
   const lim = d.querySelector("#limits").textContent;
@@ -642,15 +647,17 @@ test("tokens: totals, by task with four kinds, by model, by kind; unpriced token
   assert.ok(!d.querySelector("#kwin"), "no run: no usage windows");
 });
 
-test("tokens: usage windows hidden when run.quota is null; run and project budget totals", (t) => {
+test("tokens: usage windows hidden without a quota reading; run and project budget totals", (t) => {
   const data = tokenData(t);
-  data.run = { ...runFixture(), quota: null };
+  data.run = runFixture();
+  data.quota = null;
   data.projectBudget = { budget: 36000, spent: 9000 };
   let d = loadPage(render(data), { hash: "tokens" }).document;
   assert.ok(!d.querySelector("#kwin"));
   const tot = d.querySelector("#ktot").textContent;
   assert.ok(tot.includes("441.0k") && tot.includes("2.00M") && tot.includes("25%"), tot);
-  data.run = runFixture();
+  data.quota = QUOTA;
+  data.generatedAt = "2026-12-12T02:00:00Z";
   d = loadPage(render(data), { hash: "tokens" }).document;
   const w = d.querySelector("#kwin").textContent;
   assert.ok(w.includes("54%") && w.includes("20%"), w);
@@ -894,4 +901,27 @@ test("parity: stalled run, waiting until, run result and a follow-up package", (
   const pkg = { at: new Date().toISOString(), task: null, step: "package", role: "package-writer", kind: "tool", tool: "Write", target: "docs/tasks/012-x.md", ok: null, firstLine: null };
   d = loadPage(render(collect(hudFull(t, (r) => ({ ...r, current: null }), [pkg])))).document;
   has(d, "#v-overview #wait", "D-006");
+});
+
+test("usage windows: the reading's time and project, each window's reset, and a window past its reset shows no old number", (t) => {
+  const data = tokenData(t);
+  data.run = null;
+  data.generatedAt = "2026-12-12T02:00:00Z";
+  data.quota = QUOTA;
+  let d = loadPage(render(data), { hash: "tokens" }).document;
+  let w = d.querySelector("#kwin").textContent;
+  assert.ok(w.includes("54%") && w.includes("20%"), "no run in this project: the account's reading still shows: " + w);
+  assert.ok(w.includes("updated") && w.includes("darkguide"), w);
+  assert.equal((w.match(/resets/g) ?? []).length, 2, "both windows say when they reset: " + w);
+  d = loadPage(render(data)).document;
+  assert.ok(d.querySelector("#limits").textContent.includes("54%"), "Overview Limits shows it too");
+
+  data.generatedAt = "2026-12-12T07:10:00Z";
+  d = loadPage(render(data), { hash: "tokens" }).document;
+  w = d.querySelector("#kwin").textContent;
+  assert.ok(!w.includes("54%"), "the 5h window has reset: its old number is gone: " + w);
+  assert.ok(w.includes("waiting for a new reading"), w);
+  assert.ok(w.includes("20%"), "the 7d window has not reset yet: " + w);
+  const lim = loadPage(render(data)).document.querySelector("#limits").textContent;
+  assert.ok(!lim.includes("54%") && lim.includes("20%"), lim);
 });

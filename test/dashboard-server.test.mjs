@@ -9,6 +9,7 @@ import { writeState } from "../scripts/lib/state.mjs";
 import { writeApproval } from "../scripts/lib/project.mjs";
 import { startLiveServer } from "../scripts/lib/dashboard-server.mjs";
 import { main } from "../scripts/darkforge.mjs";
+import { ACCOUNT_QUOTA } from "./helpers/isolated-home.mjs";
 
 const CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -487,4 +488,18 @@ test("spec and approval changes reach the stream", async (t) => {
   await st.wait(() => states().at(-1) === "valid", 3000);
   fs.appendFileSync(path.join(root, "docs", "spec.md"), "more\n");
   await st.wait(() => states().at(-1) === "changed", 3000);
+});
+
+test("a new account-wide quota reading reaches the stream", async (t) => {
+  const root = project(t);
+  const file = ACCOUNT_QUOTA;
+  t.after(() => fs.rmSync(file, { force: true }));
+  const s = await serve(t, root);
+  const st = stream(t, s);
+  await st.ready;
+  await st.wait(() => st.datas().length >= 1, 3000);
+  const used = () => JSON.parse(st.datas().at(-1)).quota?.fiveHour?.used ?? null;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ at: "2026-12-12T07:06:35Z", status: "allowed", fiveHour: { used: 0.49, resetsAt: 1797067800 }, sevenDay: null }));
+  await st.wait(() => used() === 0.49, 3000);
 });

@@ -1,4 +1,5 @@
 // Live dashboard: a loopback-only, read-only HTTP server. One page and one event stream, both under a secret token path.
+import { accountQuotaFile } from "./accountquota.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -78,6 +79,8 @@ function signature(root) {
   };
   for (const f of ["config.json", "state.json", "ledger.jsonl", "run.json", "approval.json"]) stat(path.join(root, ".darkforge", f));
   for (const f of DOCS_FILES) stat(path.join(root, "docs", f));
+  // Written by the run of any project.
+  stat(accountQuotaFile());
   try {
     const id = JSON.parse(fs.readFileSync(path.join(root, ".darkforge", "run.json"), "utf8")).id;
     if (typeof id === "string" && /^[A-Za-z0-9-]+$/.test(id)) stat(path.join(root, ".darkforge", "runs", `${id}.jsonl`));

@@ -7,6 +7,7 @@ import { applyInit } from "../scripts/lib/init.mjs";
 import { collect } from "../scripts/lib/dashboard.mjs";
 import { flowModel } from "../scripts/lib/dashboard-flow.mjs";
 import { scenario } from "./helpers/dashboard-scenarios.mjs";
+import "./helpers/isolated-home.mjs";
 
 function flowOf(t, name, mutate) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "df flow "));

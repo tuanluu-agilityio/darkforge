@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { buildDemo } from "../scripts/dev/demo-project.mjs";
 import { collect } from "../scripts/lib/dashboard.mjs";
+import "./helpers/isolated-home.mjs";
 
 // The README screenshots come from this demo: if the dashboard data changes shape, the demo must still show a run in review.
 test("README demo project: a run reviewing T23 in round 2 with one decision waiting", () => {

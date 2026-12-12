@@ -153,7 +153,7 @@ Six tabs, switched with the keys `1` to `6`; the page fills the window, and `F` 
 - **Tasks:** the phase's tasks with filters, the dependency map, and the detail of a task: steps, fix history, acceptance, tests, tokens and the command to copy.
 - **Approvals:** questions to answer and decisions to approve or reject, run decisions to check, the decision log and the backlog.
 - **Sessions:** every session of the run with its model, effort, limits, tokens, cost and tool calls, and a 60-minute timeline.
-- **Tokens:** totals, budgets, usage windows, and tokens and estimated cost by task, model and kind.
+- **Tokens:** totals, budgets, the plan's usage windows (the newest reading from any project's run, with its time), and tokens and estimated cost by task, model and kind.
 - **Project:** D.R.A.C.O. (the chief) with the roadmap, its log, the spec's approval and the whole-project run with its **Project** button.
 
 The live server listens on `127.0.0.1` only, and its URL carries a secret token that is new on every start. See [Dashboard](docs/user-guide.md#dashboard) and [Running a phase unattended](docs/user-guide.md#running-a-phase-unattended).

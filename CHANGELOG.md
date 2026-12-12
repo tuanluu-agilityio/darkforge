@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-12
+
 ### Added
 
 - Dashboard full screen: **⛶** in the top bar, or the key `F`, switches the browser to full screen and back.

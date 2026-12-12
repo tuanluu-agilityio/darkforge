@@ -20,6 +20,7 @@ import { allowedPath } from "../scripts/lib/sessionlimits.mjs";
 import { readState, writeState } from "../scripts/lib/state.mjs";
 import { startTask } from "../scripts/lib/task.mjs";
 import { git, hub } from "./helpers/hub.mjs";
+import "./helpers/isolated-home.mjs";
 
 afterEach(() => resetRunner());
 

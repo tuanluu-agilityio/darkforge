@@ -7,6 +7,9 @@ import { applyInit } from "../scripts/lib/init.mjs";
 import { writeState } from "../scripts/lib/state.mjs";
 import { collect, defaultOut, render, section, tableRows } from "../scripts/lib/dashboard.mjs";
 import { main } from "../scripts/darkforge.mjs";
+import { ACCOUNT_QUOTA } from "./helpers/isolated-home.mjs";
+
+const accountFile = ACCOUNT_QUOTA;
 
 const EVIL = "</script><img src=x onerror=alert(1)>";
 
@@ -502,4 +505,39 @@ test("fonts: a placeholder inside project text stays literal", (t) => {
   const d = collect(root);
   d.note = "/*DARKFORGE_FONTS*/ $& $1";
   assert.ok(render(d).includes("/*DARKFORGE_FONTS*/ $& $1"));
+});
+
+test("collect: quota is the newest reading, from this run or from the account-wide file", (t) => {
+  const root = project(t);
+  t.after(() => fs.rmSync(accountFile, { force: true }));
+  const runs = path.join(root, ".darkforge", "runs");
+  fs.mkdirSync(runs, { recursive: true });
+  fs.writeFileSync(path.join(root, ".darkforge", "run.json"), JSON.stringify({ id: "r1", status: "done", mode: "phase", startedAt: "2026-12-12T01:56:59Z", endedAt: "2026-12-12T02:30:00Z" }));
+  fs.writeFileSync(path.join(runs, "r1.jsonl"), JSON.stringify({
+    at: "2026-12-12T02:00:17Z", task: "005", step: "implement", kind: "quota", status: "allowed", fiveHour: 0.17, sevenDay: 0.02, resetsAt: 1797049800,
+    windows: { fiveHour: { used: 0.17, resetsAt: 1797049800 }, sevenDay: { used: 0.02, resetsAt: 1797631200 } },
+  }) + "\n");
+  const now = new Date("2026-12-12T07:10:00Z");
+  let q = collect(root, now).quota;
+  assert.equal(q.at, "2026-12-12T02:00:17Z");
+  assert.equal(q.project, path.basename(root));
+  assert.deepEqual(q.sevenDay, { used: 0.02, resetsAt: 1797631200 });
+
+  fs.mkdirSync(path.dirname(accountFile), { recursive: true });
+  fs.writeFileSync(accountFile, JSON.stringify({
+    at: "2026-12-12T07:06:35Z", status: "allowed", project: "darkguide",
+    fiveHour: { used: 0.49, resetsAt: 1797067800 }, sevenDay: { used: 0.08, resetsAt: 1797631200 },
+  }));
+  q = collect(root, now).quota;
+  assert.equal(q.project, "darkguide");
+  assert.equal(q.fiveHour.used, 0.49);
+});
+
+test("collect: quota from the account-wide file shows without any run in the project", (t) => {
+  const root = project(t);
+  t.after(() => fs.rmSync(accountFile, { force: true }));
+  assert.equal(collect(root).quota, null);
+  fs.mkdirSync(path.dirname(accountFile), { recursive: true });
+  fs.writeFileSync(accountFile, JSON.stringify({ at: "2026-12-12T07:06:35Z", status: "allowed", fiveHour: { used: 0.49, resetsAt: 1797067800 }, sevenDay: null }));
+  assert.equal(collect(root).quota.fiveHour.used, 0.49);
 });

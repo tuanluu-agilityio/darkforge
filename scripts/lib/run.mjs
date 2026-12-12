@@ -1,6 +1,7 @@
 // df run: the unattended run engine. Node orchestrates (branch, gate, merge, memory bank, ledger); models
 // only implement, review, fix and decide, each in its own `claude -p` session (session.mjs).
 // .darkforge/run.json is written only by the engine; the dashboard and `df run stop` drop request files.
+import { quotaReading, writeAccountQuota } from "./accountquota.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -288,6 +289,8 @@ export async function runEngine(root, opts = {}, deps = {}) {
   const free = deps.freeBytes ?? freeBytes;
   const warn = deps.warn ?? ((s) => process.stderr.write(s));
   const sleep = deps.sleep ?? sleepMs;
+  // A run with a faked session runner (tests) leaves the owner's account-wide quota file alone.
+  const saveAccountQuota = deps.saveAccountQuota ?? (deps.runSession ? () => {} : writeAccountQuota);
   const prMerged = deps.prMerged ?? ((branch) => {
     const r = exec("gh", ["pr", "list", "--state", "merged", "--head", branch, "--json", "number", "--jq", "length"], { cwd: root });
     return r.code === 0 && Number(r.stdout.trim()) > 0;
@@ -571,6 +574,7 @@ export async function runEngine(root, opts = {}, deps = {}) {
       // The last known state of each window: the event of a rejected session may lack them.
       const last = (k) => r.quota.windows?.[k] ?? run.quota?.windows?.[k] ?? null;
       save({ quota: { ...r.quota, windows: { fiveHour: last("fiveHour"), sevenDay: last("sevenDay") }, at: now().toISOString() } });
+      saveAccountQuota(quotaReading(run.quota, path.basename(root)));
     }
     return r;
   };

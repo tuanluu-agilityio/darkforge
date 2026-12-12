@@ -225,7 +225,7 @@ const TT={
  dead:["Disconnected; restart `darkforge dashboard --watch` and open its new URL.","Mất kết nối; chạy lại `darkforge dashboard --watch` và mở URL mới."],
  phase:["Phase","Phase"],of:["of","trên"],tasksMerged:["tasks merged","task đã merge"],needYou:["need you","cần bạn"],allClear:["ALL CLEAR","KHÔNG CÓ GÌ CHỜ"],idle:["IDLE","NGHỈ"],noPhase:["No phase plan yet.","Chưa có kế hoạch phase."],nextW:["next","tiếp"],
  limits:["Limits","Giới hạn"],runBudget:["Run budget","Ngân sách run"],runSpent:["Run spent","Run đã dùng"],noBudget:["no budget","không đặt ngân sách"],session:["Session","Phiên"],ends:["ends","hết lúc"],cap:["cap","trần"],
- win5h:["Usage window 5h","Cửa sổ usage 5 giờ"],win7d:["Usage window 7d","Cửa sổ usage 7 ngày"],resets:["resets","đặt lại"],projBudget:["Project budget","Ngân sách dự án"],ok:["OK","ỔN"],nearLimit:["NEAR LIMIT","GẦN GIỚI HẠN"],
+ win5h:["Usage window 5h","Cửa sổ usage 5 giờ"],win7d:["Usage window 7d","Cửa sổ usage 7 ngày"],resets:["resets","đặt lại"],qUpdated:["updated","cập nhật"],qGone:["reset at {t} · waiting for a new reading","đã reset lúc {t} · chờ số mới"],projBudget:["Project budget","Ngân sách dự án"],ok:["OK","ỔN"],nearLimit:["NEAR LIMIT","GẦN GIỚI HẠN"],
  chain:["chain","chuỗi"],stMerged:["MERGED","ĐÃ MERGE"],stPending:["MERGE PENDING","CHỜ MERGE"],stBlocked:["BLOCKED","BỊ CHẶN"],stQueued:["QUEUED","ĐANG CHỜ"],stSkipped:["SKIPPED","BỎ QUA"],stDone:["DONE","XONG"],stChanges:["CHANGES","CẦN SỬA"],
  phaseReview:["phase review","review phase"],noTasks:["No tasks in this phase yet.","Phase này chưa có task."],phDone:["DONE","XONG"],phActive:["ACTIVE","ĐANG CHẠY"],phPlanned:["PLANNED","ĐÃ LẬP KẾ HOẠCH"],
  pulse:["Task pulse","Nhịp task"],tpm:["Tokens / min","Token / phút"],implementer:["Implementer","Người làm"],fixRounds:["Fix rounds","Vòng sửa"],raises:["Effort raises this phase","Tăng effort trong phase"],none:["none","không"],hgCount:["Handoffs · gate runs","Trao tay · lần chạy gate"],fix:["FIX","SỬA"],
@@ -504,8 +504,28 @@ function column(x,list){
   return list.map(p=>{const h=Math.floor(p.h*avail/sum),o=Object.assign({},p,{x,y,w:340,h});y+=h+gap;return o;});
 }
 const row=(a,b,last)=>`<div class="r" style="grid-template-columns:1fr auto${when(last,";border:0")}">${raw(a)}<span>${raw(b)}</span></div>`;
+/* a time: HH:MM today, MM-DD HH:MM on another day */
+function whenAt(ms){
+  const d=new Date(ms),n=new Date(nowMs());if(isNaN(d))return "—";
+  const p2=x=>String(x).padStart(2,"0"),hm=p2(d.getHours())+":"+p2(d.getMinutes());
+  return d.toDateString()===n.toDateString()?hm:p2(d.getMonth()+1)+"-"+p2(d.getDate())+" "+hm;
+}
+/* the account's usage windows (DATA.quota, the newest reading of any project's run), then when it was read.
+   A window past its reset shows no old number: the next reading comes with the next session. */
+function quotaRows(q,meter){
+  const rows=[],now=nowMs();
+  const win=(label,w)=>{
+    if(!w||typeof w.used!=="number")return;
+    const r=Number(w.resetsAt)>0?w.resetsAt*1000:0;
+    rows.push(r&&r<=now?meter(label,T("qGone").replace("{t}",whenAt(r)),0,"—"):meter(label,r?T("resets")+" "+whenAt(r):"",w.used));
+  };
+  win(T("win5h"),q.fiveHour);win(T("win7d"),q.sevenDay);
+  const at=atMs(q.at);
+  if(rows.length&&at)rows.push(`<div class="sec" style="margin-top:6px">${esc(T("qUpdated")+" "+whenAt(at)+(q.project?" · "+q.project:""))}</div>`);
+  return rows;
+}
 function limitsPanel(){
-  const r=DATA.run,pb=DATA.projectBudget,q=r&&r.quota,rows=[];let hot=false;
+  const r=DATA.run,pb=DATA.projectBudget,q=DATA.quota,rows=[];let hot=false;
   const meter=(label,sub,f,shown)=>{f=Math.max(0,Number(f)||0);if(f>=.8)hot=true;return `<div class="kv"><span class="body">${esc(label)} <span class="sec">${esc(sub)}</span></span><span>${esc(shown??pct(f))}</span></div>${segBar(f,60,true)}`;};
   if(r)rows.push(r.budget>0?meter(T("runBudget"),k(r.spent)+" / "+k(r.budget),r.spent/r.budget):`<div class="kv"><span class="body">${esc(T("runSpent"))} <span class="sec">${esc(T("noBudget"))}</span></span><span>${esc(k(r.spent))}</span></div>`);
   const ls=(DATA.runSessions||[]).find(x=>x&&x.live);
@@ -515,9 +535,7 @@ function limitsPanel(){
     rows.push(meter(T("session")+" · "+who(ls.role),[dl?T("ends")+" "+clock(dl):"",ls.maxUsd>0?T("cap")+" "+fmtUsd(ls.maxUsd):""].filter(Boolean).join(" · "),f));
   }
   if(q){
-    const rs=Number(q.resetsAt)>0?T("resets")+" "+clock(q.resetsAt*1000):"";
-    if(typeof q.fiveHour==="number")rows.push(meter(T("win5h"),rs,q.fiveHour));
-    if(typeof q.sevenDay==="number")rows.push(meter(T("win7d"),"",q.sevenDay));
+    rows.push(...quotaRows(q,meter));
     if(q.status&&q.status!=="allowed")hot=true;
   }
   if(pb&&pb.budget>0)rows.push(meter(T("projBudget"),k(pb.spent)+" / "+k(pb.budget),pb.spent/pb.budget));
@@ -898,12 +916,10 @@ function kindSums(){
   return o;
 }
 function usagePanel(){
-  const q=DATA.run&&DATA.run.quota;if(!q)return null;
-  let hot=q.status&&q.status!=="allowed";const rows=[];
-  const meter=(label,sub,f)=>{f=Math.max(0,Number(f)||0);if(f>=.8)hot=true;return `<div class="kv" style="margin-top:8px"><span class="body">${esc(label)} <span class="sec">${esc(sub)}</span></span><span class="${esc(f>=.8?"amb":"")}">${esc(pct(f))}</span></div>${segBar(f,100,true)}`;};
-  const rs=Number(q.resetsAt)>0?T("resets")+" "+clock(q.resetsAt*1000):"";
-  if(typeof q.fiveHour==="number")rows.push(meter(T("win5h"),rs,q.fiveHour));
-  if(typeof q.sevenDay==="number")rows.push(meter(T("win7d"),"",q.sevenDay));
+  const q=DATA.quota;if(!q)return null;
+  let hot=q.status&&q.status!=="allowed";
+  const meter=(label,sub,f,shown)=>{f=Math.max(0,Number(f)||0);if(f>=.8)hot=true;return `<div class="kv" style="margin-top:8px"><span class="body">${esc(label)} <span class="sec">${esc(sub)}</span></span><span class="${esc(f>=.8?"amb":"")}">${esc(shown??pct(f))}</span></div>${segBar(f,100,true)}`;};
+  const rows=quotaRows(q,meter);
   if(q.status)rows.push(`<div class="sec" style="margin-top:10px">${esc(T("quotaSt"))}: <span class="${esc(q.status==="allowed"?"mid":"amb")}">${esc(q.status)}</span></div>`);
   return {key:"kwin",id:"kwin",t:T("usageWin"),tag:tag(hot?T("nearLimit"):T("ok"),hot?"amb":""),b:rows.join("")};
 }

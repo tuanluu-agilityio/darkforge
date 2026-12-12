@@ -14,6 +14,7 @@ import { applyInit } from "../scripts/lib/init.mjs";
 import { appendRecord } from "../scripts/lib/ledger.mjs";
 import { freeBytes, readRun, runEngine, spawnEngine, stopRun, superviseRun, writeRun } from "../scripts/lib/run.mjs";
 import { main } from "../scripts/darkforge.mjs";
+import "./helpers/isolated-home.mjs";
 
 afterEach(() => {
   resetRunner();

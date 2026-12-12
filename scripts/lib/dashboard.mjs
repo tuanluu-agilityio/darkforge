@@ -11,6 +11,7 @@ import { blockingQuestions } from "./flow.mjs";
 import { readRecords } from "./ledger.mjs";
 import { effortRaisesFrom, handoffsFrom, projectBudget, projectPlanInfo, runSessionsFrom } from "./dashboard-hud.mjs";
 import { readRunEvents } from "./runevents.mjs";
+import { freshestQuota, quotaReading, readAccountQuota } from "./accountquota.mjs";
 import { PRICES_AS_OF, costOf, modelKey, priceFor, resolvePrices } from "./prices.mjs";
 import { nextTask, progressRows } from "./next.mjs";
 import { fixHistory, flowModel } from "./dashboard-flow.mjs";
@@ -371,6 +372,12 @@ export function collect(root, now = new Date()) {
     effortRaises: effortRaisesFrom(loadedRun?.r ?? null),
     projectBudget: projectBudget(config, records, loadedRun?.r ?? null),
     projectPlan: projectPlanInfo(root),
+    // The plan's usage windows are the account's: the newest reading of this project's run or of any project's.
+    quota: freshestQuota([
+      readAccountQuota(),
+      quotaReading([...events].reverse().find((e) => e.kind === "quota"), path.basename(root)),
+      quotaReading(loadedRun?.r?.quota, path.basename(root)),
+    ]),
     // The fix rounds a task gets before the owner is asked, for the task pulse's "n / limit".
     fixLimit: Number.isInteger(config.escalation?.askOwnerAfterFixRounds) ? config.escalation.askOwnerAfterFixRounds : null,
     dashboard: { address: typeof config.dashboard?.address === "string" ? config.dashboard.address : "" },

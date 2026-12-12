@@ -6,6 +6,7 @@ import path from "node:path";
 import { applyInit } from "../scripts/lib/init.mjs";
 import { collect } from "../scripts/lib/dashboard.mjs";
 import { effortRaisesFrom, handoffsFrom, projectBudget, projectPlanInfo, runSessionsFrom } from "../scripts/lib/dashboard-hud.mjs";
+import "./helpers/isolated-home.mjs";
 
 const NOW = new Date("2026-12-10T10:00:00Z");
 const at = (n) => new Date(Date.UTC(2026, 11, 10, 9, 0, n)).toISOString();

@@ -220,6 +220,26 @@ test("EN/VI switch, palette kept in localStorage, a blocked storage still works"
   assert.equal(loadPage(html, { storage: { "darkforge.accent": "x y" } }).document.body.className.includes("x"), false, "an unknown palette is ignored");
 });
 
+test("full screen: the stage fills the window, width and height, centred, above 1:1 on a large screen", (t) => {
+  const html = render(collect(project(t)));
+  const scale = (o) => { const st = loadPage(html, o).document.querySelector("#st"); const m = /scale\(([\d.]+)\)/.exec(st.style.transform || ""); return m ? Number(m[1]) : null; };
+  assert.equal(scale({ width: 1440, height: 900 }), 1);
+  assert.equal(scale({ width: 1920, height: 1200 }), 1920 / 1440, "a large screen scales the stage up");
+  assert.equal(scale({ width: 1920, height: 900 }), 1, "a wide window fits the height");
+  assert.equal(scale({ width: 1280, height: 1200 }), 1280 / 1440, "a tall window fits the width");
+  const wide = loadPage(html, { width: 1920, height: 900 }).document.querySelector("#st").style.transform;
+  assert.match(wide, /translate\(240px/, "a wide window centres the stage");
+});
+
+test("full screen: a button and the key F toggle the browser's full screen", (t) => {
+  const tpl = fs.readFileSync(new URL("../templates/dashboard.html", import.meta.url), "utf8");
+  assert.match(tpl, /<button[^>]*id="fs"[^>]*data-tt="fullscreen"/);
+  assert.match(tpl, /requestFullscreen/);
+  assert.match(tpl, /exitFullscreen/);
+  assert.match(tpl, /e\.key==="f"\|\|e\.key==="F"/);
+  assert.match(tpl, /fullscreen:\["Full screen \(F\)","Toàn màn hình \(F\)"\]/);
+});
+
 test("below 1100px the stage stacks in one column", (t) => {
   const html = render(collect(project(t)));
   assert.ok(loadPage(html, { width: 1000 }).document.querySelector("#st").classList.contains("stack"));

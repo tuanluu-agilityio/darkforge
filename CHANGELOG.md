@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Dashboard full screen: **⛶** in the top bar, or the key `F`, switches the browser to full screen and back.
+
+### Changed
+
+- The dashboard's 1440×900 stage now scales to fill the window in both width and height, centred, also above 1:1 on a large screen. Before, it scaled to the window width only, never above 1:1, so a short window cut off the bottom panels.
+
 ## [0.12.0] - 2026-12-11
 
 ### Added

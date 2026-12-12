@@ -165,7 +165,7 @@ With `"ask"` every question goes to you. `run.spikes: "auto"` has no effect yet:
 
 ## Dashboard
 
-`node "<plugin dir>/scripts/darkforge.mjs" dashboard --open` (or ask `/darkforge:status` for a visual view) writes one read-only HTML page and opens it. The page is a fixed 1440×900 stage scaled to the window width; below a window width of 1100px its panels stack in one column. It has six tabs, switched by click, by the address (`#overview` … `#project`) or with the keys `1` to `6`. A panel whose data does not exist yet (no run, no project budget, no usage window) is hidden; one whose data is empty says so in one line. Amber marks what needs you or is near a limit, red a failure or a high risk.
+`node "<plugin dir>/scripts/darkforge.mjs" dashboard --open` (or ask `/darkforge:status` for a visual view) writes one read-only HTML page and opens it. The page is a 1440×900 stage scaled to fill the window, width and height, and centred, so the whole dashboard is on screen at any size; below a window width of 1100px its panels stack in one column. **⛶** in the top bar, or the key `F`, switches the browser to full screen and back (`Esc` also leaves it). It has six tabs, switched by click, by the address (`#overview` … `#project`) or with the keys `1` to `6`. A panel whose data does not exist yet (no run, no project budget, no usage window) is hidden; one whose data is empty says so in one line. Amber marks what needs you or is near a limit, red a failure or a high risk.
 
 The chief of a whole-project run is shown as **D.R.A.C.O.** ("Delegating Run Authority & Chief Orchestrator"); the config and files still call it the chief (`run.chiefModel`, `memory-bank/chief.md`).
 
